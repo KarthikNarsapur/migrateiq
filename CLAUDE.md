@@ -26,8 +26,8 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 ## Security rules (non-negotiable)
 1. Tenant ID comes ONLY from the verified Cognito JWT claim (`custom:tenant_id`) via `common.auth`. Never read tenant or user IDs from the request body, query string or path for authorisation.
 2. Every DynamoDB key is prefixed `TENANT#<tenant_id>`. All data access goes through the tenant-scoped repository in `common`; no raw table access in handlers.
-3. Every Lambda has its own IAM role with only the specific actions and resource ARNs it needs. No `*` actions, no `*` resources unless the AWS API requires it (document why in a comment).
-4. No secrets, keys, tokens or account IDs in code, tests, fixtures, logs or commit messages. Use Secrets Manager / SSM at runtime.
+3. Every Lambda has its own IAM role with only the specific actions and resource ARNs it needs. No `*` actions, no `*` resources unless the AWS API requires it (document why in a comment). Every `aws_iam_role` must set `permissions_boundary` to the project boundary policy. The only exemptions are `aws_iam_role.plan` and `aws_iam_role.apply` in `infra/bootstrap`, which are protected by explicit denies instead; every other role must set the boundary.
+4. No secrets, keys, tokens or account IDs in code, tests, fixtures, logs or commit messages. Use Secrets Manager / SSM at runtime. The one exception is the bootstrap stack's `backend.tf`, which is the only place the state bucket name and state KMS key ARN are committed; every other stack receives them through `-backend-config`.
 5. Validate all input with explicit schemas (Powertools parser / pydantic). Enforce max sizes: upload file, rows, columns, cell length.
 6. Uploaded files are untrusted: process only after the GuardDuty malware scan tag is clean; never execute, eval, unpickle or shell out on content; reject macros and archives with suspicious ratios; escape cells beginning with `= + - @ \t \r` in any CSV/XLSX export.
 7. Errors returned to clients are generic with a correlation ID. Full detail goes to structured logs only; never log tokens, file contents or PII.
