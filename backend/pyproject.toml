@@ -9,6 +9,10 @@ description = "MigrateIQ backend: Lambda handlers, core logic and shared buildin
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "aws-lambda-powertools==3.42.0",
+    # Inventory parsing. defusedxml is not optional: it makes openpyxl reject XML entity
+    # expansion (billion laughs) and external entities (XXE) in uploaded workbooks.
+    "defusedxml==0.7.1",
+    "openpyxl==3.1.5",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +26,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"migrateiq.core" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

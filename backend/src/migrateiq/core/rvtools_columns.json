@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "fields": {
+    "name": {
+      "required": true,
+      "aliases": ["VM", "VM Name"]
+    },
+    "vcpu": {
+      "required": true,
+      "aliases": ["CPUs", "Num CPUs"]
+    },
+    "memory": {
+      "required": true,
+      "aliases": ["Memory", "Memory MiB"],
+      "divisor": 1024
+    },
+    "storage": {
+      "required": true,
+      "aliases": ["Total disk capacity MiB", "Provisioned MiB"],
+      "divisor": 1024
+    },
+    "os": {
+      "required": true,
+      "aliases": ["OS according to the configuration file", "OS according to the VMware Tools"]
+    },
+    "template": {
+      "required": false,
+      "aliases": ["Template"]
+    }
+  }
+}
