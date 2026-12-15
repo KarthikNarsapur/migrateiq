@@ -11,9 +11,9 @@ Creates the pieces every other Terraform stack depends on:
   through S3 in this account.
 - GitHub OIDC identity provider.
 - `migrateiq-gha-plan`: assumed by pull request jobs. Read only. Trust is limited
-  to `repo:<owner>/<repo>:pull_request`.
+  to `<github_oidc_sub_prefix>:pull_request`.
 - `migrateiq-gha-apply`: assumed by jobs on `main`. Trust is limited to
-  `repo:<owner>/<repo>:ref:refs/heads/main`.
+  `<github_oidc_sub_prefix>:ref:refs/heads/main`.
 - `migrateiq-permissions-boundary`: required on every IAM role the apply role
   creates. It denies those roles all access to the state and log buckets and to
   keys aliased `alias/migrateiq-tfstate`.
@@ -61,8 +61,9 @@ Apply role:
 
 | Variable | Notes |
 |----------|-------|
-| `github_owner` | GitHub user or organisation. Required. |
-| `github_repo` | Repository name. Required. |
+| `github_oidc_sub_prefix` | Immutable OIDC subject prefix of the repository, in the form `repo:<owner>@<owner id>/<repo>@<repo id>`. No default. Wildcards are rejected by validation. Get it with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` and read `sub_claim_prefix`. Both role trust policies are built from it. Required. |
+| `github_owner` | GitHub user or organisation. Used in role descriptions only. Required. |
+| `github_repo` | Repository name. Used in role descriptions only. Required. |
 | `state_admin_principal_arns` | IAM role or user ARNs allowed to use the state key, for example your administrator role. Use the role ARN, not an assumed-role session ARN. Required. |
 | `aws_region` | Default `ap-south-1`. |
 | `project_prefix` | Default `migrateiq`. |
@@ -86,6 +87,7 @@ the resources above, and Terraform 1.11 or later.
    cd infra/bootstrap
    terraform init
    terraform plan \
+     -var 'github_oidc_sub_prefix=<sub_claim_prefix>' \
      -var 'github_owner=<owner>' \
      -var 'github_repo=<repo>' \
      -var 'state_admin_principal_arns=["<admin role arn>"]'
@@ -148,11 +150,16 @@ Workflows that assume these roles must:
 
 ## Moving the repository to another owner
 
-1. Transfer or recreate the repository under the new owner.
-2. Run a plan with the new `github_owner` (and `github_repo` if renamed). The
-   only expected changes are the two role trust policies and descriptions.
-3. Apply it as described above. Until then, workflows from the new location
-   cannot assume the roles, and workflows from the old location can.
+1. Transfer the repository to the new owner.
+2. Get the new prefix after the transfer:
+   `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`, and read
+   `sub_claim_prefix`. The owner ID changes with the owner. The repository ID
+   stays the same on a transfer but changes if the repository is recreated.
+3. Run a plan with the new `github_oidc_sub_prefix`, `github_owner` and, if
+   renamed, `github_repo`. The only expected changes are the two role trust
+   policies and the role descriptions.
+4. Apply it as described above. Until then, workflows cannot assume the roles,
+   because their tokens already carry the new prefix.
 
 ## Lock file
 
