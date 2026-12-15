@@ -1,0 +1,11 @@
+# Default owner for everything.
+*                               @KarthikNarsapur
+
+# Security-sensitive paths. Listed explicitly so a dedicated reviewer team
+# can be assigned here later without touching the default rule.
+/.github/                       @KarthikNarsapur
+/infra/                         @KarthikNarsapur
+/backend/src/migrateiq/common/  @KarthikNarsapur
+/SECURITY.md                    @KarthikNarsapur
+/CLAUDE.md                      @KarthikNarsapur
+/.claude/                       @KarthikNarsapur
