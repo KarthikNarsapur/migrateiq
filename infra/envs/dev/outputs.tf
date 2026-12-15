@@ -37,3 +37,18 @@ output "kms_key_arn" {
   description = "ARN of the customer managed key for the data buckets."
   value       = module.storage.kms_key_arn
 }
+
+output "app_table_name" {
+  description = "Name of the application DynamoDB table."
+  value       = module.data.table_name
+}
+
+output "app_table_arn" {
+  description = "ARN of the application DynamoDB table."
+  value       = module.data.table_arn
+}
+
+output "app_table_kms_key_arn" {
+  description = "ARN of the customer managed key for the application DynamoDB table."
+  value       = module.data.kms_key_arn
+}
