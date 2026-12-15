@@ -126,8 +126,11 @@ data "aws_iam_policy_document" "plan" {
       "s3:GetEncryptionConfiguration",
       "s3:GetLifecycleConfiguration",
       "s3:GetReplicationConfiguration",
+      "s3:ListBucket", # Needed for HeadBucket when the provider reads a bucket.
     ]
-    resources = ["${local.arn_base}:s3:::${var.project_prefix}-*"]
+    # Dev buckets only. The state and log buckets are named
+    # "<prefix>-tfstate-*" and never match this pattern.
+    resources = [local.dev_bucket_arn]
   }
 }
 
@@ -283,7 +286,8 @@ data "aws_iam_policy_document" "apply" {
     resources = [local.policy_arn_pattern]
   }
 
-  # --- Per-module service permissions are added below, one module at a time.
+  # --- Per-module service permissions live in apply_modules.tf as customer
+  # --- managed policies attached to this role, one module at a time.
 
   # --- Explicit denies ------------------------------------------------------
   statement {
@@ -320,6 +324,9 @@ data "aws_iam_policy_document" "apply" {
       aws_iam_role.apply.arn,
       aws_iam_role.plan.arn,
       aws_iam_policy.boundary.arn,
+      aws_iam_policy.apply_auth.arn,
+      aws_iam_policy.apply_storage.arn,
+      aws_iam_policy.plan_dev_read.arn,
     ]
   }
 
@@ -343,6 +350,7 @@ data "aws_iam_policy_document" "apply" {
     sid    = "DenyStateKeyManagement"
     effect = "Deny"
     actions = [
+      "kms:CreateAlias",
       "kms:CreateGrant",
       "kms:DeleteAlias",
       "kms:DisableKey",
@@ -351,6 +359,8 @@ data "aws_iam_policy_document" "apply" {
       "kms:PutKeyPolicy",
       "kms:RevokeGrant",
       "kms:ScheduleKeyDeletion",
+      "kms:TagResource",
+      "kms:UntagResource",
       "kms:UpdateAlias",
     ]
     resources = [
