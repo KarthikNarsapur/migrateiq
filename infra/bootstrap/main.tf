@@ -19,6 +19,9 @@ locals {
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "state_key" {
+  #checkov:skip=CKV_AWS_356: In a KMS key policy "*" as the resource refers only to this key, and AWS requires it.
+  #checkov:skip=CKV_AWS_109: The account-root statement is the standard key-administration delegation that prevents lockout; it includes no data-use actions, and the apply role is explicitly denied key-management actions in github_oidc.tf.
+  #checkov:skip=CKV_AWS_111: The account-root statement is the standard key-administration delegation that prevents lockout; it includes no data-use actions, and the apply role is explicitly denied key-management actions in github_oidc.tf.
   # Key administration only. No data-use actions (Encrypt, Decrypt,
   # GenerateDataKey). Granting the account root principal here lets IAM
   # policies delegate these administrative actions and prevents lock-out.
