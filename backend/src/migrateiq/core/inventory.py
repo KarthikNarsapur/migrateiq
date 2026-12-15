@@ -24,7 +24,10 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 from functools import cache
-from importlib import resources
+
+# importlib.resources is in the standard library and the project requires Python >=3.12, so the
+# Python 3.7 importlib2 compatibility rule does not apply.
+from importlib import resources  # noqa: E501  # nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2
 from typing import Any
 
 import openpyxl
