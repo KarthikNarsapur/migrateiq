@@ -1,0 +1,112 @@
+# Sizing and TCO rules
+
+These rules are implemented in `backend/src/migrateiq/core/sizing.py` and
+`backend/src/migrateiq/core/tco.py`. The tests in `backend/tests/test_sizing.py` and
+`backend/tests/test_tco.py` check every row of the tables below.
+
+## Pricing source
+
+Sizing and TCO read prices through the `PricingProvider` interface. Two sources exist:
+
+| Source | Used for | Customer facing |
+|--------|----------|-----------------|
+| `fixture` | Unit tests and development. Synthetic numbers, not AWS prices. | Never |
+| `aws-price-list` | The real AWS Price List provider (not yet written). | Yes |
+
+`TcoResult.customer_presentable` is true only for `aws-price-list`. Any other source, including
+an unknown one, is not presentable (CLAUDE.md rule 13).
+
+## Required capacity
+
+For each of vCPU and memory:
+
+    required = min(allocated, allocated x max(utilisation, floor) x headroom)
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| headroom | 1.25 | Safety margin over the measured figure. Allowed 1.0 to 3.0. |
+| utilisation floor | 10% | Utilisation below this is treated as this. |
+
+- Utilisation is read as a peak or 95th percentile figure, not an average.
+- A server is never sized above what is allocated to it.
+- Where utilisation is missing, the requirement is the allocated capacity. The server is flagged
+  `sized_on_allocated_capacity`, its confidence is `low`, and the notes say which measurement is
+  missing. A server with only one measurement missing is flagged too, and uses allocated capacity
+  for that dimension only.
+- RVTools `vInfo` has no utilisation columns, so every server parsed from it is flagged. Use the
+  CSV template to supply utilisation.
+
+## Family
+
+The ratio is required memory in GB divided by required vCPU.
+
+| Ratio | Family |
+|-------|--------|
+| 3.0 or less | Compute optimised |
+| above 3.0, up to 6.0 | General purpose |
+| above 6.0, up to 12.0 | Memory optimised |
+| above 12.0 | High memory |
+
+Burstable instances are tried first for development and test servers whose known CPU utilisation
+is 20% or less. Servers with unknown CPU utilisation are never sized as burstable.
+
+Within a family the cheapest instance that covers both requirements is chosen. Ties go to the
+lowest instance name. If the family has nothing large enough, the next family in the order
+compute, general purpose, memory, high memory is tried, and the result notes `family_fallback`.
+If no instance is large enough the server is `no_fit` and the notes say
+`exceeds_largest_instance`.
+
+## Architecture and operating system
+
+- x86 only by default. With `prefer_graviton` set, Arm instances are allowed for recognised Linux
+  only. Windows and unrecognised operating systems stay on x86.
+- Windows is priced licence included.
+- Red Hat and SUSE licence premiums and SQL Server licences are not priced. The result carries
+  `os_licence_not_priced` or `sql_licence_not_priced`.
+- An unrecognised operating system is priced as Linux and carries `os_unrecognised`.
+- A server whose fitting instances have no price for its operating system is `unpriced`.
+
+## Storage
+
+Storage is the provisioned size at the gp3 rate per GB-month. Disk utilisation is not collected.
+
+## Hours
+
+A month is 730 hours.
+
+## TCO
+
+- Current cost is entered by the customer in USD. It must be a plain decimal string, an integer or
+  a `Decimal`. Floats, negative values, values above 100,000,000 and anything non-numeric are
+  rejected.
+- AWS On-Demand = compute at the On-Demand rate + storage.
+- AWS one-year Savings Plan = compute at the one-year compute Savings Plan rate + storage. The
+  Savings Plan does not discount storage. If an instance has no Savings Plan rate the On-Demand
+  rate is used for it, and `servers_without_sp_rate` counts it.
+- Totals are summed unrounded, then rounded half up to cents once.
+- Savings = current - AWS, from the rounded figures. A negative value means AWS costs more.
+  Percentages and annual figures are derived from the rounded figures and are `None` when the
+  current cost is zero.
+- Servers that could not be sized or priced are left out of the totals and counted. Then
+  `is_complete` is false.
+- `servers_sized_on_allocated` and `low_confidence_share_pct` show how much of the AWS figure
+  rests on servers sized from allocated capacity.
+
+## Input limits (inventory parsing)
+
+| Limit | Value |
+|-------|-------|
+| CSV file size | 5 MiB |
+| xlsx file size | 10 MiB |
+| Data rows | 5,000 |
+| Rows scanned, including blank | 10,000 |
+| CSV columns | 32 |
+| xlsx columns | 160 |
+| Cell length | 256 characters |
+| Cells visited (deterministic work bound) | 1,000,000 |
+| xlsx archive members | 100 |
+| xlsx uncompressed size | 64 MiB |
+| xlsx compression ratio per member | 100:1 |
+| Errors reported per file | 200 |
+
+The limits are constants at the top of `core/inventory.py` and `core/_xlsx_safety.py`.

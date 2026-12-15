@@ -36,6 +36,7 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 10. Security headers on CloudFront: strict CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy. CORS allows only the app domain.
 11. GitHub Actions: pin third-party actions to full commit SHAs, set minimal `permissions`, use OIDC roles scoped to this repo + branch + environment.
 12. Add dependencies only when necessary; pin versions; prefer the standard library.
+13. No cost figure derived from the test pricing fixture (`backend/tests/fixtures/pricing_fixture.json`, source `fixture`) may ever be shown to a customer, and the real AWS Price List provider (source `aws-price-list`) must land before any report is generated. Reports and API responses must refuse any result whose `customer_presentable` is false.
 
 ## How to work
 - Start each task by stating a short plan and the files you will touch; wait for approval on anything touching auth, IAM, tenant isolation or infra.

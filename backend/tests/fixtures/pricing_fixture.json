@@ -1,0 +1,1022 @@
+{
+  "notice": "SYNTHETIC TEST DATA. These numbers are invented for unit tests. They are NOT AWS prices and must never be shown to a customer.",
+  "region": "ap-south-1",
+  "currency": "USD",
+  "storage_gp3_gb_month": "0.0900",
+  "instance_types": [
+    {
+      "name": "c7g.12xlarge",
+      "family": "c7g",
+      "category": "compute",
+      "architecture": "arm64",
+      "vcpu": 48,
+      "memory_gb": 96,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.5360",
+          "savings_plan_1yr_hourly": "1.0752"
+        }
+      }
+    },
+    {
+      "name": "c7g.16xlarge",
+      "family": "c7g",
+      "category": "compute",
+      "architecture": "arm64",
+      "vcpu": 64,
+      "memory_gb": 128,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "2.0480",
+          "savings_plan_1yr_hourly": "1.4336"
+        }
+      }
+    },
+    {
+      "name": "c7g.2xlarge",
+      "family": "c7g",
+      "category": "compute",
+      "architecture": "arm64",
+      "vcpu": 8,
+      "memory_gb": 16,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.2560",
+          "savings_plan_1yr_hourly": "0.1792"
+        }
+      }
+    },
+    {
+      "name": "c7g.4xlarge",
+      "family": "c7g",
+      "category": "compute",
+      "architecture": "arm64",
+      "vcpu": 16,
+      "memory_gb": 32,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.5120",
+          "savings_plan_1yr_hourly": "0.3584"
+        }
+      }
+    },
+    {
+      "name": "c7g.8xlarge",
+      "family": "c7g",
+      "category": "compute",
+      "architecture": "arm64",
+      "vcpu": 32,
+      "memory_gb": 64,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.0240",
+          "savings_plan_1yr_hourly": "0.7168"
+        }
+      }
+    },
+    {
+      "name": "c7g.large",
+      "family": "c7g",
+      "category": "compute",
+      "architecture": "arm64",
+      "vcpu": 2,
+      "memory_gb": 4,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0640",
+          "savings_plan_1yr_hourly": "0.0448"
+        }
+      }
+    },
+    {
+      "name": "c7g.xlarge",
+      "family": "c7g",
+      "category": "compute",
+      "architecture": "arm64",
+      "vcpu": 4,
+      "memory_gb": 8,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.1280",
+          "savings_plan_1yr_hourly": "0.0896"
+        }
+      }
+    },
+    {
+      "name": "c7i.12xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 48,
+      "memory_gb": 96,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.9200",
+          "savings_plan_1yr_hourly": "1.3440"
+        },
+        "windows": {
+          "on_demand_hourly": "4.1280",
+          "savings_plan_1yr_hourly": "3.0960"
+        }
+      }
+    },
+    {
+      "name": "c7i.16xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 64,
+      "memory_gb": 128,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "2.5600",
+          "savings_plan_1yr_hourly": "1.7920"
+        },
+        "windows": {
+          "on_demand_hourly": "5.5040",
+          "savings_plan_1yr_hourly": "4.1280"
+        }
+      }
+    },
+    {
+      "name": "c7i.24xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 96,
+      "memory_gb": 192,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "3.8400",
+          "savings_plan_1yr_hourly": "2.6880"
+        },
+        "windows": {
+          "on_demand_hourly": "8.2560",
+          "savings_plan_1yr_hourly": "6.1920"
+        }
+      }
+    },
+    {
+      "name": "c7i.2xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 8,
+      "memory_gb": 16,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.3200",
+          "savings_plan_1yr_hourly": "0.2240"
+        },
+        "windows": {
+          "on_demand_hourly": "0.6880",
+          "savings_plan_1yr_hourly": "0.5160"
+        }
+      }
+    },
+    {
+      "name": "c7i.48xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 192,
+      "memory_gb": 384,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "7.6800",
+          "savings_plan_1yr_hourly": "5.3760"
+        },
+        "windows": {
+          "on_demand_hourly": "16.5120",
+          "savings_plan_1yr_hourly": "12.3840"
+        }
+      }
+    },
+    {
+      "name": "c7i.4xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 16,
+      "memory_gb": 32,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.6400",
+          "savings_plan_1yr_hourly": "0.4480"
+        },
+        "windows": {
+          "on_demand_hourly": "1.3760",
+          "savings_plan_1yr_hourly": "1.0320"
+        }
+      }
+    },
+    {
+      "name": "c7i.8xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 32,
+      "memory_gb": 64,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.2800",
+          "savings_plan_1yr_hourly": "0.8960"
+        },
+        "windows": {
+          "on_demand_hourly": "2.7520",
+          "savings_plan_1yr_hourly": "2.0640"
+        }
+      }
+    },
+    {
+      "name": "c7i.large",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 2,
+      "memory_gb": 4,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0800",
+          "savings_plan_1yr_hourly": "0.0560"
+        },
+        "windows": {
+          "on_demand_hourly": "0.1720",
+          "savings_plan_1yr_hourly": "0.1290"
+        }
+      }
+    },
+    {
+      "name": "c7i.xlarge",
+      "family": "c7i",
+      "category": "compute",
+      "architecture": "x86_64",
+      "vcpu": 4,
+      "memory_gb": 8,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.1600",
+          "savings_plan_1yr_hourly": "0.1120"
+        },
+        "windows": {
+          "on_demand_hourly": "0.3440",
+          "savings_plan_1yr_hourly": "0.2580"
+        }
+      }
+    },
+    {
+      "name": "m7g.12xlarge",
+      "family": "m7g",
+      "category": "general",
+      "architecture": "arm64",
+      "vcpu": 48,
+      "memory_gb": 192,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.8432",
+          "savings_plan_1yr_hourly": "1.2902"
+        }
+      }
+    },
+    {
+      "name": "m7g.16xlarge",
+      "family": "m7g",
+      "category": "general",
+      "architecture": "arm64",
+      "vcpu": 64,
+      "memory_gb": 256,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "2.4576",
+          "savings_plan_1yr_hourly": "1.7203"
+        }
+      }
+    },
+    {
+      "name": "m7g.2xlarge",
+      "family": "m7g",
+      "category": "general",
+      "architecture": "arm64",
+      "vcpu": 8,
+      "memory_gb": 32,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.3072",
+          "savings_plan_1yr_hourly": "0.2150"
+        }
+      }
+    },
+    {
+      "name": "m7g.4xlarge",
+      "family": "m7g",
+      "category": "general",
+      "architecture": "arm64",
+      "vcpu": 16,
+      "memory_gb": 64,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.6144",
+          "savings_plan_1yr_hourly": "0.4301"
+        }
+      }
+    },
+    {
+      "name": "m7g.8xlarge",
+      "family": "m7g",
+      "category": "general",
+      "architecture": "arm64",
+      "vcpu": 32,
+      "memory_gb": 128,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.2288",
+          "savings_plan_1yr_hourly": "0.8602"
+        }
+      }
+    },
+    {
+      "name": "m7g.large",
+      "family": "m7g",
+      "category": "general",
+      "architecture": "arm64",
+      "vcpu": 2,
+      "memory_gb": 8,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0768",
+          "savings_plan_1yr_hourly": "0.0538"
+        }
+      }
+    },
+    {
+      "name": "m7g.xlarge",
+      "family": "m7g",
+      "category": "general",
+      "architecture": "arm64",
+      "vcpu": 4,
+      "memory_gb": 16,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.1536",
+          "savings_plan_1yr_hourly": "0.1075"
+        }
+      }
+    },
+    {
+      "name": "m7i.12xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 48,
+      "memory_gb": 192,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "2.3040",
+          "savings_plan_1yr_hourly": "1.6128"
+        },
+        "windows": {
+          "on_demand_hourly": "4.5120",
+          "savings_plan_1yr_hourly": "3.3840"
+        }
+      }
+    },
+    {
+      "name": "m7i.16xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 64,
+      "memory_gb": 256,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "3.0720",
+          "savings_plan_1yr_hourly": "2.1504"
+        },
+        "windows": {
+          "on_demand_hourly": "6.0160",
+          "savings_plan_1yr_hourly": "4.5120"
+        }
+      }
+    },
+    {
+      "name": "m7i.24xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 96,
+      "memory_gb": 384,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "4.6080",
+          "savings_plan_1yr_hourly": "3.2256"
+        },
+        "windows": {
+          "on_demand_hourly": "9.0240",
+          "savings_plan_1yr_hourly": "6.7680"
+        }
+      }
+    },
+    {
+      "name": "m7i.2xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 8,
+      "memory_gb": 32,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.3840",
+          "savings_plan_1yr_hourly": "0.2688"
+        },
+        "windows": {
+          "on_demand_hourly": "0.7520",
+          "savings_plan_1yr_hourly": "0.5640"
+        }
+      }
+    },
+    {
+      "name": "m7i.48xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 192,
+      "memory_gb": 768,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "9.2160",
+          "savings_plan_1yr_hourly": "6.4512"
+        },
+        "windows": {
+          "on_demand_hourly": "18.0480",
+          "savings_plan_1yr_hourly": "13.5360"
+        }
+      }
+    },
+    {
+      "name": "m7i.4xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 16,
+      "memory_gb": 64,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.7680",
+          "savings_plan_1yr_hourly": "0.5376"
+        },
+        "windows": {
+          "on_demand_hourly": "1.5040",
+          "savings_plan_1yr_hourly": "1.1280"
+        }
+      }
+    },
+    {
+      "name": "m7i.8xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 32,
+      "memory_gb": 128,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.5360",
+          "savings_plan_1yr_hourly": "1.0752"
+        },
+        "windows": {
+          "on_demand_hourly": "3.0080",
+          "savings_plan_1yr_hourly": "2.2560"
+        }
+      }
+    },
+    {
+      "name": "m7i.large",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 2,
+      "memory_gb": 8,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0960",
+          "savings_plan_1yr_hourly": "0.0672"
+        },
+        "windows": {
+          "on_demand_hourly": "0.1880",
+          "savings_plan_1yr_hourly": "0.1410"
+        }
+      }
+    },
+    {
+      "name": "m7i.xlarge",
+      "family": "m7i",
+      "category": "general",
+      "architecture": "x86_64",
+      "vcpu": 4,
+      "memory_gb": 16,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.1920",
+          "savings_plan_1yr_hourly": "0.1344"
+        },
+        "windows": {
+          "on_demand_hourly": "0.3760",
+          "savings_plan_1yr_hourly": "0.2820"
+        }
+      }
+    },
+    {
+      "name": "r7g.12xlarge",
+      "family": "r7g",
+      "category": "memory",
+      "architecture": "arm64",
+      "vcpu": 48,
+      "memory_gb": 384,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "2.4192",
+          "savings_plan_1yr_hourly": "1.6934"
+        }
+      }
+    },
+    {
+      "name": "r7g.16xlarge",
+      "family": "r7g",
+      "category": "memory",
+      "architecture": "arm64",
+      "vcpu": 64,
+      "memory_gb": 512,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "3.2256",
+          "savings_plan_1yr_hourly": "2.2579"
+        }
+      }
+    },
+    {
+      "name": "r7g.2xlarge",
+      "family": "r7g",
+      "category": "memory",
+      "architecture": "arm64",
+      "vcpu": 8,
+      "memory_gb": 64,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.4032",
+          "savings_plan_1yr_hourly": "0.2822"
+        }
+      }
+    },
+    {
+      "name": "r7g.4xlarge",
+      "family": "r7g",
+      "category": "memory",
+      "architecture": "arm64",
+      "vcpu": 16,
+      "memory_gb": 128,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.8064",
+          "savings_plan_1yr_hourly": "0.5645"
+        }
+      }
+    },
+    {
+      "name": "r7g.8xlarge",
+      "family": "r7g",
+      "category": "memory",
+      "architecture": "arm64",
+      "vcpu": 32,
+      "memory_gb": 256,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.6128",
+          "savings_plan_1yr_hourly": "1.1290"
+        }
+      }
+    },
+    {
+      "name": "r7g.large",
+      "family": "r7g",
+      "category": "memory",
+      "architecture": "arm64",
+      "vcpu": 2,
+      "memory_gb": 16,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.1008",
+          "savings_plan_1yr_hourly": "0.0706"
+        }
+      }
+    },
+    {
+      "name": "r7g.xlarge",
+      "family": "r7g",
+      "category": "memory",
+      "architecture": "arm64",
+      "vcpu": 4,
+      "memory_gb": 32,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.2016",
+          "savings_plan_1yr_hourly": "0.1411"
+        }
+      }
+    },
+    {
+      "name": "r7i.12xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 48,
+      "memory_gb": 384,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "3.0240",
+          "savings_plan_1yr_hourly": "2.1168"
+        },
+        "windows": {
+          "on_demand_hourly": "5.2320",
+          "savings_plan_1yr_hourly": "3.9240"
+        }
+      }
+    },
+    {
+      "name": "r7i.16xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 64,
+      "memory_gb": 512,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "4.0320",
+          "savings_plan_1yr_hourly": "2.8224"
+        },
+        "windows": {
+          "on_demand_hourly": "6.9760",
+          "savings_plan_1yr_hourly": "5.2320"
+        }
+      }
+    },
+    {
+      "name": "r7i.24xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 96,
+      "memory_gb": 768,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "6.0480",
+          "savings_plan_1yr_hourly": "4.2336"
+        },
+        "windows": {
+          "on_demand_hourly": "10.4640",
+          "savings_plan_1yr_hourly": "7.8480"
+        }
+      }
+    },
+    {
+      "name": "r7i.2xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 8,
+      "memory_gb": 64,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.5040",
+          "savings_plan_1yr_hourly": "0.3528"
+        },
+        "windows": {
+          "on_demand_hourly": "0.8720",
+          "savings_plan_1yr_hourly": "0.6540"
+        }
+      }
+    },
+    {
+      "name": "r7i.48xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 192,
+      "memory_gb": 1536,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "12.0960",
+          "savings_plan_1yr_hourly": "8.4672"
+        },
+        "windows": {
+          "on_demand_hourly": "20.9280",
+          "savings_plan_1yr_hourly": "15.6960"
+        }
+      }
+    },
+    {
+      "name": "r7i.4xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 16,
+      "memory_gb": 128,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.0080",
+          "savings_plan_1yr_hourly": "0.7056"
+        },
+        "windows": {
+          "on_demand_hourly": "1.7440",
+          "savings_plan_1yr_hourly": "1.3080"
+        }
+      }
+    },
+    {
+      "name": "r7i.8xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 32,
+      "memory_gb": 256,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "2.0160",
+          "savings_plan_1yr_hourly": "1.4112"
+        },
+        "windows": {
+          "on_demand_hourly": "3.4880",
+          "savings_plan_1yr_hourly": "2.6160"
+        }
+      }
+    },
+    {
+      "name": "r7i.large",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 2,
+      "memory_gb": 16,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.1260",
+          "savings_plan_1yr_hourly": "0.0882"
+        },
+        "windows": {
+          "on_demand_hourly": "0.2180",
+          "savings_plan_1yr_hourly": "0.1635"
+        }
+      }
+    },
+    {
+      "name": "r7i.xlarge",
+      "family": "r7i",
+      "category": "memory",
+      "architecture": "x86_64",
+      "vcpu": 4,
+      "memory_gb": 32,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.2520",
+          "savings_plan_1yr_hourly": "0.1764"
+        },
+        "windows": {
+          "on_demand_hourly": "0.4360",
+          "savings_plan_1yr_hourly": "0.3270"
+        }
+      }
+    },
+    {
+      "name": "t3.2xlarge",
+      "family": "t3",
+      "category": "burstable",
+      "architecture": "x86_64",
+      "vcpu": 8,
+      "memory_gb": 32,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.3200",
+          "savings_plan_1yr_hourly": "0.2240"
+        },
+        "windows": {
+          "on_demand_hourly": "0.6880",
+          "savings_plan_1yr_hourly": "0.5160"
+        }
+      }
+    },
+    {
+      "name": "t3.large",
+      "family": "t3",
+      "category": "burstable",
+      "architecture": "x86_64",
+      "vcpu": 2,
+      "memory_gb": 8,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0800",
+          "savings_plan_1yr_hourly": "0.0560"
+        },
+        "windows": {
+          "on_demand_hourly": "0.1720",
+          "savings_plan_1yr_hourly": "0.1290"
+        }
+      }
+    },
+    {
+      "name": "t3.medium",
+      "family": "t3",
+      "category": "burstable",
+      "architecture": "x86_64",
+      "vcpu": 2,
+      "memory_gb": 4,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0400",
+          "savings_plan_1yr_hourly": "0.0280"
+        },
+        "windows": {
+          "on_demand_hourly": "0.1320",
+          "savings_plan_1yr_hourly": "0.0990"
+        }
+      }
+    },
+    {
+      "name": "t3.micro",
+      "family": "t3",
+      "category": "burstable",
+      "architecture": "x86_64",
+      "vcpu": 2,
+      "memory_gb": 1,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0100",
+          "savings_plan_1yr_hourly": "0.0070"
+        },
+        "windows": {
+          "on_demand_hourly": "0.1020",
+          "savings_plan_1yr_hourly": "0.0765"
+        }
+      }
+    },
+    {
+      "name": "t3.small",
+      "family": "t3",
+      "category": "burstable",
+      "architecture": "x86_64",
+      "vcpu": 2,
+      "memory_gb": 2,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.0200",
+          "savings_plan_1yr_hourly": "0.0140"
+        },
+        "windows": {
+          "on_demand_hourly": "0.1120",
+          "savings_plan_1yr_hourly": "0.0840"
+        }
+      }
+    },
+    {
+      "name": "t3.xlarge",
+      "family": "t3",
+      "category": "burstable",
+      "architecture": "x86_64",
+      "vcpu": 4,
+      "memory_gb": 16,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.1600",
+          "savings_plan_1yr_hourly": "0.1120"
+        },
+        "windows": {
+          "on_demand_hourly": "0.3440",
+          "savings_plan_1yr_hourly": "0.2580"
+        }
+      }
+    },
+    {
+      "name": "x2iedn.16xlarge",
+      "family": "x2iedn",
+      "category": "high_memory",
+      "architecture": "x86_64",
+      "vcpu": 64,
+      "memory_gb": 2048,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "12.8000",
+          "savings_plan_1yr_hourly": "8.9600"
+        },
+        "windows": {
+          "on_demand_hourly": "15.7440",
+          "savings_plan_1yr_hourly": "11.8080"
+        }
+      }
+    },
+    {
+      "name": "x2iedn.24xlarge",
+      "family": "x2iedn",
+      "category": "high_memory",
+      "architecture": "x86_64",
+      "vcpu": 96,
+      "memory_gb": 3072,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "19.2000",
+          "savings_plan_1yr_hourly": "13.4400"
+        },
+        "windows": {
+          "on_demand_hourly": "23.6160",
+          "savings_plan_1yr_hourly": "17.7120"
+        }
+      }
+    },
+    {
+      "name": "x2iedn.2xlarge",
+      "family": "x2iedn",
+      "category": "high_memory",
+      "architecture": "x86_64",
+      "vcpu": 8,
+      "memory_gb": 256,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "1.6000",
+          "savings_plan_1yr_hourly": "1.1200"
+        },
+        "windows": {
+          "on_demand_hourly": "1.9680",
+          "savings_plan_1yr_hourly": "1.4760"
+        }
+      }
+    },
+    {
+      "name": "x2iedn.32xlarge",
+      "family": "x2iedn",
+      "category": "high_memory",
+      "architecture": "x86_64",
+      "vcpu": 128,
+      "memory_gb": 4096,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "25.6000",
+          "savings_plan_1yr_hourly": "17.9200"
+        },
+        "windows": {
+          "on_demand_hourly": "31.4880",
+          "savings_plan_1yr_hourly": "23.6160"
+        }
+      }
+    },
+    {
+      "name": "x2iedn.4xlarge",
+      "family": "x2iedn",
+      "category": "high_memory",
+      "architecture": "x86_64",
+      "vcpu": 16,
+      "memory_gb": 512,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "3.2000",
+          "savings_plan_1yr_hourly": "2.2400"
+        },
+        "windows": {
+          "on_demand_hourly": "3.9360",
+          "savings_plan_1yr_hourly": "2.9520"
+        }
+      }
+    },
+    {
+      "name": "x2iedn.8xlarge",
+      "family": "x2iedn",
+      "category": "high_memory",
+      "architecture": "x86_64",
+      "vcpu": 32,
+      "memory_gb": 1024,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "6.4000",
+          "savings_plan_1yr_hourly": "4.4800"
+        },
+        "windows": {
+          "on_demand_hourly": "7.8720",
+          "savings_plan_1yr_hourly": "5.9040"
+        }
+      }
+    },
+    {
+      "name": "x2iedn.xlarge",
+      "family": "x2iedn",
+      "category": "high_memory",
+      "architecture": "x86_64",
+      "vcpu": 4,
+      "memory_gb": 128,
+      "prices": {
+        "linux": {
+          "on_demand_hourly": "0.8000",
+          "savings_plan_1yr_hourly": "0.5600"
+        },
+        "windows": {
+          "on_demand_hourly": "0.9840",
+          "savings_plan_1yr_hourly": "0.7380"
+        }
+      }
+    }
+  ]
+}
