@@ -326,7 +326,9 @@ data "aws_iam_policy_document" "apply" {
       aws_iam_policy.boundary.arn,
       aws_iam_policy.apply_auth.arn,
       aws_iam_policy.apply_storage.arn,
+      aws_iam_policy.apply_data.arn,
       aws_iam_policy.plan_dev_read.arn,
+      aws_iam_policy.plan_data_read.arn,
     ]
   }
 

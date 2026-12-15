@@ -39,6 +39,8 @@ Plan role:
   `Environment=dev` through the managed policy `migrateiq-gha-plan-dev-read`.
   There is no broad `ReadOnlyAccess`. Add read actions for each service together
   with its module.
+- Read DynamoDB table configuration for `migrateiq-dev-*` tables through the
+  managed policy `migrateiq-gha-plan-data-read`. No item actions.
 - State can contain sensitive values. Anyone who can open a pull request in the
   repository can cause the plan role to read it. Keep repository write access
   tight and require review for workflow changes (see CODEOWNERS).
@@ -70,10 +72,18 @@ Apply role:
   - Tag-on-create permissions (`cognito-idp:TagResource`, `kms:TagResource`) are
     a best reading of the AWS documentation and are unverified. If the first
     apply fails with AccessDenied, the message names the missing action.
+  - `migrateiq-gha-apply-data`: DynamoDB table configuration for `migrateiq-dev-*`
+    tables (no item actions), and the KMS use and `kms:CreateGrant` that DynamoDB
+    needs on tagged dev keys, only when DynamoDB makes the request in this region
+    (`kms:ViaService`, plus `kms:GrantIsForAWSResource` for the grant). The
+    encrypt and decrypt actions are further limited to the key aliased
+    `alias/migrateiq-dev-db`; the grant is not. Key creation reuses the storage policy.
+    `dynamodb:TagResource`, the `kms:GrantIsForAWSResource` condition and the
+    `kms:ResourceAliases` condition are unverified, as above.
   Every module policy is in the apply role's explicit deny for policy changes,
   so the apply role cannot rewrite its own permissions. Widen `boundary.tf` in the
   same change when a module creates roles that need it. The boundary is not
-  changed by the auth and storage modules.
+  changed by the auth, storage and data modules.
 - It cannot pass roles yet. Add `iam:PassRole` with an `iam:PassedToService`
   condition together with the first module that needs it.
 
