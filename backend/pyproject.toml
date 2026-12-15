@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "migrateiq"
+version = "0.1.0"
+description = "MigrateIQ backend: Lambda handlers, core logic and shared building blocks."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "aws-lambda-powertools==3.42.0",
+]
+
+[project.optional-dependencies]
+# boto3 is provided by the Lambda runtime, so it is a development dependency only.
+dev = [
+    "boto3==1.45.0",
+    "moto[dynamodb]==5.2.7",
+    "pytest==9.2.0",
+    "ruff==0.17.7",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "SIM", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# Assertions are how pytest works, and tests use obviously fake credentials.
+"tests/**" = ["S101", "S105", "S106"]
