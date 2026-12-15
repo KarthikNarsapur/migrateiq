@@ -10,7 +10,7 @@
 #
 # Cognito user pool IDs and KMS key IDs are random, so existing resources are
 # scoped by the Project and Environment tags that the dev stack applies through
-# provider default_tags. Buckets and aliases are scoped by name.
+# provider default_tags. Buckets, aliases and DynamoDB tables are scoped by name.
 #
 # Not widened here: the permissions boundary.
 
@@ -21,6 +21,7 @@ locals {
   kms_key_arn       = "${local.arn_base}:kms:${local.region}:${local.account_id}:key/*"
   kms_dev_alias_arn = "${local.arn_base}:kms:${local.region}:${local.account_id}:alias/${local.dev_prefix}-*"
   dev_bucket_arn    = "${local.arn_base}:s3:::${local.dev_prefix}-*"
+  dev_table_arn     = "${local.arn_base}:dynamodb:${local.region}:${local.account_id}:table/${local.dev_prefix}-*"
 }
 
 # ---------------------------------------------------------------------------
@@ -309,6 +310,170 @@ resource "aws_iam_role_policy_attachment" "apply_storage" {
 }
 
 # ---------------------------------------------------------------------------
+# Apply role: data module (DynamoDB)
+#
+# The table's KMS key and alias are created under the storage policy above
+# (tagged key, alias/migrateiq-dev-*), and the storage policy already allows
+# kms:DescribeKey on tagged keys, which DynamoDB uses on the caller's behalf.
+# This policy therefore adds the DynamoDB actions and the KMS actions that
+# DynamoDB performs on the caller's behalf, in this region only.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "apply_data" {
+  statement {
+    sid       = "CreateTaggedDevTable"
+    effect    = "Allow"
+    actions   = ["dynamodb:CreateTable"]
+    resources = [local.dev_table_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Environment"
+      values   = ["dev"]
+    }
+  }
+
+  # Tag-on-create. This is the author's best reading of the AWS documentation:
+  # the Service Authorization Reference lists dynamodb:TagResource under
+  # CreateTable, but the DynamoDB documentation does not say it is required.
+  # It has not been verified against a real apply. The ...IfExists form lets
+  # later tag changes add other tags while still blocking a wrong Project or
+  # Environment value.
+  statement {
+    sid       = "TagDevTable"
+    effect    = "Allow"
+    actions   = ["dynamodb:TagResource"]
+    resources = [local.dev_table_arn]
+    condition {
+      test     = "StringEqualsIfExists"
+      variable = "aws:RequestTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEqualsIfExists"
+      variable = "aws:RequestTag/Environment"
+      values   = ["dev"]
+    }
+  }
+
+  # Table configuration only. There are no item actions here, so the pipeline
+  # cannot read or write customer data.
+  statement {
+    sid    = "ManageDevTables"
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteTable",
+      "dynamodb:DescribeContinuousBackups",
+      "dynamodb:DescribeTable",
+      "dynamodb:DescribeTimeToLive",
+      "dynamodb:ListTagsOfResource",
+      "dynamodb:UntagResource",
+      "dynamodb:UpdateContinuousBackups",
+      "dynamodb:UpdateTable",
+      "dynamodb:UpdateTimeToLive",
+    ]
+    resources = [local.dev_table_arn]
+  }
+
+  # The DynamoDB documentation says the principal that selects a customer
+  # managed key must hold these KMS permissions, and that DynamoDB uses them
+  # on its behalf. kms:ViaService limits them to requests that DynamoDB makes
+  # in this region, so the apply role cannot call them directly. Whether the
+  # calling principal needs all of them in practice is unverified; remove any
+  # that a real apply shows are unused. The state key is not matched here
+  # (it is not tagged for dev) and is also in DenyStateKeyManagement.
+  # These actions are additionally limited to the key aliased
+  # alias/<prefix>-dev-db. The alias must exist before the table is created, so
+  # the data module needs a depends_on from the table to the alias. Whether
+  # kms:ResourceAliases is evaluated for these actions when DynamoDB makes the
+  # call is unverified.
+  statement {
+    sid    = "UseDevKeysThroughDynamoDb"
+    effect = "Allow"
+    actions = [
+      "kms:Decrypt",
+      "kms:Encrypt",
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:ReEncryptFrom",
+      "kms:ReEncryptTo",
+    ]
+    resources = [local.kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Environment"
+      values   = ["dev"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.${local.region}.amazonaws.com"]
+    }
+    condition {
+      test     = "ForAnyValue:StringEquals"
+      variable = "kms:ResourceAliases"
+      values   = ["alias/${local.dev_prefix}-db"]
+    }
+  }
+
+  # DynamoDB creates a grant on the table key when a table is created or
+  # updated with a customer managed key. The GrantIsForAWSResource condition
+  # is not mentioned in the DynamoDB documentation and is unverified for
+  # DynamoDB. If CreateTable fails with AccessDenied on kms:CreateGrant,
+  # check CloudTrail before widening this.
+  statement {
+    sid       = "AllowDynamoDbGrantOnDevKeys"
+    effect    = "Allow"
+    actions   = ["kms:CreateGrant"]
+    resources = [local.kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Environment"
+      values   = ["dev"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.${local.region}.amazonaws.com"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "kms:GrantIsForAWSResource"
+      values   = ["true"]
+    }
+  }
+}
+
+resource "aws_iam_policy" "apply_data" {
+  name        = "${var.project_prefix}-gha-apply-data"
+  description = "Apply role permissions for the data module (DynamoDB), dev only."
+  policy      = data.aws_iam_policy_document.apply_data.json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "apply_data" {
+  role       = aws_iam_role.apply.name
+  policy_arn = aws_iam_policy.apply_data.arn
+}
+
+# ---------------------------------------------------------------------------
 # Plan role: read access for the dev modules (Cognito and KMS)
 # S3 configuration reads for dev buckets are in the plan role inline policy.
 # ---------------------------------------------------------------------------
@@ -380,4 +545,39 @@ resource "aws_iam_policy" "plan_dev_read" {
 resource "aws_iam_role_policy_attachment" "plan_dev_read" {
   role       = aws_iam_role.plan.name
   policy_arn = aws_iam_policy.plan_dev_read.arn
+}
+
+# ---------------------------------------------------------------------------
+# Plan role: read access for the data module (DynamoDB)
+# Reading the table key needs no new permission: plan_dev_read above already
+# covers kms:DescribeKey and kms:GetKeyPolicy on tagged keys.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "plan_data_read" {
+  statement {
+    sid    = "ReadDevTables"
+    effect = "Allow"
+    actions = [
+      "dynamodb:DescribeContinuousBackups",
+      "dynamodb:DescribeTable",
+      "dynamodb:DescribeTimeToLive",
+      "dynamodb:ListTagsOfResource",
+    ]
+    resources = [local.dev_table_arn]
+  }
+}
+
+resource "aws_iam_policy" "plan_data_read" {
+  name        = "${var.project_prefix}-gha-plan-data-read"
+  description = "Plan role read permissions for the data module (DynamoDB)."
+  policy      = data.aws_iam_policy_document.plan_data_read.json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "plan_data_read" {
+  role       = aws_iam_role.plan.name
+  policy_arn = aws_iam_policy.plan_data_read.arn
 }
