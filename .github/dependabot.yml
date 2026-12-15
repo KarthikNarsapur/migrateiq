@@ -74,6 +74,17 @@ updates:
       prefix: "chore(deps)"
 
   - package-ecosystem: "terraform"
+    directory: "/infra/modules/data"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: "terraform"
     directory: "/infra/envs/dev"
     schedule:
       interval: "weekly"
