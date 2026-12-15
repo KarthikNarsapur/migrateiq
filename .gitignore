@@ -1,0 +1,14 @@
+.env
+.env.*
+*.pem
+*.key
+*.tfstate
+*.tfstate.*
+*.tfvars
+.terraform/
+node_modules/
+__pycache__/
+.venv/
+dist/
+build/
+.DS_Store

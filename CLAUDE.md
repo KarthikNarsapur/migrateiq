@@ -1,0 +1,45 @@
+# MigrateIQ – Claude Code Guide
+
+MigrateIQ is a multi-tenant SaaS that turns a customer's server inventory (RVTools .xlsx or CSV)
+into a right-sized AWS migration assessment with TCO and a PDF report. It must pass the
+AWS Foundational Technical Review (FTR). Security is the top priority; speed is second.
+
+## Stack
+- Infra: Terraform (infra/), S3 backend with native lockfile, AWS regions ap-south-1 (+ us-east-1 for CloudFront/ACM/WAF)
+- Backend: Python 3.12 on AWS Lambda (arm64), Powertools for AWS Lambda, Step Functions, DynamoDB single table, S3, KMS, Cognito, API Gateway REST
+- Frontend: React + Vite + TypeScript, served from private S3 via CloudFront (OAC)
+- CI/CD: GitHub Actions with OIDC to AWS (no stored keys); main -> dev auto, prod behind environment approval
+
+## Layout
+- infra/bootstrap, infra/modules/*, infra/envs/{dev,prod}
+- backend/src/migrateiq/handlers  – thin Lambda entry points only (parse event, call core, return)
+- backend/src/migrateiq/core      – pure business logic (parsing, sizing, pricing, tco, report); no AWS calls here
+- backend/src/migrateiq/common    – auth context, tenant guard, logging, errors, AWS clients
+- backend/tests, frontend/, docs/
+
+## Commands
+- Backend: `cd backend && ruff check . && ruff format --check . && pytest -q`
+- Frontend: `cd frontend && npm ci && npm run lint && npm test && npm run build`
+- Infra: `cd infra/envs/dev && terraform fmt -check && terraform validate && checkov -d ../..`
+- Never run `terraform apply`, `terraform destroy`, or any `aws` command that changes resources. Deploys happen only via GitHub Actions.
+
+## Security rules (non-negotiable)
+1. Tenant ID comes ONLY from the verified Cognito JWT claim (`custom:tenant_id`) via `common.auth`. Never read tenant or user IDs from the request body, query string or path for authorisation.
+2. Every DynamoDB key is prefixed `TENANT#<tenant_id>`. All data access goes through the tenant-scoped repository in `common`; no raw table access in handlers.
+3. Every Lambda has its own IAM role with only the specific actions and resource ARNs it needs. No `*` actions, no `*` resources unless the AWS API requires it (document why in a comment).
+4. No secrets, keys, tokens or account IDs in code, tests, fixtures, logs or commit messages. Use Secrets Manager / SSM at runtime.
+5. Validate all input with explicit schemas (Powertools parser / pydantic). Enforce max sizes: upload file, rows, columns, cell length.
+6. Uploaded files are untrusted: process only after the GuardDuty malware scan tag is clean; never execute, eval, unpickle or shell out on content; reject macros and archives with suspicious ratios; escape cells beginning with `= + - @ \t \r` in any CSV/XLSX export.
+7. Errors returned to clients are generic with a correlation ID. Full detail goes to structured logs only; never log tokens, file contents or PII.
+8. All S3 buckets: Block Public Access, SSE-KMS with customer-managed keys, bucket policy denying non-TLS. All DynamoDB tables: KMS, PITR, deletion protection.
+9. Pre-signed URLs: shortest practical expiry (minutes), single object key, fixed content type and size limit.
+10. Security headers on CloudFront: strict CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy. CORS allows only the app domain.
+11. GitHub Actions: pin third-party actions to full commit SHAs, set minimal `permissions`, use OIDC roles scoped to this repo + branch + environment.
+12. Add dependencies only when necessary; pin versions; prefer the standard library.
+
+## How to work
+- Start each task by stating a short plan and the files you will touch; wait for approval on anything touching auth, IAM, tenant isolation or infra.
+- Write tests first for security-critical code (tenant guard, upload validation, parser limits) including negative tests for cross-tenant access.
+- Keep changes small and focused on one module per session.
+- After implementing, review your own diff against the security rules above and list any rule you could not satisfy.
+- Use moto for AWS mocks in tests; tests must not call real AWS.
