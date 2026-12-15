@@ -1,0 +1,162 @@
+# Bootstrap
+
+Creates the pieces every other Terraform stack depends on:
+
+- S3 bucket for Terraform state: Block Public Access, versioning, SSE-KMS with a
+  customer-managed key, TLS 1.2+ only, `prevent_destroy`, and server access
+  logging to a separate log bucket.
+- KMS key for state with rotation enabled and a restrictive key policy: account
+  root may only administer the key; data use is limited to the plan role, the
+  apply role and the principals in `state_admin_principal_arns`, and only
+  through S3 in this account.
+- GitHub OIDC identity provider.
+- `migrateiq-gha-plan`: assumed by pull request jobs. Read only. Trust is limited
+  to `repo:<owner>/<repo>:pull_request`.
+- `migrateiq-gha-apply`: assumed by jobs on `main`. Trust is limited to
+  `repo:<owner>/<repo>:ref:refs/heads/main`.
+- `migrateiq-permissions-boundary`: required on every IAM role the apply role
+  creates. It denies those roles all access to the state and log buckets and to
+  keys aliased `alias/migrateiq-tfstate`.
+- A state bucket policy statement denies every principal except
+  `state_admin_principal_arns` access to objects under `bootstrap/`. It matches
+  on `aws:PrincipalArn`, which for assumed roles is the role ARN. For
+  identity-center roles include the full path in the ARN.
+
+Names and prefixes derive from `project_prefix` (default `migrateiq`).
+
+## What the roles can do
+
+Plan role:
+
+- Read `envs/*` state objects and decrypt with the state key. It has no write
+  access to the state bucket, so plans must run with `-lock=false`.
+- Read IAM and S3 configuration for `migrateiq-*` resources. There is no broad
+  `ReadOnlyAccess`. Add read actions for each service together with its module.
+  It has no unconditioned `s3:ListBucket`; the only way it can list the state
+  bucket is under the `envs/` prefix.
+- State can contain sensitive values. Anyone who can open a pull request in the
+  repository can cause the plan role to read it. Keep repository write access
+  tight and require review for workflow changes (see CODEOWNERS).
+
+Apply role:
+
+- Read, write and delete `envs/*` state objects. It cannot delete object
+  versions and cannot reach the `bootstrap/` state.
+- Create and manage IAM roles named `migrateiq-*` only when the role carries the
+  permissions boundary. It cannot remove a boundary from any role.
+- Explicitly denied: any change to the OIDC provider, to its own role, to the
+  plan role and to the boundary policy; management of the state KMS key and its
+  alias (key policy, grants, rotation, disable, deletion); and management of the
+  state and log buckets (policy, encryption, logging, public access block,
+  versioning, lifecycle, deletion).
+- It can attach only customer managed policies named `migrateiq-*` to roles.
+  AWS managed policies cannot be attached by the pipeline.
+- Service permissions (Lambda, DynamoDB, API Gateway and so on) are added one
+  module at a time in `github_oidc.tf`, scoped to `migrateiq-*` resources. Widen
+  `boundary.tf` in the same change when a module needs it.
+- It cannot pass roles yet. Add `iam:PassRole` with an `iam:PassedToService`
+  condition together with the first module that needs it.
+
+## Variables
+
+| Variable | Notes |
+|----------|-------|
+| `github_owner` | GitHub user or organisation. Required. |
+| `github_repo` | Repository name. Required. |
+| `state_admin_principal_arns` | IAM role or user ARNs allowed to use the state key, for example your administrator role. Use the role ARN, not an assumed-role session ARN. Required. |
+| `aws_region` | Default `ap-south-1`. |
+| `project_prefix` | Default `migrateiq`. |
+| `tags` | Extra tags. |
+
+`*.tfvars` is git-ignored. Pass values with `-var` flags or a local
+`terraform.tfvars` that you never commit. Do not commit account IDs.
+
+## One-time apply (a person, not CI)
+
+Prerequisites: AWS credentials for the target account with permission to create
+the resources above, and Terraform 1.11 or later.
+
+1. Check whether the account already has a GitHub OIDC provider
+   (`token.actions.githubusercontent.com`). An account can have only one. If it
+   exists, import it into this stack before applying instead of creating a
+   second one.
+2. Initialise and review:
+
+   ```
+   cd infra/bootstrap
+   terraform init
+   terraform plan \
+     -var 'github_owner=<owner>' \
+     -var 'github_repo=<repo>' \
+     -var 'state_admin_principal_arns=["<admin role arn>"]'
+   ```
+
+3. Review the plan, then apply it with the same variables.
+4. Record the outputs. Put the role ARNs in GitHub Actions repository variables,
+   not in the repository.
+
+## Move bootstrap state into the bucket
+
+The first apply uses local state. After it succeeds:
+
+1. Create `backend.tf` with the bucket name from the outputs:
+
+   ```hcl
+   terraform {
+     backend "s3" {
+       bucket       = "<state_bucket_name>"
+       key          = "bootstrap/terraform.tfstate"
+       region       = "ap-south-1"
+       encrypt      = true
+       kms_key_id   = "<state_kms_key_arn>"
+       use_lockfile = true
+     }
+   }
+   ```
+
+2. Run `terraform init -migrate-state` and answer yes.
+3. Confirm the remote copy is complete: `terraform state list` and
+   `terraform plan` (expect no changes).
+4. Delete the local state so no unencrypted copy remains:
+
+   ```
+   rm -f terraform.tfstate terraform.tfstate.backup
+   rm -rf .terraform
+   ```
+
+   Both state files are git-ignored. Also delete any copy you made elsewhere.
+5. Commit `backend.tf`. It contains no secrets. If you prefer not to commit
+   the bucket name, use `terraform init -backend-config=...` instead.
+
+From now on, bootstrap changes are applied by a person from a workstation using
+the same procedure. The GitHub roles cannot modify this stack.
+
+## Environment stacks
+
+Environment stacks use the same bucket with their own key, for example
+`envs/dev/terraform.tfstate`. The key must start with `envs/` or the GitHub roles
+cannot reach it.
+
+Workflows that assume these roles must:
+
+- request `permissions: id-token: write` only on the job that assumes a role
+- run PR plans with `terraform plan -lock=false`
+- not use `pull_request_target`
+- not set `environment:` on jobs that assume the apply role (the token subject
+  would change). Production uses its own environment-scoped role in
+  `infra/envs/prod`.
+
+## Moving the repository to another owner
+
+1. Transfer or recreate the repository under the new owner.
+2. Run a plan with the new `github_owner` (and `github_repo` if renamed). The
+   only expected changes are the two role trust policies and descriptions.
+3. Apply it as described above. Until then, workflows from the new location
+   cannot assume the roles, and workflows from the old location can.
+
+## Lock file
+
+`.terraform.lock.hcl` is committed. It records provider hashes for Linux, macOS
+and Windows so CI and workstations verify the same provider build. Update it
+with `terraform init -upgrade` followed by `terraform providers lock` for the
+same platforms.

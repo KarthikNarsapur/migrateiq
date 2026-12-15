@@ -1,0 +1,42 @@
+version: 2
+
+# Only directories that exist today are listed, because Dependabot reports an
+# error for a missing directory. Add entries when these are created:
+#   - pip        /backend
+#   - npm        /frontend
+#   - terraform  /infra/modules/<name>, /infra/envs/dev, /infra/envs/prod
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  # Hash-pinned requirements used by the Checkov and Semgrep CI jobs.
+  - package-ecosystem: "pip"
+    directory: "/.github/ci"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: "terraform"
+    directory: "/infra/bootstrap"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "chore(deps)"
