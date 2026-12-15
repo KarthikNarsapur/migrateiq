@@ -30,10 +30,15 @@ Plan role:
 
 - Read `envs/*` state objects and decrypt with the state key. It has no write
   access to the state bucket, so plans must run with `-lock=false`.
-- Read IAM and S3 configuration for `migrateiq-*` resources. There is no broad
-  `ReadOnlyAccess`. Add read actions for each service together with its module.
-  It has no unconditioned `s3:ListBucket`; the only way it can list the state
-  bucket is under the `envs/` prefix.
+- Read IAM configuration for `migrateiq-*` roles and policies, and S3
+  configuration (including `s3:ListBucket`, which `HeadBucket` needs) for
+  `migrateiq-dev-*` buckets only. The state and log buckets never match that
+  pattern, so the only way the plan role can list the state bucket is under the
+  `envs/` prefix.
+- Read Cognito user pools and KMS keys tagged `Project=<prefix>` and
+  `Environment=dev` through the managed policy `migrateiq-gha-plan-dev-read`.
+  There is no broad `ReadOnlyAccess`. Add read actions for each service together
+  with its module.
 - State can contain sensitive values. Anyone who can open a pull request in the
   repository can cause the plan role to read it. Keep repository write access
   tight and require review for workflow changes (see CODEOWNERS).
@@ -45,15 +50,30 @@ Apply role:
 - Create and manage IAM roles named `migrateiq-*` only when the role carries the
   permissions boundary. It cannot remove a boundary from any role.
 - Explicitly denied: any change to the OIDC provider, to its own role, to the
-  plan role and to the boundary policy; management of the state KMS key and its
-  alias (key policy, grants, rotation, disable, deletion); and management of the
+  plan role, to the boundary policy and to the module policies above; management
+  of the state KMS key and its alias (key policy, grants, aliases, tags,
+  rotation, disable, deletion); and management of the
   state and log buckets (policy, encryption, logging, public access block,
   versioning, lifecycle, deletion).
 - It can attach only customer managed policies named `migrateiq-*` to roles.
   AWS managed policies cannot be attached by the pipeline.
-- Service permissions (Lambda, DynamoDB, API Gateway and so on) are added one
-  module at a time in `github_oidc.tf`, scoped to `migrateiq-*` resources. Widen
-  `boundary.tf` in the same change when a module needs it.
+- Service permissions are added one module at a time in `apply_modules.tf`, as
+  one customer managed policy per module attached to the apply role. Currently:
+  - `migrateiq-gha-apply-auth`: Cognito user pools, scoped by the `Project` and
+    `Environment=dev` tags because pool IDs are random. `CreateUserPool` needs
+    `*` (AWS has no resource-level permission for it) and is constrained by
+    request tags.
+  - `migrateiq-gha-apply-storage`: KMS keys (scoped by tag; `kms:CreateKey` needs
+    `*` and is constrained by request tags, key spec and key usage), the alias
+    `alias/migrateiq-dev-*`, and bucket configuration for `migrateiq-dev-*`. No
+    object actions, so the pipeline cannot read customer data.
+  - Tag-on-create permissions (`cognito-idp:TagResource`, `kms:TagResource`) are
+    a best reading of the AWS documentation and are unverified. If the first
+    apply fails with AccessDenied, the message names the missing action.
+  Every module policy is in the apply role's explicit deny for policy changes,
+  so the apply role cannot rewrite its own permissions. Widen `boundary.tf` in the
+  same change when a module creates roles that need it. The boundary is not
+  changed by the auth and storage modules.
 - It cannot pass roles yet. Add `iam:PassRole` with an `iam:PassedToService`
   condition together with the first module that needs it.
 
