@@ -1,5 +1,15 @@
+variable "github_oidc_sub_prefix" {
+  description = "Immutable OIDC subject prefix of the repository, in the form repo:<owner>@<owner id>/<repo>@<repo id>. Read it with: gh api repos/<owner>/<repo>/actions/oidc/customization/sub. The role trust policies append the event suffix to this value."
+  type        = string
+
+  validation {
+    condition     = can(regex("^repo:[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9._-]+@[0-9]+$", var.github_oidc_sub_prefix))
+    error_message = "github_oidc_sub_prefix must look like repo:<owner>@<owner id>/<repo>@<repo id>, with no wildcards."
+  }
+}
+
 variable "github_owner" {
-  description = "GitHub user or organisation that owns the repository. Change this when the repository moves to another owner."
+  description = "GitHub user or organisation that owns the repository. Used in role descriptions only; trust is decided by github_oidc_sub_prefix."
   type        = string
 
   validation {
@@ -9,7 +19,7 @@ variable "github_owner" {
 }
 
 variable "github_repo" {
-  description = "GitHub repository name, without the owner."
+  description = "GitHub repository name, without the owner. Used in role descriptions only; trust is decided by github_oidc_sub_prefix."
   type        = string
 
   validation {
