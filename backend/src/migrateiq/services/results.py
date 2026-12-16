@@ -15,7 +15,12 @@ from typing import Any
 from botocore.exceptions import ClientError
 
 from migrateiq.common.auth import TenantContext
-from migrateiq.common.errors import InternalError, NotFoundError, ServiceUnavailableError
+from migrateiq.common.errors import (
+    InternalError,
+    NotFoundError,
+    ResultExpiredError,
+    ServiceUnavailableError,
+)
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
@@ -27,6 +32,8 @@ from migrateiq.services.models import (
     result_prefix,
 )
 from migrateiq.services.processing import Outcome, outcome_from_item
+
+_RESULT_GONE = {"NoSuchKey", "404"}
 
 
 def _plain(value: Any) -> Any:
@@ -78,7 +85,13 @@ def get_assessment(
 
     try:
         stored = s3.get_object(Bucket=settings.reports_bucket, Key=key)
-    except ClientError:
+    except ClientError as error:
+        # The key is the right shape for this assessment and the object is simply gone: the
+        # lifecycle expired it. Anything else (access denied, throttling, a missing bucket) is
+        # a fault and stays a generic 500.
+        if str(error.response.get("Error", {}).get("Code", "")) in _RESULT_GONE:
+            logger.warning("result_expired", assessment_id=assessment_id)
+            raise ResultExpiredError("result_expired") from None
         raise InternalError("result_unreadable") from None
     body = stored["Body"]
     try:

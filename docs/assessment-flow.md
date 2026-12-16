@@ -105,8 +105,17 @@ Neither is built.
 
 **Retention mismatch.** The storage module expires reports bucket objects after 90 days. Completed
 results live in the same bucket, so they disappear after 90 days while the DynamoDB item still says
-`COMPLETED`, and `assessment_get` then returns a generic 500. Retention for `results/` and a TTL on
-the item must be decided together.
+`COMPLETED`. `assessment_get` answers that case with **410 Gone**, error code `result_expired`, and
+the logged event `result_expired` (a warning, not an error). Retention for `results/` and a TTL on
+the item still need to be decided together.
+
+Why 410: the result existed and was removed on purpose, so it is permanent and retrying will not
+help; 404 is already used for an unknown or foreign assessment id, and those two must stay
+indistinguishable; and a 5xx would raise alarms and trigger retries for something that is not a
+fault. Only `NoSuchKey` on a key with the correct `results/<tenant>/<assessment_id>/` prefix counts
+as expired. A key outside that prefix is still a generic 500 with `tenant_isolation_violation`, and
+so are a corrupt document, a mismatched assessment id, access denied, throttling or a missing
+bucket.
 
 ## Reading a result (CLAUDE.md rule 13)
 

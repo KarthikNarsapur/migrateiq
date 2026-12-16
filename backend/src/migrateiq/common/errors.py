@@ -59,6 +59,21 @@ class ConflictError(AppError):
     public_message = "Request conflicts with the current state"
 
 
+class ResultExpiredError(AppError):
+    """The stored result was removed on purpose (the bucket lifecycle expired it).
+
+    410 and not 404: 404 means an unknown assessment, or one that belongs to someone else, and
+    those two must stay indistinguishable. 410 is permanent, so a client stops retrying and can
+    offer to run the assessment again. It is not a 5xx because nothing is wrong on the server.
+    """
+
+    status_code = 410
+    code = "result_expired"
+    public_message = (
+        "The result is no longer available. Upload the file again to run a new assessment."
+    )
+
+
 class ItemExistsError(ConflictError):
     """A create was refused because the item already exists."""
 

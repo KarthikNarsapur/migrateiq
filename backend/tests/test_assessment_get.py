@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from api_helpers import (
     REPORTS_BUCKET,
@@ -246,13 +247,83 @@ class TestOtherStatuses:
 
 
 class TestStoredResultProblems:
-    def test_a_missing_result_object(self, api_env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_result_that_has_expired_is_gone_not_broken(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
+        """A correctly prefixed key that no longer exists: the lifecycle removed it."""
+        assessment = complete(api_env, monkeypatch)
+        item = TenantRepository(api_env.table, TenantContext("tenant-a")).get_item(assessment.sk)
+        key = item["result_key"]  # type: ignore[index]
+        api_env.s3.delete_object(Bucket=REPORTS_BUCKET, Key=key)
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
+
+        response = get("tenant-a", assessment.assessment_id)
+
+        assert response["statusCode"] == 410
+        error = response_body(response)["error"]
+        assert error["code"] == "result_expired"
+        assert "no longer available" in error["message"]
+        assert error["correlation_id"]
+        assert "Retry-After" not in response["headers"]  # retrying cannot bring it back
+        assert response["headers"]["Cache-Control"] == "no-store"
+        events = [r for r in log_capture.records if r["message"] == "result_expired"]
+        assert len(events) == 1
+        assert events[0]["tenant_id"] == "tenant-a"
+        assert events[0]["assessment_id"] == assessment.assessment_id
+        assert key not in log_capture.text
+        assert key not in response["body"]
+        assert not any(r["message"] == "tenant_isolation_violation" for r in log_capture.records)
+
+    def test_expired_is_not_reported_as_a_server_error_to_the_error_log(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
         assessment = complete(api_env, monkeypatch)
         item = TenantRepository(api_env.table, TenantContext("tenant-a")).get_item(assessment.sk)
         api_env.s3.delete_object(Bucket=REPORTS_BUCKET, Key=item["result_key"])  # type: ignore[index]
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
+        get("tenant-a", assessment.assessment_id)
+        assert not any(r["level"] == "ERROR" for r in log_capture.records)
+
+    @pytest.mark.parametrize("code", ["AccessDenied", "InternalError", "SlowDown", "NoSuchBucket"])
+    def test_other_storage_errors_stay_a_generic_500(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any, code: str
+    ) -> None:
+        assessment = complete(api_env, monkeypatch)
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
+        real = api_env.s3.get_object
+
+        def failing(**kwargs: Any) -> Any:
+            if kwargs.get("Bucket") == REPORTS_BUCKET:
+                raise ClientError(
+                    {"Error": {"Code": code, "Message": "SECRET-MARKER"}}, "GetObject"
+                )
+            return real(**kwargs)
+
+        monkeypatch.setattr(api_env.s3, "get_object", failing)
         response = get("tenant-a", assessment.assessment_id)
         assert response["statusCode"] == 500
         assert response_body(response)["error"]["code"] == "internal_error"
+        assert "SECRET-MARKER" not in response["body"]
+        assert not any(r["message"] == "result_expired" for r in log_capture.records)
+
+    def test_a_foreign_prefixed_key_is_never_reported_as_expired(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
+        mine = complete(api_env, monkeypatch, tenant="tenant-a")
+        raw_update(api_env, "tenant-a", mine, result_key="results/tenant-b/x/gone.json")
+        response = get("tenant-a", mine.assessment_id)
+        assert response["statusCode"] == 500
+        assert any(r["message"] == "tenant_isolation_violation" for r in log_capture.records)
+        assert not any(r["message"] == "result_expired" for r in log_capture.records)
+
+    def test_an_expired_result_that_was_never_presentable_is_still_a_503(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = complete(api_env, monkeypatch, source="test-static")
+        item = TenantRepository(api_env.table, TenantContext("tenant-a")).get_item(assessment.sk)
+        api_env.s3.delete_object(Bucket=REPORTS_BUCKET, Key=item["result_key"])  # type: ignore[index]
+        assert get("tenant-a", assessment.assessment_id)["statusCode"] == 503
 
     def test_an_otherwise_valid_document_for_another_assessment_is_refused(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch
