@@ -12,9 +12,10 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 
 ## Layout
 - infra/bootstrap, infra/modules/*, infra/envs/{dev,prod}
-- backend/src/migrateiq/handlers  – thin Lambda entry points only (parse event, call core, return)
+- backend/src/migrateiq/handlers  – thin Lambda entry points only: authenticate via `common.auth`, read the body and path through `common.http`, call a service, return. Handlers never index the event and never import boto3.
+- backend/src/migrateiq/services  – use cases behind the handlers: request validation, orchestration and AWS calls. They receive a verified `TenantContext` and plain values, never the raw event.
 - backend/src/migrateiq/core      – pure business logic (parsing, sizing, pricing, tco, report); no AWS calls here
-- backend/src/migrateiq/common    – auth context, tenant guard, logging, errors, AWS clients
+- backend/src/migrateiq/common    – auth context, tenant guard, logging, errors, settings, AWS clients, HTTP plumbing
 - backend/tests, frontend/, docs/
 
 ## Commands
@@ -24,11 +25,11 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 - Never run `terraform apply`, `terraform destroy`, or any `aws` command that changes resources. Deploys happen only via GitHub Actions.
 
 ## Security rules (non-negotiable)
-1. Tenant ID comes ONLY from the verified Cognito JWT claim (`custom:tenant_id`) via `common.auth`. Never read tenant or user IDs from the request body, query string or path for authorisation. The claim exists only in the Cognito ID token; access tokens do not carry custom attributes. The API Gateway authorizer and the frontend must therefore use ID tokens, and a request without the claim is rejected.
+1. Tenant ID comes ONLY from the verified Cognito JWT claim (`custom:tenant_id`) via `common.auth`. Never read tenant or user IDs from the request body, query string or path for authorisation. The claim exists only in the Cognito ID token; access tokens do not carry custom attributes. The API Gateway authorizer and the frontend must therefore use ID tokens, and a request without the claim is rejected. A static test (`backend/tests/test_handlers_static.py`) fails the build if a handler, service or `common/http.py` contains an exact identity literal (`tenant_id`, `custom:tenant_id`, `sub`, `username`, `user_id`, `cognito:username`), reads the query string, headers or authorizer, or uses `event` other than as a call argument.
 2. Every DynamoDB key is prefixed `TENANT#<tenant_id>`. All data access goes through the tenant-scoped repository in `common`; no raw table access in handlers. The table's key attributes are `pk` (partition, string) and `sk` (sort, string). They are coupled to the repository: defined once as `PK_ATTRIBUTE` and `SK_ATTRIBUTE` in `common/tenancy.py` and used everywhere the repository touches a key. The Terraform table definition must match them, and `tests/test_table_schema.py` fails if the table schema and the repository constants diverge.
 3. Every Lambda has its own IAM role with only the specific actions and resource ARNs it needs. No `*` actions, no `*` resources unless the AWS API requires it (document why in a comment). Every `aws_iam_role` must set `permissions_boundary` to the project boundary policy. The only exemptions are `aws_iam_role.plan` and `aws_iam_role.apply` in `infra/bootstrap`, which are protected by explicit denies instead; every other role must set the boundary.
 4. No secrets, keys, tokens or account IDs in code, tests, fixtures, logs or commit messages. Use Secrets Manager / SSM at runtime. The one exception is the bootstrap stack's `backend.tf`, which is the only place the state bucket name and state KMS key ARN are committed; every other stack receives them through `-backend-config`.
-5. Validate all input with explicit schemas (Powertools parser / pydantic). Enforce max sizes: upload file, rows, columns, cell length.
+5. Validate all input with explicit, strict schemas: standard-library validators that reject unknown fields, wrong types and oversize values. Pydantic and the Powertools parser are not used: they add a compiled dependency, and rule 12 prefers the standard library. Enforce max sizes: request body, upload file, rows, columns, cell length.
 6. Uploaded files are untrusted: process only after the GuardDuty malware scan tag is clean; never execute, eval, unpickle or shell out on content; reject macros and archives with suspicious ratios; escape cells beginning with `= + - @ \t \r` in any CSV/XLSX export.
 7. Errors returned to clients are generic with a correlation ID. Full detail goes to structured logs only; never log tokens, file contents or PII.
 8. All S3 buckets: Block Public Access, SSE-KMS with customer-managed keys, bucket policy denying non-TLS. All DynamoDB tables: KMS, PITR, deletion protection.

@@ -22,6 +22,7 @@ class AppError(Exception):
     status_code = 500
     code = "internal_error"
     public_message = "Internal server error"
+    retry_after_seconds: int | None = None
 
     def __init__(self, reason: str | None = None) -> None:
         super().__init__(self.code)
@@ -60,6 +61,19 @@ class ConflictError(AppError):
 
 class ItemExistsError(ConflictError):
     """A create was refused because the item already exists."""
+
+
+class ServiceUnavailableError(AppError):
+    """Nothing is wrong with the request; try again shortly. Used for time budget and outages."""
+
+    status_code = 503
+    code = "service_unavailable"
+    public_message = "The service is temporarily unavailable. Try again shortly."
+    retry_after_seconds = 5
+
+
+class BudgetExceededError(ServiceUnavailableError):
+    """The request ran out of its time budget before it could finish safely."""
 
 
 class InternalError(AppError):
@@ -118,13 +132,12 @@ def error_response(
             "correlation_id": correlation_id,
         }
     }
-    return {
-        "statusCode": error.status_code,
-        "headers": {
-            "Content-Type": "application/json",
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "no-store",
-            "X-Correlation-Id": correlation_id,
-        },
-        "body": json.dumps(body),
+    headers = {
+        "Content-Type": "application/json",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "X-Correlation-Id": correlation_id,
     }
+    if error.retry_after_seconds is not None:
+        headers["Retry-After"] = str(error.retry_after_seconds)
+    return {"statusCode": error.status_code, "headers": headers, "body": json.dumps(body)}
