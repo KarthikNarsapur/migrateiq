@@ -718,6 +718,7 @@ resource "aws_iam_role_policy_attachment" "apply_api" {
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "apply_observability" {
+  #checkov:skip=CKV_AWS_356: logs:DescribeLogGroups is a read-only list call; the AWS reference lists no resource type for it (unverified), so "*" is the only possible resource.
   # The AWS reference maps CreateLogGroup to both logs:TagLogGroup and
   # logs:TagResource, so both are listed.
   statement {
@@ -739,12 +740,25 @@ data "aws_iam_policy_document" "apply_observability" {
     resources = local.dev_log_group_arns
   }
 
-  # Read only. Whether these support resource-level permissions is unverified,
-  # so they use "*" because the provider calls them with name prefixes.
+  # Read only. The AWS reference lists log-group as a required resource type for
+  # DescribeMetricFilters (read from a summary, not verbatim; unverified), so it
+  # is scoped to the dev log groups. If the provider's read fails with
+  # AccessDenied naming this action, this statement is the one to revisit.
   statement {
-    sid       = "DescribeLogGroupsAndMetricFilters"
+    sid       = "DescribeDevMetricFilters"
     effect    = "Allow"
-    actions   = ["logs:DescribeLogGroups", "logs:DescribeMetricFilters"]
+    actions   = ["logs:DescribeMetricFilters"]
+    resources = local.dev_log_group_arns
+  }
+
+  # Read only. The AWS reference lists no resource type for DescribeLogGroups
+  # (summary, not verbatim; unverified), so it needs "*". The provider calls it
+  # with a name prefix, which IAM does not evaluate. The document carries a
+  # narrow Checkov skip for this statement.
+  statement {
+    sid       = "DescribeLogGroups"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
     resources = ["*"]
   }
 
@@ -896,6 +910,7 @@ resource "aws_iam_role_policy_attachment" "plan_data_read" {
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "plan_api_read" {
+  #checkov:skip=CKV_AWS_356: logs:DescribeLogGroups is a read-only list call; the AWS reference lists no resource type for it (unverified), so "*" is the only possible resource.
   statement {
     sid    = "ReadDevFunctions"
     effect = "Allow"
@@ -948,11 +963,19 @@ data "aws_iam_policy_document" "plan_api_read" {
     resources = local.dev_log_group_arns
   }
 
+  # Same reasoning and same unverified status as in apply_observability.
   statement {
-    sid       = "DescribeLogGroupsAndMetricFilters"
+    sid       = "DescribeDevMetricFilters"
     effect    = "Allow"
-    actions   = ["logs:DescribeLogGroups", "logs:DescribeMetricFilters"]
-    resources = ["*"] # Resource-level support unverified. Read only.
+    actions   = ["logs:DescribeMetricFilters"]
+    resources = local.dev_log_group_arns
+  }
+
+  statement {
+    sid       = "DescribeLogGroups"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"] # No resource type is listed for it (summary, unverified). Read only.
   }
 
   statement {

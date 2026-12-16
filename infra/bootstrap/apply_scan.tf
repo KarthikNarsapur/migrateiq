@@ -142,15 +142,26 @@ resource "aws_iam_role_policy_attachment" "apply_scan" {
 }
 
 data "aws_iam_policy_document" "plan_scan_read" {
+  # The AWS reference lists the malware protection plan as the resource type for
+  # Get and ListTagsForResource (read from a summary, not verbatim; unverified).
+  # Plan IDs are random, so the ARN matches every plan in the account and region.
+  # If a plan read fails with AccessDenied, check the plan ARN form first; it is
+  # the same one the apply policy uses.
   statement {
     sid    = "ReadMalwareProtectionPlans"
     effect = "Allow"
     actions = [
       "guardduty:GetMalwareProtectionPlan",
-      "guardduty:ListMalwareProtectionPlans",
       "guardduty:ListTagsForResource",
     ]
-    resources = ["*"] # Plan IDs are random; list has no resource type. Read only.
+    resources = [local.guardduty_plan_arn]
+  }
+
+  statement {
+    sid       = "ListMalwareProtectionPlans"
+    effect    = "Allow"
+    actions   = ["guardduty:ListMalwareProtectionPlans"]
+    resources = ["*"] # No resource type is listed for it (summary, unverified). Read only.
   }
 
   statement {

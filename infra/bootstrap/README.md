@@ -155,7 +155,7 @@ and each item must be narrowed or re-justified before it is reused there.
   `TagApiGatewayResources` are scoped by ARN only, because REST API IDs are random
   and API Gateway tag conditions are unverified.
 - **`"*"` on read-only list actions.** `ListWebAcls`,
-  `DescribeLogGroupsAndMetricFilters` and `ListMalwareProtectionPlans` use
+  `DescribeLogGroups` and `ListMalwareProtectionPlans` use
   `"*"` because the AWS reference lists no resource type for them, or their
   resource-level support is unverified. They change nothing.
 - **`"*"` on `CreateMalwareProtectionPlan`.** AWS lists no resource type for it.
