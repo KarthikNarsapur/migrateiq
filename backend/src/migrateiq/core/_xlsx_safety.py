@@ -73,8 +73,13 @@ _WORKBOOK = "xl/workbook.xml"
 _DRIVE = re.compile(r"[A-Za-z]:")
 _WORKSHEET_PREFIX = "xl/worksheets/"
 _ROW_TAG = re.compile(rb"<row[\s/>]")
+# A formula is an <f> element inside a cell, with or without a namespace prefix. Every kind
+# (plain, shared, array, data table) uses it, and the character after "f" cannot continue a
+# longer element name, so <font>, <fill> and <formula1> do not match.
+_FORMULA_TAG = re.compile(rb"<(?:[A-Za-z_][\w.\-]*:)?f[\s/>]")
 _ROW_NUMBER = re.compile(rb'<row\b[^>]{0,300}?\sr="([0-9]{1,12})"')
 _ROW_TAIL = 400
+_FORMULA_TAIL = 64
 
 _READ_ERRORS = (
     zipfile.BadZipFile,
@@ -138,6 +143,10 @@ def inspect_archive(data: bytes, max_row_number: int | None = None) -> str | Non
     When `max_row_number` is given, any worksheet that has a row numbered above it, or more
     row elements than it, is rejected with "too_many_rows". Readers that stop at a row limit
     would otherwise silently ignore the rest of the sheet.
+
+    Any worksheet part that contains a formula is rejected with "formulas_not_allowed", on any
+    sheet and in any column, before a cell is read. That is cheaper than inspecting every cell
+    and also covers columns the parser never reads.
     """
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -188,12 +197,10 @@ def _bounded_scan(
         lowered = _normalised(info.filename).lower()
         scan_dtd = bool(_DTD_MARKERS) and lowered.endswith(_XML_SUFFIXES)
         is_content_types = lowered == _CONTENT_TYPES
-        scan_rows = (
-            max_row_number is not None
-            and lowered.startswith(_WORKSHEET_PREFIX)
-            and lowered.endswith(".xml")
-        )
+        is_worksheet = lowered.startswith(_WORKSHEET_PREFIX) and lowered.endswith(".xml")
+        scan_rows = max_row_number is not None and is_worksheet
         row_tail = b""
+        formula_tail = b""
         row_elements = 0
         content_head = b""
         member_total = 0
@@ -213,6 +220,11 @@ def _bounded_scan(
                         if any(marker in window for marker in _DTD_MARKERS):
                             return "unsafe_xml"
                         tail = window[-(longest - 1) :] if longest > 1 else b""
+                    if is_worksheet:
+                        window = formula_tail + chunk
+                        if _FORMULA_TAG.search(window):
+                            return "formulas_not_allowed"
+                        formula_tail = window[-_FORMULA_TAIL:]
                     if scan_rows and max_row_number is not None:
                         buffer = row_tail + chunk
                         for match in _ROW_TAG.finditer(buffer):

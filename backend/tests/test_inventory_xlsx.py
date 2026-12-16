@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import random
+import re
 import time
 from typing import Any
 
@@ -29,6 +30,7 @@ from xlsx_builders import (
     ENTITY_BOMB,
     RVTOOLS_HEADERS,
     build_workbook,
+    build_workbook_with_formula_on_another_sheet,
     build_workbook_with_string_cell,
     duplicate_member_zip,
     lie_about_size,
@@ -37,6 +39,7 @@ from xlsx_builders import (
     rewrite_zip,
     rvtools_row,
     with_prefix,
+    with_sheet_xml,
     xxe_prefix,
     zeros_member_zip,
     zip_of,
@@ -311,6 +314,134 @@ class TestFormulas:
 
     def test_characters_inside_text_are_fine(self) -> None:
         assert parse_rvtools_xlsx(build_workbook([rvtools_row(name="web=01+a@b-c")])).ok
+
+
+class TestFormulasAreRejectedAtArchiveLevel:
+    """Formulas are found in the worksheet XML before any cell is read, wherever they sit."""
+
+    @pytest.mark.parametrize(
+        "element",
+        [
+            "<f>1+1</f>",
+            '<f t="shared" ref="A2:A9" si="0">1+1</f>',
+            '<f t="shared" si="0"/>',
+            '<f t="array" ref="A2">1+1</f>',
+            '<f t="dataTable" ref="A2" dt2D="1"/>',
+            "<x:f>1+1</x:f>",
+            "<ns0:f t='array'>1+1</ns0:f>",
+            "<f\n>1+1</f>",
+        ],
+    )
+    def test_every_form_of_the_formula_element(self, element: str) -> None:
+        data = with_sheet_xml(
+            build_workbook(),
+            lambda xml: xml.replace(
+                "</sheetData>", f'<row r="9"><c r="A9">{element}</c></row></sheetData>'
+            ),
+        )
+        assert _error_code(parse_rvtools_xlsx(data)) == "formulas_not_allowed"
+
+    def test_a_formula_in_a_column_beyond_the_header_is_rejected(self) -> None:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "vInfo"
+        ws.append(RVTOOLS_HEADERS)
+        ws.append(rvtools_row())
+        ws["Z2"] = "=1+1"
+        buffer = io.BytesIO()
+        wb.save(buffer)
+        assert _error_code(parse_rvtools_xlsx(buffer.getvalue())) == "formulas_not_allowed"
+
+    def test_a_formula_on_a_sheet_the_parser_does_not_read_is_rejected(self) -> None:
+        data = build_workbook_with_formula_on_another_sheet()
+        assert _error_code(parse_rvtools_xlsx(data)) == "formulas_not_allowed"
+
+    def test_a_header_formula_is_still_stopped_when_the_archive_scan_misses_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The header cells are also checked one by one, as a second layer."""
+        monkeypatch.setattr(_xlsx_safety, "_FORMULA_TAG", re.compile(rb"(?!x)x"))
+        headers = ["=1+1", *RVTOOLS_HEADERS[1:]]
+        data = build_workbook(headers=headers)
+        assert _error_code(parse_rvtools_xlsx(data)) == "formulas_not_allowed"
+
+    def test_a_formula_in_a_data_cell_is_still_stopped_by_the_text_rule(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With the archive scan off, the leading-character rule still rejects the row."""
+        monkeypatch.setattr(_xlsx_safety, "_FORMULA_TAG", re.compile(rb"(?!x)x"))
+        result = parse_rvtools_xlsx(build_workbook([rvtools_row(name="=1+1"), rvtools_row("ok")]))
+        assert [s.name for s in result.servers] == ["ok"]
+        assert [(e.row, e.column, e.code) for e in result.errors] == [(2, "name", "formula_like")]
+
+    def test_lookalike_elements_are_not_formulas(self) -> None:
+        lookalikes = "<font/><fill/><filterColumn/><fitToPage/><formula1>1</formula1><fx/>"
+        data = with_sheet_xml(
+            build_workbook(), lambda xml: xml.replace("</sheetData>", "</sheetData>" + lookalikes)
+        )
+        assert _error_code(parse_rvtools_xlsx(data)) != "formulas_not_allowed"
+
+    def test_the_check_still_runs_when_the_element_straddles_a_read_boundary(self) -> None:
+        padding = '<row r="3"/>' * 5000  # pushes the formula across 64 KiB read windows
+        for extra in range(0, 4096, 509):
+            data = with_sheet_xml(
+                build_workbook(),
+                lambda xml, extra=extra: xml.replace(
+                    "</sheetData>", padding + " " * extra + '<c r="A9"><f>1+1</f></c></sheetData>'
+                ),
+            )
+            assert _error_code(parse_rvtools_xlsx(data)) in {
+                "formulas_not_allowed",
+                "too_many_rows",
+            }
+
+
+class TestOnlyTheColumnsInUseAreRead:
+    def test_the_work_bound_counts_every_cell_the_xml_parser_must_handle(self) -> None:
+        """A narrow read window does not make a wide sheet cheap, so the bound must not shrink."""
+        extra = [f"extra{n}" for n in range(32)]
+        rows = [[*rvtools_row(f"s{n}"), *([None] * len(extra))] for n in range(3)]
+        result = parse_rvtools_xlsx(build_workbook(rows, headers=[*RVTOOLS_HEADERS, *extra]))
+        assert result.ok
+        assert len(result.servers) == 3
+        # 40 columns in the header, so 40 cells for the header and 40 for each of the 3 rows
+        assert result.cells_visited == 40 * 4
+
+    def test_a_wide_sheet_with_few_columns_in_use_still_hits_the_work_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(inventory, "MAX_CELLS_VISITED", 500)
+        extra = [f"extra{n}" for n in range(92)]  # 100 columns, only the first 8 in use
+        rows = [[*rvtools_row(f"s{n}"), *([None] * len(extra))] for n in range(10)]
+        result = parse_rvtools_xlsx(build_workbook(rows, headers=[*RVTOOLS_HEADERS, *extra]))
+        assert _error_code(result) == "too_many_cells"
+        assert result.cells_visited == 100 * 6  # header plus five rows reach 600, above the 500
+
+    def test_the_window_runs_from_the_first_to_the_last_column_in_use(self) -> None:
+        filler_left = [f"left{n}" for n in range(10)]
+        filler_right = [f"right{n}" for n in range(20)]
+        headers = [*filler_left, *RVTOOLS_HEADERS, *filler_right]
+        rows = [[*([None] * 10), *rvtools_row(f"s{n}"), *([None] * 20)] for n in range(4)]
+        result = parse_rvtools_xlsx(build_workbook(rows, headers=headers))
+        assert [s.name for s in result.servers] == [f"s{n}" for n in range(4)]
+        assert result.cells_visited == len(headers) * 5
+
+    def test_values_come_from_the_right_columns_when_the_window_is_offset(self) -> None:
+        headers = ["note", "other", *RVTOOLS_HEADERS, "tail"]
+        rows = [["n", "o", *rvtools_row("offset-vm", cpus=6, memory_mib=8192), "t"]]
+        server = parse_rvtools_xlsx(build_workbook(rows, headers=headers)).servers[0]
+        assert (server.name, server.vcpu, server.memory_gb) == ("offset-vm", 6, 8.0)
+
+    def test_a_row_with_data_only_outside_the_window_is_skipped_not_misread(self) -> None:
+        headers = [*RVTOOLS_HEADERS, "annotation"]
+        rows = [
+            rvtools_row("a") + ["x"],
+            [None] * 8 + ["only an annotation"],
+            rvtools_row("b") + [None],
+        ]
+        result = parse_rvtools_xlsx(build_workbook(rows, headers=headers))
+        assert [s.name for s in result.servers] == ["a", "b"]
+        assert result.errors == ()
 
 
 class TestCellValues:

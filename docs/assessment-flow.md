@@ -136,12 +136,28 @@ never see the tag.
 - **Timeout: under 29 seconds** (API Gateway's integration limit). Use 28 seconds, with the
   handler's own budget of 25 seconds inside it.
 - **Memory is sized for CPU, not RAM.** Measured on a synthetic workbook of 5,000 rows by 120
-  columns (9.5 MiB, 38.6 MiB uncompressed, 600,120 cells, close to the 10 MiB limit): peak memory
-  rose by about 3 MiB over the interpreter baseline, because openpyxl streams. Parse time was
-  about 9.5 seconds on a developer machine, of which 0.3 seconds was the archive safety scan and
-  the rest openpyxl reading cells plus the per-cell checks. Lambda CPU scales with memory (one
-  full vCPU at about 1,769 MB), so start at 1,769 MB or more on arm64 and re-measure there. Do not
-  size down on the strength of the memory figure.
+  columns (9.5 MiB, 38.6 MiB uncompressed, 600,120 cells, close to the 10 MiB limit, strings
+  stored inline, which is the slowest accepted format): peak memory rose by about 3 MiB over the
+  interpreter baseline, because openpyxl streams.
+- **Parse time is about 6 seconds for that workbook on a developer machine** (6.0 to 6.6 s,
+  best of five, alternating old and new code in separate processes). Roughly: 0.3 s for the
+  archive safety scan, 1.7 s for openpyxl to open the workbook, 4.6 s for openpyxl to read the
+  cells. An earlier figure of about 9.5 s in an older revision of this document was measured
+  while other work was running and was wrong. Timings on this machine drift a lot (later runs in
+  one process can be several times slower), so compare best-of-N runs and ratios.
+- **Why the parser was not made much faster.** Detecting formulas at archive level and reading
+  only the columns in use were both done, and moved the total by 2 to 3 percent. openpyxl parses
+  the XML of every cell, whichever cells we ask for; a clean A/B of reading all 120 columns as
+  cells (5.24 s), as plain values (5.05 s) and only 8 columns (5.04 s) showed it. The remaining
+  cost is inside openpyxl. A throwaway spike that reads only the needed cells with
+  `defusedxml.ElementTree.iterparse` took 1.8 s for the sheet (about 3.5 times faster than
+  openpyxl's 6.3 s for opening and reading), and a raw expat reader 0.65 s. Either means writing
+  our own cell reader (shared strings, inline and rich text, types, date formats) instead of
+  using openpyxl's. That is a decision for later, not done. `backend/benchmarks/parse_inventory.py`
+  and `tests/test_parser_benchmark.py` keep the benchmark; the test only guards that our code
+  adds little on top of openpyxl.
+- Lambda CPU scales with memory (one full vCPU at about 1,769 MB), so start at 1,769 MB or more
+  on arm64 and re-measure there. Do not size down on the strength of the memory figure.
 - **A file that cannot finish in 25 seconds can never complete.** The parse cannot be interrupted,
   a timeout leaves the assessment pending, and a retry repeats the same work. Large workbooks need
   asynchronous processing (a Step Functions state machine, as CLAUDE.md's stack implies) before

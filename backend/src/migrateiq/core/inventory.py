@@ -9,6 +9,12 @@ Uploaded files are untrusted (CLAUDE.md rules 5 and 6). Both parsers:
 * never echo cell content in an error.
 
 Row numbers are spreadsheet rows: the header is row 1.
+
+xlsx workbooks: formulas are rejected before any cell is read, in any column of any sheet
+(see _xlsx_safety). Only the columns from the first to the last one in use are read, as plain
+values. That keeps our own work small but does not make a wide sheet cheap, because the XML of
+every cell still has to be parsed, so the work bound (MAX_CELLS_VISITED) counts the full header
+width of every row.
 """
 
 from __future__ import annotations
@@ -672,9 +678,17 @@ def _read_vinfo(sheet: Any, columns: RvToolsColumns) -> ParseResult:
     if missing:
         return _header_error(columns, missing, visited)
 
+    # Only the columns in use are read: from the first to the last of them. openpyxl still has
+    # to parse the XML in between, but it no longer builds cell objects for the columns outside
+    # the window or for the ones inside it. Formulas were rejected at archive level, so cell
+    # types are not needed and plain values are enough.
+    used = [index for indexes in positions.values() for index in indexes]
+    first_index = min(used)
+    window_width = max(used) - first_index + 1
+
     def first_value(row: Sequence[Any], name: str) -> Any:
         for index in positions[name]:
-            value = _cell_value(row[index])
+            value = row[index - first_index]
             if not _is_blank(value):
                 return value
         return None
@@ -689,16 +703,20 @@ def _read_vinfo(sheet: Any, columns: RvToolsColumns) -> ParseResult:
     # An explicit row window means the declared <dimension> is never trusted. The archive scan has
     # already rejected any sheet with rows beyond this window. Blank rows are only counted once a
     # later row has content, so trailing padding does not distort the visit count.
-    window = sheet.iter_rows(min_row=2, max_row=MAX_SCAN_ROWS + 1, max_col=width)
+    window = sheet.iter_rows(
+        min_row=2,
+        max_row=MAX_SCAN_ROWS + 1,
+        min_col=first_index + 1,
+        max_col=first_index + window_width,
+        values_only=True,
+    )
     for row_number, row in enumerate(window, start=2):
-        for cell in row:
-            if getattr(cell, "data_type", None) == "f":
-                return _file_error("formulas_not_allowed", cells_visited=visited + width)
-
-        if all(_is_blank(_cell_value(cell)) for cell in row):
+        if all(_is_blank(value) for value in row):
             pending_blank_rows += 1
             pending_blank_cells += width
             continue
+        # The work bound counts every cell in the header's width, not just the window we read:
+        # openpyxl has to parse the XML of all of them either way.
         visited += pending_blank_cells + width
         skipped += pending_blank_rows
         pending_blank_rows = pending_blank_cells = 0
