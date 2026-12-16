@@ -43,3 +43,13 @@ variable "logs_noncurrent_expiration_days" {
   type        = number
   default     = 30
 }
+
+variable "scan_role_name" {
+  description = "Name of the IAM role that GuardDuty Malware Protection for S3 assumes to scan the uploads bucket. It is created by hand in infra/bootstrap (the scan_role_name local there) and must match it. The uploads bucket policy exempts this role, and its GuardDutyMalwareProtection session, from the encryption denies and lets only it write the scan-result tag."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.scan_role_name))
+    error_message = "scan_role_name must be a plain IAM role name of 1 to 64 characters, without a path."
+  }
+}
