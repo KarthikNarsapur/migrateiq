@@ -9,6 +9,12 @@ Uploaded files are untrusted (CLAUDE.md rules 5 and 6). Both parsers:
 * never echo cell content in an error.
 
 Row numbers are spreadsheet rows: the header is row 1.
+
+xlsx workbooks: formulas are rejected before any cell is read, in any column of any sheet
+(see _xlsx_safety). Only the columns from the first to the last one in use are read, as plain
+values. That keeps our own work small but does not make a wide sheet cheap, because the XML of
+every cell still has to be parsed, so the work bound (MAX_CELLS_VISITED) counts the full header
+width of every row.
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
@@ -47,6 +53,9 @@ MAX_XLSX_COLUMNS = 160
 MAX_CELL_LENGTH = 256
 MAX_CELLS_VISITED = 1_000_000
 MAX_ERRORS = 200
+# How often the parse loops call the progress callback: every this many rows. The callback lets
+# the caller enforce a time budget, because a parse cannot otherwise be interrupted.
+PROGRESS_EVERY_ROWS = 200
 
 VCPU_MIN, VCPU_MAX = 1, 1024
 MEMORY_GB_MIN, MEMORY_GB_MAX = Decimal("0.25"), Decimal(24576)
@@ -340,12 +349,35 @@ def _collect(
 # ---------------------------------------------------------------------------
 
 
-def parse_csv(data: object) -> ParseResult:
-    """Parse the CSV inventory template. Never raises."""
+def parse_csv(data: object, *, on_progress: Callable[[], None] | None = None) -> ParseResult:
+    """Parse the CSV inventory template. Never raises on bad input.
+
+    `on_progress` is called after every PROGRESS_EVERY_ROWS rows. Whatever it raises is raised
+    from here unchanged, so a caller can use it to stop a parse that has run out of time.
+    """
     try:
-        return _parse_csv(data)
+        return _parse_csv(data, on_progress)
+    except _ParseInterruptedError as stop:
+        raise stop.original from None
     except Exception:  # noqa: BLE001 - the contract is that bad input never raises
         return _file_error("unreadable_file")
+
+
+class _ParseInterruptedError(Exception):
+    """Internal: the progress callback raised. Carries the original so it is not swallowed."""
+
+    def __init__(self, original: BaseException) -> None:
+        super().__init__("interrupted")
+        self.original = original
+
+
+def _tick(on_progress: Callable[[], None] | None) -> None:
+    if on_progress is None:
+        return
+    try:
+        on_progress()
+    except BaseException as error:  # noqa: BLE001 - re-raised unchanged by the public parsers
+        raise _ParseInterruptedError(error) from None
 
 
 def _bytes_input(data: object) -> bytes | None:
@@ -356,7 +388,7 @@ def _bytes_input(data: object) -> bytes | None:
     return None
 
 
-def _parse_csv(raw: object) -> ParseResult:
+def _parse_csv(raw: object, on_progress: Callable[[], None] | None) -> ParseResult:
     data = _bytes_input(raw)
     if data is None:
         return _file_error("invalid_input")
@@ -380,6 +412,8 @@ def _parse_csv(raw: object) -> ParseResult:
 
     try:
         for record_number, cells in enumerate(reader, start=1):
+            if record_number % PROGRESS_EVERY_ROWS == 0:
+                _tick(on_progress)
             if record_number > MAX_SCAN_ROWS + 1:
                 return _file_error("too_many_rows", cells_visited=visited)
             visited += len(cells)
@@ -574,10 +608,22 @@ def load_rvtools_columns() -> RvToolsColumns:
 # ---------------------------------------------------------------------------
 
 
-def parse_rvtools_xlsx(data: object, *, columns: RvToolsColumns | None = None) -> ParseResult:
-    """Parse the vInfo sheet of an RVTools .xlsx export. Never raises."""
+def parse_rvtools_xlsx(
+    data: object,
+    *,
+    columns: RvToolsColumns | None = None,
+    on_progress: Callable[[], None] | None = None,
+) -> ParseResult:
+    """Parse the vInfo sheet of an RVTools .xlsx export. Never raises on bad input.
+
+    `on_progress` is called once after the archive safety scan and then after every
+    PROGRESS_EVERY_ROWS rows of the sheet (the loop also walks the blank rows openpyxl pads up
+    to the row limit). Whatever it raises is raised from here unchanged.
+    """
     try:
-        return _parse_xlsx(data, columns or load_rvtools_columns())
+        return _parse_xlsx(data, columns or load_rvtools_columns(), on_progress)
+    except _ParseInterruptedError as stop:
+        raise stop.original from None
     except Exception:  # noqa: BLE001 - the contract is that bad input never raises
         return _file_error("unreadable_file")
 
@@ -611,7 +657,9 @@ def _header_error(columns: RvToolsColumns, missing: list[str], visited: int) -> 
     )
 
 
-def _parse_xlsx(raw: object, columns: RvToolsColumns) -> ParseResult:
+def _parse_xlsx(
+    raw: object, columns: RvToolsColumns, on_progress: Callable[[], None] | None
+) -> ParseResult:
     data = _bytes_input(raw)
     if data is None:
         return _file_error("invalid_input")
@@ -628,6 +676,7 @@ def _parse_xlsx(raw: object, columns: RvToolsColumns) -> ParseResult:
     problem = _xlsx_safety.inspect_archive(data, max_row_number=MAX_SCAN_ROWS + 1)
     if problem is not None:
         return _file_error(problem)
+    _tick(on_progress)
 
     try:
         workbook = openpyxl.load_workbook(
@@ -638,14 +687,18 @@ def _parse_xlsx(raw: object, columns: RvToolsColumns) -> ParseResult:
     try:
         if VINFO_SHEET not in workbook.sheetnames:
             return _file_error("sheet_not_found")
-        return _read_vinfo(workbook[VINFO_SHEET], columns)
+        return _read_vinfo(workbook[VINFO_SHEET], columns, on_progress)
+    except _ParseInterruptedError:
+        raise
     except Exception as error:  # noqa: BLE001
         return _file_error(_xlsx_safety.classify_openpyxl_error(error))
     finally:
         workbook.close()
 
 
-def _read_vinfo(sheet: Any, columns: RvToolsColumns) -> ParseResult:
+def _read_vinfo(
+    sheet: Any, columns: RvToolsColumns, on_progress: Callable[[], None] | None
+) -> ParseResult:
     header_rows = list(sheet.iter_rows(min_row=1, max_row=1, max_col=MAX_XLSX_COLUMNS + 1))
     header_cells = list(header_rows[0]) if header_rows else []
     for cell in header_cells:
@@ -672,9 +725,17 @@ def _read_vinfo(sheet: Any, columns: RvToolsColumns) -> ParseResult:
     if missing:
         return _header_error(columns, missing, visited)
 
+    # Only the columns in use are read: from the first to the last of them. openpyxl still has
+    # to parse the XML in between, but it no longer builds cell objects for the columns outside
+    # the window or for the ones inside it. Formulas were rejected at archive level, so cell
+    # types are not needed and plain values are enough.
+    used = [index for indexes in positions.values() for index in indexes]
+    first_index = min(used)
+    window_width = max(used) - first_index + 1
+
     def first_value(row: Sequence[Any], name: str) -> Any:
         for index in positions[name]:
-            value = _cell_value(row[index])
+            value = row[index - first_index]
             if not _is_blank(value):
                 return value
         return None
@@ -689,16 +750,22 @@ def _read_vinfo(sheet: Any, columns: RvToolsColumns) -> ParseResult:
     # An explicit row window means the declared <dimension> is never trusted. The archive scan has
     # already rejected any sheet with rows beyond this window. Blank rows are only counted once a
     # later row has content, so trailing padding does not distort the visit count.
-    window = sheet.iter_rows(min_row=2, max_row=MAX_SCAN_ROWS + 1, max_col=width)
+    window = sheet.iter_rows(
+        min_row=2,
+        max_row=MAX_SCAN_ROWS + 1,
+        min_col=first_index + 1,
+        max_col=first_index + window_width,
+        values_only=True,
+    )
     for row_number, row in enumerate(window, start=2):
-        for cell in row:
-            if getattr(cell, "data_type", None) == "f":
-                return _file_error("formulas_not_allowed", cells_visited=visited + width)
-
-        if all(_is_blank(_cell_value(cell)) for cell in row):
+        if row_number % PROGRESS_EVERY_ROWS == 0:
+            _tick(on_progress)
+        if all(_is_blank(value) for value in row):
             pending_blank_rows += 1
             pending_blank_cells += width
             continue
+        # The work bound counts every cell in the header's width, not just the window we read:
+        # openpyxl has to parse the XML of all of them either way.
         visited += pending_blank_cells + width
         skipped += pending_blank_rows
         pending_blank_rows = pending_blank_cells = 0

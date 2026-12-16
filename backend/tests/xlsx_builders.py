@@ -181,3 +181,77 @@ def mark_encrypted(data: bytes) -> bytes:
         flags = struct.unpack_from("<H", raw, offset + 8)[0]
         struct.pack_into("<H", raw, offset + 8, flags | 0x1)
         offset += 4
+
+
+# ---------------------------------------------------------------------------
+# Benchmark workbook and formula variants
+# ---------------------------------------------------------------------------
+
+BENCHMARK_ROWS = 5000
+BENCHMARK_COLUMNS = 120
+# Where the columns the parser uses sit in the benchmark sheet. They are spread out on purpose:
+# packing them at the left would make any "read only the columns we use" change look better
+# than it is.
+BENCHMARK_POSITIONS = {
+    "VM": 1,
+    "Template": 2,
+    "CPUs": 40,
+    "Memory": 41,
+    "Total disk capacity MiB": 70,
+    "OS according to the configuration file": 110,
+    "OS according to the VMware Tools": 111,
+}
+
+
+def build_benchmark_workbook(rows: int = BENCHMARK_ROWS, columns: int = BENCHMARK_COLUMNS) -> bytes:
+    """About 9.5 MiB and 600,000 cells at the defaults: close to the 10 MiB upload limit.
+
+    Strings are written inline (openpyxl's own format), which is the slowest accepted format to
+    read, so this is the worst case the parser has to survive inside its time budget.
+    """
+    import random
+
+    rng = random.Random(7)  # noqa: S311 - a reproducible benchmark workbook, not cryptography
+    headers = [f"Column {i:03d}" for i in range(1, columns + 1)]
+    for name, position in BENCHMARK_POSITIONS.items():
+        headers[position - 1] = name
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("vInfo")
+    sheet.append(headers)
+    os_name = "Red Hat Enterprise Linux 9 (64-bit)"
+    for number in range(rows):
+        row: list[Any] = [
+            f"{rng.getrandbits(48):x}-{rng.getrandbits(32):x}" for _ in range(columns)
+        ]
+        row[BENCHMARK_POSITIONS["VM"] - 1] = f"server-{number:05d}"
+        row[BENCHMARK_POSITIONS["Template"] - 1] = False
+        row[BENCHMARK_POSITIONS["CPUs"] - 1] = rng.choice([2, 4, 8, 16])
+        row[BENCHMARK_POSITIONS["Memory"] - 1] = rng.choice([4096, 8192, 16384, 32768])
+        row[BENCHMARK_POSITIONS["Total disk capacity MiB"] - 1] = rng.randrange(20_000, 900_000)
+        row[BENCHMARK_POSITIONS["OS according to the configuration file"] - 1] = os_name
+        row[BENCHMARK_POSITIONS["OS according to the VMware Tools"] - 1] = os_name
+        sheet.append(row)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def with_sheet_xml(data: bytes, transform: Any, member: str = "xl/worksheets/sheet1.xml") -> bytes:
+    """Rewrite one worksheet part. `transform` takes and returns the XML text."""
+    parts = members(data)
+    parts[member] = transform(parts[member].decode()).encode()
+    return zip_of(parts)
+
+
+def build_workbook_with_formula_on_another_sheet() -> bytes:
+    """A clean vInfo sheet and a second sheet that holds a formula the parser never reads."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "vInfo"
+    sheet.append(RVTOOLS_HEADERS)
+    sheet.append(rvtools_row())
+    other = workbook.create_sheet("Summary")
+    other["A1"] = "=1+1"
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()

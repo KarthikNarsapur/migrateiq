@@ -110,3 +110,13 @@ A month is 730 hours.
 | Errors reported per file | 200 |
 
 The limits are constants at the top of `core/inventory.py` and `core/_xlsx_safety.py`.
+
+xlsx notes:
+
+- Any formula, in any column of any worksheet, rejects the whole file before a cell is read. The
+  check looks for the `<f>` element (with or without a namespace prefix) in the worksheet XML.
+  The header cells and the leading `= + - @` rule are further layers behind it.
+- Only the columns from the first to the last one the parser uses are read, as plain values. A
+  row whose data is all outside that span is treated as blank and skipped.
+- The work bound counts the full header width of every row, not just the columns read, because
+  openpyxl parses every cell's XML anyway.

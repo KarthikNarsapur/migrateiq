@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from migrateiq.common.errors import AppError, ValidationError
 from migrateiq.common.tenancy import PK_ATTRIBUTE, SK_ATTRIBUTE
@@ -18,7 +19,7 @@ PK_B = "TENANT#tenant-b"
 
 # What a failed isolation check looks like: a failed assertion, a failed pytest.raises, or
 # an application error raised because the weakened repository broke an invariant.
-GUARD_FAILURES = (AssertionError, AppError, pytest.fail.Exception)
+GUARD_FAILURES = (AssertionError, AppError, ClientError, pytest.fail.Exception)
 
 
 def raw_items(table: Any) -> list[dict[str, Any]]:
@@ -79,3 +80,41 @@ def assert_foreign_items_rejected(repo: Any) -> None:
         repo.get_item("ITEM#x")
     with pytest.raises(AppError):
         repo.query("ITEM#")
+
+
+def assert_transition_isolation(repo_a: Any, repo_b: Any, table: Any) -> None:
+    """A conditional status transition by tenant A must never touch tenant B's items."""
+    repo_b.put_item("JOB#1", {"status": "PENDING", "owner": "b"})
+
+    # A has no item at that sort key. The transition fails and creates nothing.
+    assert (
+        repo_a.transition_status("JOB#1", expected="PENDING", new="DONE", attributes={"owner": "a"})
+        is False
+    )
+    untouched = repo_b.get_item("JOB#1")
+    assert untouched is not None
+    assert (untouched["status"], untouched["owner"]) == ("PENDING", "b")
+    assert [i for i in raw_items(table) if i[PK_ATTRIBUTE] == "TENANT#tenant-a"] == []
+
+    # Both tenants own an item at the same sort key. A's transition only moves A's.
+    repo_a.put_item("JOB#1", {"status": "PENDING", "owner": "a"})
+    assert repo_a.transition_status("JOB#1", expected="PENDING", new="DONE") is True
+    own = repo_a.get_item("JOB#1")
+    assert own is not None
+    assert own["status"] == "DONE"
+    other = repo_b.get_item("JOB#1")
+    assert other is not None
+    assert (other["status"], other["owner"]) == ("PENDING", "b")
+
+    # Attributes that name a key or the status are refused, and nothing changes.
+    for attacker in (
+        {PK_ATTRIBUTE: PK_B},
+        {SK_ATTRIBUTE: "JOB#2"},
+        {"status": "HIJACKED"},
+        {PK_ATTRIBUTE.upper(): PK_B},
+    ):
+        with pytest.raises(ValidationError):
+            repo_a.transition_status("JOB#1", expected="DONE", new="OTHER", attributes=attacker)
+    assert repo_a.get_item("JOB#1")["status"] == "DONE"
+    assert repo_b.get_item("JOB#1")["status"] == "PENDING"
+    assert all(i[PK_ATTRIBUTE].startswith("TENANT#") for i in raw_items(table))

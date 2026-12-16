@@ -1,0 +1,48 @@
+"""Assessment states, keys and the generic messages clients see."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+CSV_TYPE = "text/csv"
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+EXTENSIONS = {CSV_TYPE: ".csv", XLSX_TYPE: ".xlsx"}
+
+UPLOAD_EXPIRY_SECONDS = 300
+GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"
+SCAN_CLEAN = "NO_THREATS_FOUND"
+GENERIC_REJECTION = "The file could not be accepted."
+MAX_RESULT_BYTES = 4_800_000
+MAX_ERROR_CODES = 50
+
+_ASSESSMENT_PREFIX = "ASSESSMENT#"
+
+
+class AssessmentStatus(StrEnum):
+    UPLOAD_PENDING = "UPLOAD_PENDING"
+    COMPLETED = "COMPLETED"
+    REJECTED = "REJECTED"
+    INVALID = "INVALID"
+
+
+TERMINAL = (AssessmentStatus.COMPLETED, AssessmentStatus.REJECTED, AssessmentStatus.INVALID)
+
+
+def assessment_sk(assessment_id: str) -> str:
+    return f"{_ASSESSMENT_PREFIX}{assessment_id}"
+
+
+def assessment_id_of(sk: str) -> str:
+    return sk.removeprefix(_ASSESSMENT_PREFIX)
+
+
+def upload_prefix(tenant_id: str, assessment_id: str) -> str:
+    return f"incoming/{tenant_id}/{assessment_id}/"
+
+
+def result_prefix(tenant_id: str, assessment_id: str) -> str:
+    return f"results/{tenant_id}/{assessment_id}/"
+
+
+def has_prefix(key: object, prefix: str) -> bool:
+    return isinstance(key, str) and key.startswith(prefix) and len(key) > len(prefix)

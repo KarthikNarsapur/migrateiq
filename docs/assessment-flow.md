@@ -1,0 +1,208 @@
+# Assessment flow
+
+How an inventory file becomes an assessment, what each Lambda does and needs, and what is still
+open. The code is in `backend/src/migrateiq/handlers/`, `services/`, `core/` and `common/`.
+
+## Endpoints
+
+| Handler | Route | Purpose |
+|---------|-------|---------|
+| `upload_url` | `POST /assessments/upload-url` | Create an assessment and return a 5 minute pre-signed POST form. |
+| `assessment_start` | `POST /assessments/{assessment_id}/start` | Check the scan result, read the scanned version, size it and store the result. |
+| `assessment_get` | `GET /assessments/{assessment_id}` | Return the status and, when allowed, the result. |
+
+All three take the tenant only from the Cognito **ID token** claim `custom:tenant_id` through
+`common.auth`. Access tokens do not carry custom attributes, so the API Gateway authorizer must be
+a Cognito user pool authorizer used with ID tokens, and the frontend must send the ID token.
+
+## States
+
+```
+UPLOAD_PENDING --scan not clean, bad object metadata--> REJECTED   (generic message)
+UPLOAD_PENDING --parse errors, result too large------> INVALID    (error codes only)
+UPLOAD_PENDING --parsed, sized, costed----------------> COMPLETED
+```
+
+Every move is `TenantRepository.transition_status(expected=UPLOAD_PENDING, ...)`. A retry or a
+concurrent call that loses the race gets `False` and answers from whatever is stored. There is no
+PROCESSING state, so two overlapping calls may both do the work. Only one result counts.
+
+Clients see `PENDING` for `UPLOAD_PENDING`.
+
+## Upload
+
+`upload_url` validates `{file_name, size, content_type}` strictly (unknown fields are rejected),
+signs the form first and then writes the item, so a signing failure leaves nothing behind.
+
+- Key: `incoming/<tenant>/<assessment_id>/<uuid4>`. The file name never reaches the key.
+- Conditions are exact: bucket, key, `Content-Type`, `x-amz-server-side-encryption=aws:kms`, the
+  KMS key **ARN** (the bucket policy compares the ARN, not an alias), and
+  `content-length-range [1, declared size]`. No `starts-with`.
+- Limits are per type: CSV 5 MiB and xlsx 10 MiB, the same constants the parser uses.
+
+## Start
+
+The uploads bucket denies `s3:GetObject` on any object without a clean scan tag, and a HEAD needs
+the same permission, so the handler never calls HeadObject.
+
+1. `GetObjectTagging` on the key with **no** `VersionId`. The response names the version it
+   describes and carries that version's tags.
+2. `NoSuchKey` (also a delete marker) or no `GuardDutyMalwareScanStatus` tag: **202 PENDING**.
+3. Any value other than exactly `NO_THREATS_FOUND`: the assessment becomes **REJECTED**.
+   `FAILED` and `ACCESS_DENIED` are operational faults, not detections, but are rejected as
+   specified. They are logged as `assessment_rejected` with `reason=scan_not_clean`.
+4. Clean: the `VersionId` must be present and must not be `null` or empty, otherwise the call is
+   refused with a generic 500 and the logged event `object_version_unavailable`. The assessment
+   stays `UPLOAD_PENDING`. (A bucket that is not versioned returns no version.)
+5. `GetObject` with that exact `VersionId`. The response must name the same version. Then
+   `ContentLength` and `ContentType` are checked on the response **before** the body is touched
+   (a mismatch is REJECTED, body closed unread), and at most `limit + 1` bytes are read.
+6. Parse, size, compute TCO, write the result, then the conditional transition.
+
+A version uploaded after step 1 is never read: the read is pinned to the version the tag
+describes.
+
+`current_monthly_cost` comes in the start request body as a decimal string, is validated with
+`parse_monthly_cost`, and is never logged. A retry may carry a different cost; the conditional
+transition decides which attempt's result counts.
+
+The time budget is the smaller of 25 seconds and the Lambda's remaining time minus 2 seconds. It
+is checked between steps, and **inside the parse**: the parsers take an `on_progress` callback
+and call it after every 200 rows (and, for xlsx, once after the archive scan). `assessment_start`
+passes the deadline's check, so a slow parse stops itself part way with a `BudgetExceededError`
+instead of finishing a file it no longer has time to store. Nothing is stored once the budget is
+gone: the call returns 503 with `Retry-After` and the assessment stays `UPLOAD_PENDING`. An
+exception raised by the callback propagates unchanged; the "never raises on bad input" rule
+covers input, not a deliberate stop. Work that is not in the row loop (opening the workbook, the
+archive scan) is not interruptible, but is bounded at about 2 seconds for the largest file.
+
+### What moto can and cannot show
+
+The tests verified that moto returns `VersionId` from `get_object_tagging` without a version
+argument, returns the latest version's tags, returns `NoSuchKey` for a missing key or delete
+marker, and returns no `VersionId` for a never-versioned bucket. moto does not reproduce
+`"null"` for suspended versioning, strips whitespace from tag values, and does not enforce bucket
+policies, so those three are tested by editing the response after the call. The bucket policy deny
+is **not** exercised by any test.
+
+## Results and orphaned objects
+
+Each attempt that reaches the write stores a new object
+`results/<tenant>/<assessment_id>/<uuid4>.json` in the reports bucket (SSE-KMS). The key is random
+because a retry can carry a different cost. The DynamoDB item stores the key, and the conditional
+transition decides which one counts.
+
+**Orphans.** An attempt that loses the race, or that crashes after the write and before the
+transition, leaves an object nothing references. Code never reads or deletes them, and the Lambda
+role has no `s3:DeleteObject`. They need a lifecycle policy. Because winners and orphans share a
+prefix, the options are:
+
+- tag the winner after the transition (needs `s3:PutObjectTagging`) and expire untagged `results/`
+  objects after a few days, or
+- let the losing attempt delete its own object (needs `s3:DeleteObject` on `results/*`).
+
+Neither is built.
+
+**Retention mismatch.** The storage module expires reports bucket objects after 90 days. Completed
+results live in the same bucket, so they disappear after 90 days while the DynamoDB item still says
+`COMPLETED`. `assessment_get` answers that case with **410 Gone**, error code `result_expired`, and
+the logged event `result_expired` (a warning, not an error). Retention for `results/` and a TTL on
+the item still need to be decided together.
+
+Why 410: the result existed and was removed on purpose, so it is permanent and retrying will not
+help; 404 is already used for an unknown or foreign assessment id, and those two must stay
+indistinguishable; and a 5xx would raise alarms and trigger retries for something that is not a
+fault. Only `NoSuchKey` on a key with the correct `results/<tenant>/<assessment_id>/` prefix counts
+as expired. A key outside that prefix is still a generic 500 with `tenant_isolation_violation`, and
+so are a corrupt document, a mismatched assessment id, access denied, throttling or a missing
+bucket.
+
+## Reading a result (CLAUDE.md rule 13)
+
+`assessment_get` returns cost figures only when the stored flag `customer_presentable` is exactly
+`true` **and** `pricing_source` is exactly `aws-price-list`, and the stored result document agrees.
+Anything else, including a missing field, is a 503 and the result object is not read. Until the
+AWS Price List provider exists, `get_pricing_provider()` raises 503, so `assessment_start` cannot
+complete in a deployment at all. Tests inject a provider.
+
+The start response never carries cost figures. A result larger than about 4.8 MB is stored as
+`INVALID` (`file:result_too_large`); a 5,000-server result is about 2 to 3 MB.
+
+## IAM the Terraform change will need
+
+Per function, scoped to this project's resources. Boundary today allows `s3:GetObject`,
+`s3:PutObject` and `s3:GetObjectTagging` on `migrateiq-*` objects, `kms` use through the project
+alias and DynamoDB item actions. It does **not** allow `s3:GetObjectVersion`, so the boundary must
+be widened in the same change (CLAUDE.md: do not widen it silently).
+
+| Function | DynamoDB | Uploads bucket | Reports bucket | KMS |
+|----------|----------|----------------|----------------|-----|
+| `upload_url` | `PutItem` | `s3:PutObject` on `incoming/*` (the signer's authority for the form) | none | `GenerateDataKey`, `Decrypt` |
+| `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. **No** `s3:GetObjectVersionTagging`, no `s3:GetObject`. | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
+| `assessment_get` | `GetItem` | none | `s3:GetObject` on `results/*` | `Decrypt` |
+
+**The clean-tag deny must cover `s3:GetObjectVersion` as well as `s3:GetObject`.** A version-pinned
+read is authorised as `s3:GetObjectVersion`, so a deny written only for `s3:GetObject` would not
+apply to it. `s3:GetObjectTagging` must stay allowed for unscanned objects, or the handler could
+never see the tag.
+
+## Lambda settings
+
+- **Timeout: under 29 seconds** (API Gateway's integration limit). Use 28 seconds, with the
+  handler's own budget of 25 seconds inside it.
+- **Memory is sized for CPU, not RAM.** Measured on a synthetic workbook of 5,000 rows by 120
+  columns (9.5 MiB, 38.6 MiB uncompressed, 600,120 cells, close to the 10 MiB limit, strings
+  stored inline, which is the slowest accepted format): peak memory rose by about 3 MiB over the
+  interpreter baseline, because openpyxl streams.
+- **Parse time is about 6 seconds for that workbook on a developer machine** (6.0 to 6.6 s,
+  best of five, alternating old and new code in separate processes). Roughly: 0.3 s for the
+  archive safety scan, 1.7 s for openpyxl to open the workbook, 4.6 s for openpyxl to read the
+  cells. An earlier figure of about 9.5 s in an older revision of this document was measured
+  while other work was running and was wrong. Timings on this machine drift a lot (later runs in
+  one process can be several times slower), so compare best-of-N runs and ratios.
+- **Why the parser was not made much faster.** Detecting formulas at archive level and reading
+  only the columns in use were both done, and moved the total by 2 to 3 percent. openpyxl parses
+  the XML of every cell, whichever cells we ask for; a clean A/B of reading all 120 columns as
+  cells (5.24 s), as plain values (5.05 s) and only 8 columns (5.04 s) showed it. The remaining
+  cost is inside openpyxl. A throwaway spike that reads only the needed cells with
+  `defusedxml.ElementTree.iterparse` took 1.8 s for the sheet (about 3.5 times faster than
+  openpyxl's 6.3 s for opening and reading), and a raw expat reader 0.65 s. Either means writing
+  our own cell reader (shared strings, inline and rich text, types, date formats) instead of
+  using openpyxl's. That is a decision for later, not done. `backend/benchmarks/parse_inventory.py`
+  and `tests/test_parser_benchmark.py` keep the benchmark; the test only guards that our code
+  adds little on top of openpyxl.
+- Lambda CPU scales with memory (one full vCPU at about 1,769 MB), so start at 1,769 MB or more
+  on arm64 and re-measure there. Do not size down on the strength of the memory figure.
+- **A file that cannot finish in 25 seconds can never complete.** The parse now stops itself at
+  the budget instead of overrunning it, but a stop leaves the assessment pending and a retry
+  repeats the same work. Large workbooks on a slow Lambda need asynchronous processing (a Step
+  Functions state machine, as CLAUDE.md's stack implies) before this is production ready.
+- Environment: `TABLE_NAME`, `UPLOAD_BUCKET`, `REPORTS_BUCKET`, `DATA_KMS_KEY_ARN`,
+  `ALLOWED_ORIGIN` (one exact https origin). `backend/requirements-runtime.txt` is hash pinned
+  and holds powertools, openpyxl, defusedxml, et-xmlfile and their two transitive dependencies
+  (jmespath, typing-extensions). `requirements-dev.txt` stays separate.
+- Response size: a 5,000-server `assessment_get` is about 3 MB, under Lambda's 6 MB synchronous
+  response limit. The test asserts it stays under 5 MB.
+
+## boto3 drift
+
+boto3 is not in `requirements-runtime.txt`; the Lambda runtime supplies its own. The tests run
+against the version pinned in `requirements-dev.txt`, so the deployed version can differ, and
+botocore changes defaults (checksums, endpoint rules) between releases. Before relying on a
+runtime, print its `boto3.__version__` in a smoke test and compare it with the dev pin, or package
+boto3 in the layer and add it to the runtime lockfile.
+
+## Open gaps
+
+- **Pending expiry.** `UPLOAD_PENDING` items never expire. Abandoned uploads leave an item behind
+  and an object that the bucket lifecycle removes after 30 days. There is no expiry timestamp.
+- **TTL.** No DynamoDB TTL on any item, and no retention decision for results (see above).
+- **Rate limiting.** No per-tenant quota on creating assessments or calling start. Needs API
+  Gateway usage plans and a cap on pending assessments per tenant.
+- **Pricing provider.** The AWS Price List provider does not exist, so nothing can complete in a
+  deployment.
+- **Asynchronous processing** for files that take more than 25 seconds.
+- **Orphaned results** and the **retention mismatch** described above.
+- **Alarms.** `tenant_isolation_violation`, `object_version_unavailable` and
+  `assessment_rejected` are logged events with no metric filter yet.
+- No Tracer or Metrics from Powertools; logging only.
