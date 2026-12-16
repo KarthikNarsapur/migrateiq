@@ -7,10 +7,15 @@
 # does not match migrateiq-dev-*, so the apply role also cannot modify or pass
 # it.
 #
-# The role carries the permissions boundary like every other non-pipeline role.
-# The boundary already limits logs access to CreateLogStream and PutLogEvents
-# on log groups named <prefix>-*, so this policy asks for exactly that and no
-# more.
+# This role deliberately does not carry the permissions boundary. The boundary
+# is the ceiling for roles that the pipeline creates, and the pipeline cannot
+# create, modify, pass or attach policies to this role: its name does not match
+# migrateiq-dev-*, and no policy attached to the apply role allows an iam action
+# on it or an apigateway action on the account setting. That was checked against
+# the rendered apply policies when this change was made. Recheck it whenever a
+# policy is added to the apply role. The boundary also limits log access to log
+# groups named <prefix>-*, which is narrower than what API Gateway's own check
+# of the role may need (unverified).
 
 data "aws_iam_policy_document" "apigw_cloudwatch_trust" {
   statement {
@@ -21,8 +26,11 @@ data "aws_iam_policy_document" "apigw_cloudwatch_trust" {
       identifiers = ["apigateway.amazonaws.com"]
     }
     # Confused deputy protection. Whether API Gateway sets aws:SourceAccount
-    # when it assumes this role is unverified. If it does not, setting the
-    # account role fails at apply time and this condition must be removed.
+    # when it assumes this role is unverified. The first apply failed with "The
+    # role ARN does not have required permissions configured" and the cause is
+    # not established. If the apply fails with the same error again after the
+    # permission and boundary changes, this condition is the next thing to
+    # remove.
     condition {
       test     = "StringEquals"
       variable = "aws:SourceAccount"
@@ -35,7 +43,6 @@ resource "aws_iam_role" "apigw_cloudwatch" {
   name                 = "${var.project_prefix}-apigw-cloudwatch"
   description          = "API Gateway writes stage access logs to CloudWatch Logs for ${var.project_prefix}"
   assume_role_policy   = data.aws_iam_policy_document.apigw_cloudwatch_trust.json
-  permissions_boundary = aws_iam_policy.boundary.arn
   max_session_duration = 3600
 
   lifecycle {
@@ -43,21 +50,42 @@ resource "aws_iam_role" "apigw_cloudwatch" {
   }
 }
 
-# The AWS managed policy AmazonAPIGatewayPushToCloudWatchLogs grants more
-# (CreateLogGroup, DescribeLogGroups, DescribeLogStreams, GetLogEvents,
-# FilterLogEvents) on all log groups. Whether API Gateway needs any of those
-# when the log group already exists is unverified. The boundary would remove
-# them anyway, so they are not requested. If stage logging fails with an
-# access error, check CloudTrail for the missing action before widening this.
+# Seven CloudWatch Logs actions, on every log group in this account and region.
+# They are the actions of the AWS managed policy AmazonAPIGatewayPushToCloudWatchLogs.
+# The list and its scoping come from a community answer on AWS re:Post, not from
+# AWS documentation. The documented fallback is to attach the managed policy
+# arn:aws:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs to
+# this role, which grants the same actions on all resources.
+#
+# The first apply, with only CreateLogStream and PutLogEvents on log groups named
+# <prefix>-* and the boundary attached, failed with "The role ARN does not have
+# required permissions configured". Whether the narrow scope, the boundary or the
+# trust condition caused that is not established. API Gateway's stage log group
+# names are not chosen here (unverified), so a name prefix is not used. The role
+# can be assumed only by API Gateway, but it can read and write every log group
+# in the account and region; this is accepted for dev (see the README).
 data "aws_iam_policy_document" "apigw_cloudwatch" {
   statement {
-    sid    = "WriteApiAccessLogs"
+    sid    = "ApiGatewayLogGroups"
     effect = "Allow"
     actions = [
+      "logs:CreateLogGroup",
       "logs:CreateLogStream",
+      "logs:DescribeLogGroups",
+      "logs:DescribeLogStreams",
+      "logs:FilterLogEvents",
+    ]
+    resources = ["${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:*"]
+  }
+
+  statement {
+    sid    = "ApiGatewayLogEvents"
+    effect = "Allow"
+    actions = [
+      "logs:GetLogEvents",
       "logs:PutLogEvents",
     ]
-    resources = ["${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:${var.project_prefix}-*:*"]
+    resources = ["${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:*:log-stream:*"]
   }
 }
 
