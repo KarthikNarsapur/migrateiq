@@ -46,6 +46,12 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "N", "SIM", "S"]
 
+[tool.ruff.lint.isort]
+# Without this ruff decides by looking for the module on disk, and caches the answer per file
+# content, so a test-first import of a module that does not exist yet is sorted as third-party
+# and the stale verdict hides the problem locally while CI, which has no cache, reports it.
+known-first-party = ["migrateiq"]
+
 [tool.ruff.lint.per-file-ignores]
 # Assertions are how pytest works, and tests use obviously fake credentials.
 "tests/**" = ["S101", "S105", "S106"]

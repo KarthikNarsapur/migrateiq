@@ -19,7 +19,7 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 - backend/tests, frontend/, docs/
 
 ## Commands
-- Backend: `cd backend && ruff check . && ruff format --check . && pytest -q`
+- Backend: `cd backend && ruff check --no-cache . && ruff format --check . && pytest -q` (`--no-cache` because ruff caches by file content, not by which modules exist, so a stale cache can hide an import-order error that CI, which starts clean, reports)
 - Frontend: `cd frontend && npm ci && npm run lint && npm test && npm run build`
 - Infra: `cd infra/envs/dev && terraform fmt -check && terraform validate && checkov -d ../..`
 - Never run `terraform apply`, `terraform destroy`, or any `aws` command that changes resources. Deploys happen only via GitHub Actions.

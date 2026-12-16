@@ -125,9 +125,8 @@ def log_capture() -> LogCapture:
 @pytest.fixture
 def api_env(table: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     """moto DynamoDB table plus a versioned upload bucket and a reports bucket, with settings."""
-    from migrateiq.common.settings import load_settings
-
     from migrateiq.common import aws
+    from migrateiq.common.settings import load_settings
 
     for name, value in ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
