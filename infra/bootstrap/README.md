@@ -19,8 +19,12 @@ Creates the pieces every other Terraform stack depends on:
   keys aliased `alias/migrateiq-tfstate`.
 - `migrateiq-apigw-cloudwatch`: the role API Gateway assumes to write stage access
   logs, set as the account-level API Gateway CloudWatch role for the region
-  (`aws_api_gateway_account`). It carries the boundary and may only write log
-  events to log groups named `migrateiq-*`. It is applied by a person; the
+  (`aws_api_gateway_account`). It does not carry the boundary, which exists for
+  roles the pipeline creates; the pipeline cannot touch this role (see
+  `apigateway_account.tf`). It has seven CloudWatch Logs actions on every log group
+  in this account and region, taken from a community answer on re:Post; the
+  documented fallback is the AWS managed policy
+  `AmazonAPIGatewayPushToCloudWatchLogs`. It is applied by a person; the
   GitHub roles have no access to it. Check the region's current setting first,
   because this resource replaces it. The trust policy's `aws:SourceAccount`
   condition is unverified; if API Gateway cannot assume the role, remove it.
@@ -158,6 +162,10 @@ and each item must be narrowed or re-justified before it is reused there.
   `DescribeLogGroups` and `ListMalwareProtectionPlans` use
   `"*"` because the AWS reference lists no resource type for them, or their
   resource-level support is unverified. They change nothing.
+- **CloudWatch Logs on every log group.** `migrateiq-apigw-cloudwatch` can create,
+  read and write every log group in the account and region, because API Gateway
+  generates the stage log group names and the role carries no boundary. Only API
+  Gateway can assume it.
 - **`"*"` on `CreateMalwareProtectionPlan`.** AWS lists no resource type for it.
   `CreateTaggedMalwareProtectionPlan` limits it with `aws:RequestTag/Project` and
   `aws:RequestTag/Environment`.
