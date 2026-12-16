@@ -8,6 +8,11 @@ locals {
   role_arn_pattern   = "${local.arn_base}:iam::${local.account_id}:role/${var.project_prefix}-*"
   policy_arn_pattern = "${local.arn_base}:iam::${local.account_id}:policy/${var.project_prefix}-*"
 
+  # The apply role works on dev roles and policies only. The plan role keeps
+  # the wider patterns above because it reads every project role and policy.
+  dev_role_arn_pattern   = "${local.arn_base}:iam::${local.account_id}:role/${var.project_prefix}-dev-*"
+  dev_policy_arn_pattern = "${local.arn_base}:iam::${local.account_id}:policy/${var.project_prefix}-dev-*"
+
   env_state_object_arn = "${aws_s3_bucket.state.arn}/${local.env_state_prefix}/*"
 }
 
@@ -214,7 +219,7 @@ data "aws_iam_policy_document" "apply" {
       "iam:DeleteRolePolicy",
       "iam:DetachRolePolicy",
     ]
-    resources = [local.role_arn_pattern]
+    resources = [local.dev_role_arn_pattern]
     condition {
       test     = "StringEquals"
       variable = "iam:PermissionsBoundary"
@@ -228,7 +233,7 @@ data "aws_iam_policy_document" "apply" {
     sid       = "AttachProjectPoliciesToBoundedRoles"
     effect    = "Allow"
     actions   = ["iam:AttachRolePolicy"]
-    resources = [local.role_arn_pattern]
+    resources = [local.dev_role_arn_pattern]
     condition {
       test     = "StringEquals"
       variable = "iam:PermissionsBoundary"
@@ -237,7 +242,7 @@ data "aws_iam_policy_document" "apply" {
     condition {
       test     = "ArnLike"
       variable = "iam:PolicyARN"
-      values   = [local.policy_arn_pattern]
+      values   = [local.dev_policy_arn_pattern]
     }
   }
 
@@ -252,7 +257,7 @@ data "aws_iam_policy_document" "apply" {
       "iam:TagRole",
       "iam:UntagRole",
     ]
-    resources = [local.role_arn_pattern]
+    resources = [local.dev_role_arn_pattern]
   }
 
   statement {
@@ -265,7 +270,7 @@ data "aws_iam_policy_document" "apply" {
       "iam:ListAttachedRolePolicies",
       "iam:ListInstanceProfilesForRole",
     ]
-    resources = [local.role_arn_pattern]
+    resources = [local.dev_role_arn_pattern]
   }
 
   statement {
@@ -283,7 +288,7 @@ data "aws_iam_policy_document" "apply" {
       "iam:GetPolicyVersion",
       "iam:ListPolicyVersions",
     ]
-    resources = [local.policy_arn_pattern]
+    resources = [local.dev_policy_arn_pattern]
   }
 
   # --- Per-module service permissions live in apply_modules.tf as customer
@@ -327,8 +332,13 @@ data "aws_iam_policy_document" "apply" {
       aws_iam_policy.apply_auth.arn,
       aws_iam_policy.apply_storage.arn,
       aws_iam_policy.apply_data.arn,
+      aws_iam_policy.apply_api.arn,
+      aws_iam_policy.apply_observability.arn,
+      aws_iam_policy.apply_scan.arn,
       aws_iam_policy.plan_dev_read.arn,
       aws_iam_policy.plan_data_read.arn,
+      aws_iam_policy.plan_api_read.arn,
+      aws_iam_policy.plan_scan_read.arn,
     ]
   }
 
