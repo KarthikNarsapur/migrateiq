@@ -610,9 +610,9 @@ class TestBudgetAndPricing:
         assessment = pending_csv(api_env)
         real_parse = inventory.parse_csv
 
-        def slow_parse(data: Any) -> Any:
+        def slow_parse(data: Any, **kwargs: Any) -> Any:
             clock[0] += 30.0
-            return real_parse(data)
+            return real_parse(data, **kwargs)
 
         monkeypatch.setattr(inventory, "parse_csv", slow_parse)
         response = start("tenant-a", assessment.assessment_id)

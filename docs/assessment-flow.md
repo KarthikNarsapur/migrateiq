@@ -67,8 +67,14 @@ describes.
 transition decides which attempt's result counts.
 
 The time budget is the smaller of 25 seconds and the Lambda's remaining time minus 2 seconds. It
-is checked between steps and nothing is stored once it is gone: the call returns 503 with
-`Retry-After` and the assessment stays `UPLOAD_PENDING`.
+is checked between steps, and **inside the parse**: the parsers take an `on_progress` callback
+and call it after every 200 rows (and, for xlsx, once after the archive scan). `assessment_start`
+passes the deadline's check, so a slow parse stops itself part way with a `BudgetExceededError`
+instead of finishing a file it no longer has time to store. Nothing is stored once the budget is
+gone: the call returns 503 with `Retry-After` and the assessment stays `UPLOAD_PENDING`. An
+exception raised by the callback propagates unchanged; the "never raises on bad input" rule
+covers input, not a deliberate stop. Work that is not in the row loop (opening the workbook, the
+archive scan) is not interruptible, but is bounded at about 2 seconds for the largest file.
 
 ### What moto can and cannot show
 
@@ -158,10 +164,10 @@ never see the tag.
   adds little on top of openpyxl.
 - Lambda CPU scales with memory (one full vCPU at about 1,769 MB), so start at 1,769 MB or more
   on arm64 and re-measure there. Do not size down on the strength of the memory figure.
-- **A file that cannot finish in 25 seconds can never complete.** The parse cannot be interrupted,
-  a timeout leaves the assessment pending, and a retry repeats the same work. Large workbooks need
-  asynchronous processing (a Step Functions state machine, as CLAUDE.md's stack implies) before
-  this is production ready.
+- **A file that cannot finish in 25 seconds can never complete.** The parse now stops itself at
+  the budget instead of overrunning it, but a stop leaves the assessment pending and a retry
+  repeats the same work. Large workbooks on a slow Lambda need asynchronous processing (a Step
+  Functions state machine, as CLAUDE.md's stack implies) before this is production ready.
 - Environment: `TABLE_NAME`, `UPLOAD_BUCKET`, `REPORTS_BUCKET`, `DATA_KMS_KEY_ARN`,
   `ALLOWED_ORIGIN` (one exact https origin). `backend/requirements-runtime.txt` is hash pinned
   and holds powertools, openpyxl, defusedxml, et-xmlfile and their two transitive dependencies

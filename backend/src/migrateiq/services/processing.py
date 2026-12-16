@@ -264,7 +264,9 @@ def start_assessment(
     deadline.check()
 
     parse = inventory.parse_csv if content_type == CSV_TYPE else inventory.parse_rvtools_xlsx
-    parsed = parse(data)
+    # The parse checks the budget itself every few hundred rows and raises when it is gone, so it
+    # stops partway instead of finishing a file it no longer has time to store.
+    parsed = parse(data, on_progress=deadline.check)
     deadline.check()
     if parsed.file_error is not None or parsed.errors:
         logger.warning("assessment_invalid", error_count=len(parsed.errors))
