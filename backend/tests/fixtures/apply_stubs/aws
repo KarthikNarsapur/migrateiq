@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+{ printf 'aws'; printf ' %q' "$@"; printf ' | AWS_PROFILE=%s KEY=%s\n' "${AWS_PROFILE-}" "${AWS_ACCESS_KEY_ID-}"; } >>"$STUB_LOG"
+if [[ "$1 $2" == "sts get-caller-identity" ]]; then
+  [[ "${STUB_AUTH:-ok}" == ok ]] || { echo "The SSO session has expired" >&2; exit 255; }
+  echo "arn:aws:sts::stub:assumed-role/stub"; exit 0
+fi
+if [[ "$1 $2" == "kms describe-key" ]]; then
+  case "${STUB_KEY:-ok}" in
+    ok) printf '%s\tEnabled\n' "$STUB_ARN" ;;
+    disabled) printf '%s\tDisabled\n' "$STUB_ARN" ;;
+    badarn) printf 'alias/migrateiq-dev-data\tEnabled\n' ;;
+    missing) echo "NotFoundException: alias not found" >&2; exit 254 ;;
+  esac
+  exit 0
+fi
+exit 0
