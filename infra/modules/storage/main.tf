@@ -9,6 +9,19 @@ locals {
 
   log_bucket_name = "${var.name_prefix}-logs-${local.account_id}-${local.region}"
 
+  # The role GuardDuty assumes to scan uploads. It is created by hand in
+  # infra/bootstrap, so this module refers to it by name only; its ARN is built
+  # as a string and not read from the role, which keeps the bucket policy free
+  # of any ordering dependency on it. The session name is the one GuardDuty
+  # uses. Both ARNs are listed because which one aws:PrincipalArn holds for an
+  # assumed role is not settled.
+  scan_role_arn          = "arn:${local.partition}:iam::${local.account_id}:role/${var.scan_role_name}"
+  scan_role_session_arn  = "arn:${local.partition}:sts::${local.account_id}:assumed-role/${var.scan_role_name}/GuardDutyMalwareProtection"
+  scan_exempt_principals = [local.scan_role_arn, local.scan_role_session_arn]
+
+  scan_status_tag_key = "GuardDutyMalwareScanStatus"
+  scan_clean_value    = "NO_THREATS_FOUND"
+
   data_buckets = {
     uploads = {
       expiration_days            = var.uploads_expiration_days
@@ -60,8 +73,11 @@ data "aws_iam_policy_document" "data_key" {
     resources = ["*"] # In a key policy "*" means this key only.
   }
 
-  # Data use is allowed only through S3 and only for principals in this
-  # account. IAM policies still have to grant the same actions.
+  # Data use is allowed only through S3 and only for identities in this
+  # account. The "*" principal with the kms:CallerAccount condition grants
+  # these actions to every identity in this account on its own, so an IAM
+  # policy does not also have to allow them. kms:ViaService limits the grant
+  # to requests that S3 makes on the caller's behalf.
   statement {
     sid    = "UseKeyThroughS3InThisAccount"
     effect = "Allow"
@@ -376,6 +392,18 @@ data "aws_iam_policy_document" "data_bucket" {
       variable = "s3:x-amz-server-side-encryption"
       values   = ["aws:kms"]
     }
+
+    # The scan role writes GuardDuty's validation object, which carries no
+    # encryption header, so it is exempt. Its IAM permissions allow that one
+    # object key only.
+    dynamic "condition" {
+      for_each = each.key == "uploads" ? [1] : []
+      content {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = local.scan_exempt_principals
+      }
+    }
   }
 
   statement {
@@ -391,6 +419,101 @@ data "aws_iam_policy_document" "data_bucket" {
       test     = "StringNotEqualsIfExists"
       variable = "s3:x-amz-server-side-encryption-aws-kms-key-id"
       values   = [aws_kms_key.data.arn]
+    }
+
+    # The scan role writes GuardDuty's validation object, which carries no
+    # encryption header, so it is exempt. Its IAM permissions allow that one
+    # object key only.
+    dynamic "condition" {
+      for_each = each.key == "uploads" ? [1] : []
+      content {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = local.scan_exempt_principals
+      }
+    }
+  }
+
+  # Scan-result protection, uploads bucket only. These follow the tag-based
+  # access control pattern in the GuardDuty documentation. Each one exempts the
+  # scan role and its session, so only GuardDuty reads unscanned objects and
+  # writes the scan status.
+
+  # An object is readable only once GuardDuty has tagged it clean. This covers
+  # the whole bucket, not only incoming/: an object that is not under the scanned
+  # prefix has no tag and so cannot be read either. HeadObject needs
+  # s3:GetObject, so it is denied as well; read the tags with GetObjectTagging.
+  dynamic "statement" {
+    for_each = each.key == "uploads" ? [1] : []
+    content {
+      sid    = "NoReadUnlessClean"
+      effect = "Deny"
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
+      actions   = ["s3:GetObject", "s3:GetObjectVersion"]
+      resources = ["${aws_s3_bucket.data[each.key].arn}/*"]
+      condition {
+        test     = "StringNotEquals"
+        variable = "s3:ExistingObjectTag/${local.scan_status_tag_key}"
+        values   = [local.scan_clean_value]
+      }
+      condition {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = local.scan_exempt_principals
+      }
+    }
+  }
+
+  # Only GuardDuty may set the scan status tag on an existing object.
+  dynamic "statement" {
+    for_each = each.key == "uploads" ? [1] : []
+    content {
+      sid    = "OnlyGuardDutyCanTagScanStatus"
+      effect = "Deny"
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
+      actions   = ["s3:PutObjectTagging", "s3:PutObjectVersionTagging"]
+      resources = ["${aws_s3_bucket.data[each.key].arn}/*"]
+      condition {
+        test     = "ForAnyValue:StringEquals"
+        variable = "s3:RequestObjectTagKeys"
+        values   = [local.scan_status_tag_key]
+      }
+      condition {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = local.scan_exempt_principals
+      }
+    }
+  }
+
+  # Nobody can upload an object that already carries a scan status tag.
+  dynamic "statement" {
+    for_each = each.key == "uploads" ? [1] : []
+    content {
+      sid    = "DenyScanTagOnUpload"
+      effect = "Deny"
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
+      actions   = ["s3:PutObject"]
+      resources = ["${aws_s3_bucket.data[each.key].arn}/*"]
+      condition {
+        test     = "ForAnyValue:StringEquals"
+        variable = "s3:RequestObjectTagKeys"
+        values   = [local.scan_status_tag_key]
+      }
+      condition {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = local.scan_exempt_principals
+      }
     }
   }
 }
