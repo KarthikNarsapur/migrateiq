@@ -55,6 +55,16 @@ variable "state_admin_principal_arns" {
   }
 }
 
+variable "uploads_kms_key_arn" {
+  description = "ARN of the dev data KMS key that encrypts the uploads bucket (the kms_key_arn output of infra/envs/dev). The scan role may use only this key. Pass it with -var; do not commit it."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.uploads_kms_key_arn))
+    error_message = "Provide the full ARN of a KMS key (arn:aws:kms:<region>:<account>:key/<key id>), not an alias."
+  }
+}
+
 variable "tags" {
   description = "Extra tags applied to all resources."
   type        = map(string)

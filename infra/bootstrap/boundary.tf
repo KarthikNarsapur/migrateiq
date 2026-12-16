@@ -112,6 +112,55 @@ data "aws_iam_policy_document" "boundary" {
     resources = ["*"] # The X-Ray API does not support resource-level permissions.
   }
 
+  # GuardDuty Malware Protection for S3. The scan role writes the scan-result
+  # tag that the backend relies on, so these actions are allowed for that one
+  # role only (aws:PrincipalArn). Every other role under this boundary, including
+  # any role the pipeline creates, still cannot tag objects, change bucket
+  # notifications or manage GuardDuty's EventBridge rule. The role ARN is built
+  # from its name in scan_role.tf and not from the role resource, which depends
+  # on this policy.
+  statement {
+    sid    = "GuardDutyScanRoleUploadsBucket"
+    effect = "Allow"
+    actions = [
+      "s3:GetBucketNotification",
+      "s3:GetObjectVersion",
+      "s3:GetObjectVersionTagging",
+      "s3:ListBucket",
+      "s3:PutBucketNotification",
+      "s3:PutObjectTagging",
+      "s3:PutObjectVersionTagging",
+    ]
+    resources = [
+      local.scan_uploads_bucket_arn,
+      local.scan_prefix_objects_arn,
+    ]
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:PrincipalArn"
+      values   = [local.scan_role_arn, local.scan_role_session_arn]
+    }
+  }
+
+  statement {
+    sid    = "GuardDutyScanRoleEventRule"
+    effect = "Allow"
+    actions = [
+      "events:DeleteRule",
+      "events:DescribeRule",
+      "events:ListTargetsByRule",
+      "events:PutRule",
+      "events:PutTargets",
+      "events:RemoveTargets",
+    ]
+    resources = [local.scan_managed_rule_arn]
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:PrincipalArn"
+      values   = [local.scan_role_arn, local.scan_role_session_arn]
+    }
+  }
+
   # Roles under this boundary can never touch the Terraform state or access
   # log buckets, or use the state key, whatever else is allowed above.
   statement {

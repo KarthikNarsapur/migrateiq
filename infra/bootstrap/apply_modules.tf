@@ -22,6 +22,28 @@ locals {
   kms_dev_alias_arn = "${local.arn_base}:kms:${local.region}:${local.account_id}:alias/${local.dev_prefix}-*"
   dev_bucket_arn    = "${local.arn_base}:s3:::${local.dev_prefix}-*"
   dev_table_arn     = "${local.arn_base}:dynamodb:${local.region}:${local.account_id}:table/${local.dev_prefix}-*"
+
+  dev_function_arn = "${local.arn_base}:lambda:${local.region}:${local.account_id}:function:${local.dev_prefix}-*"
+  dev_log_group_arns = [
+    "${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:/aws/lambda/${local.dev_prefix}-*",
+    "${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:/aws/lambda/${local.dev_prefix}-*:*",
+    "${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:${local.dev_prefix}-*",
+    "${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:${local.dev_prefix}-*:*",
+  ]
+  dev_alarm_arn = "${local.arn_base}:cloudwatch:${local.region}:${local.account_id}:alarm:${local.dev_prefix}-*"
+
+  # REST API IDs are random and API Gateway tag conditions are unverified, so
+  # these ARNs match every REST API in the account and region. See the api
+  # policy below: this is acceptable only while the account is dev only.
+  rest_apis_arn      = "${local.arn_base}:apigateway:${local.region}::/restapis"
+  rest_api_arn       = "${local.arn_base}:apigateway:${local.region}::/restapis/*"
+  rest_api_stage_arn = "${local.arn_base}:apigateway:${local.region}::/restapis/*/stages/*"
+  apigw_tags_arn     = "${local.arn_base}:apigateway:${local.region}::/tags/*"
+
+  dev_web_acl_arn = "${local.arn_base}:wafv2:${local.region}:${local.account_id}:regional/webacl/${local.dev_prefix}-*/*"
+  # AWS managed rule groups. The account segment of their ARNs is not
+  # documented in what was read, so it is a wildcard.
+  waf_managed_rule_set_arn = "${local.arn_base}:wafv2:${local.region}:*:regional/managedruleset/AWSManagedRules*/*"
 }
 
 # ---------------------------------------------------------------------------
@@ -474,6 +496,293 @@ resource "aws_iam_role_policy_attachment" "apply_data" {
 }
 
 # ---------------------------------------------------------------------------
+# Apply role: api module (IAM pass-role, Lambda, API Gateway, WAF)
+#
+# Role creation and policy attachment are already limited to dev roles and
+# dev policies that carry the permissions boundary (see github_oidc.tf). This
+# policy adds the one permission that lets those roles be used.
+#
+# What a pipeline compromise could do with this policy: create a Lambda
+# function that runs as a dev role and so reaches whatever the permissions
+# boundary allows (dev tables, project buckets, project keys). The pipeline
+# has no invoke permission, but an API route it creates can invoke the
+# function. The boundary is the ceiling; the controls are main-branch
+# protection, CODEOWNERS review and the boundary itself.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "apply_api" {
+  # iam:PassRole does not list iam:PermissionsBoundary as a condition key in
+  # the AWS documentation, so the role name pattern is what limits it. Only
+  # boundary-carrying roles can be created under that pattern. The pipeline
+  # roles (migrateiq-gha-*) do not match it. The apigateway.amazonaws.com
+  # value is only used if this pipeline sets an API Gateway role; the account
+  # CloudWatch role is set from the bootstrap stack, and whether API Gateway
+  # checks PassRole at all is unverified.
+  statement {
+    sid       = "PassDevRolesToLambdaAndApiGateway"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = [local.dev_role_arn_pattern]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["lambda.amazonaws.com", "apigateway.amazonaws.com"]
+    }
+  }
+
+  # --- Lambda ---------------------------------------------------------------
+
+  # The AWS Service Authorization Reference maps CreateFunction to
+  # lambda:TagResource and lists aws:RequestTag for it (the condition-key rows
+  # were read from a summary, not verbatim; unverified).
+  statement {
+    sid       = "CreateTaggedDevFunction"
+    effect    = "Allow"
+    actions   = ["lambda:CreateFunction"]
+    resources = [local.dev_function_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Environment"
+      values   = ["dev"]
+    }
+  }
+
+  statement {
+    sid       = "TagDevFunction"
+    effect    = "Allow"
+    actions   = ["lambda:TagResource"]
+    resources = [local.dev_function_arn]
+    condition {
+      test     = "StringEqualsIfExists"
+      variable = "aws:RequestTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEqualsIfExists"
+      variable = "aws:RequestTag/Environment"
+      values   = ["dev"]
+    }
+  }
+
+  # The two actions marked here are read by the AWS provider on refresh. That
+  # is the author's expectation and is unverified; a missing one fails closed
+  # with an AccessDenied that names the action. No layer or concurrency
+  # actions: Powertools is bundled and no reserved concurrency is set.
+  statement {
+    sid    = "ManageDevFunctions"
+    effect = "Allow"
+    actions = [
+      "lambda:DeleteFunction",
+      "lambda:GetFunction",
+      "lambda:GetFunctionCodeSigningConfig", # unverified provider read
+      "lambda:GetFunctionConfiguration",
+      "lambda:GetPolicy",
+      "lambda:GetRuntimeManagementConfig", # unverified provider read
+      "lambda:ListTags",
+      "lambda:ListVersionsByFunction",
+      "lambda:UntagResource",
+      "lambda:UpdateFunctionCode",
+      "lambda:UpdateFunctionConfiguration",
+    ]
+    resources = [local.dev_function_arn]
+  }
+
+  # Lets API Gateway invoke a function. The lambda:Principal condition key is
+  # listed for AddPermission in the AWS reference (summary, not verbatim).
+  statement {
+    sid       = "AllowApiGatewayToInvokeDevFunctions"
+    effect    = "Allow"
+    actions   = ["lambda:AddPermission", "lambda:RemovePermission"]
+    resources = [local.dev_function_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "lambda:Principal"
+      values   = ["apigateway.amazonaws.com"]
+    }
+  }
+
+  # --- API Gateway (REST) ---------------------------------------------------
+
+  # Scoped by ARN only. REST API IDs are random, and the AWS documentation
+  # read does not say whether API Gateway evaluates aws:RequestTag on
+  # POST /restapis or authorises child resources (methods, deployments,
+  # stages, authorizers) by the tag on the RestApi. This therefore allows every
+  # REST API in the account and region. That is acceptable only because this
+  # account is dev only: production MUST be a separate AWS account, and this
+  # statement must not be reused there without tag or ARN scoping.
+  statement {
+    sid       = "ManageRestApisInDevAccount"
+    effect    = "Allow"
+    actions   = ["apigateway:DELETE", "apigateway:GET", "apigateway:PATCH", "apigateway:POST", "apigateway:PUT"]
+    resources = [local.rest_apis_arn, local.rest_api_arn]
+  }
+
+  # The AWS API Gateway tagging page grants GET, PUT, POST and DELETE on
+  # /tags/* for tagging. This ARN covers tags of every API Gateway resource in
+  # the region; no narrower form is documented.
+  statement {
+    sid       = "TagApiGatewayResources"
+    effect    = "Allow"
+    actions   = ["apigateway:DELETE", "apigateway:GET", "apigateway:POST", "apigateway:PUT"]
+    resources = [local.apigw_tags_arn]
+  }
+
+  # --- WAFv2 (regional) -----------------------------------------------------
+
+  statement {
+    sid       = "CreateTaggedDevWebAcl"
+    effect    = "Allow"
+    actions   = ["wafv2:CreateWebACL"]
+    resources = [local.dev_web_acl_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Environment"
+      values   = ["dev"]
+    }
+  }
+
+  # AssociateWebACL also requires apigateway:SetWebACL on the stage (below).
+  # ListResourcesForWebACL is a provider read and is unverified.
+  statement {
+    sid    = "ManageDevWebAcls"
+    effect = "Allow"
+    actions = [
+      "wafv2:AssociateWebACL",
+      "wafv2:DeleteWebACL",
+      "wafv2:DisassociateWebACL",
+      "wafv2:GetWebACL",
+      "wafv2:ListResourcesForWebACL", # unverified provider read
+      "wafv2:ListTagsForResource",
+      "wafv2:TagResource",
+      "wafv2:UntagResource",
+      "wafv2:UpdateWebACL",
+    ]
+    resources = [local.dev_web_acl_arn]
+  }
+
+  # The AWS reference lists managedruleset as a required resource type for
+  # CreateWebACL and UpdateWebACL (verbatim for CreateWebACL, summary for
+  # UpdateWebACL) without explaining it. The ARN form is unverified.
+  statement {
+    sid       = "ReferenceAwsManagedRuleSets"
+    effect    = "Allow"
+    actions   = ["wafv2:CreateWebACL", "wafv2:UpdateWebACL"]
+    resources = [local.waf_managed_rule_set_arn]
+  }
+
+  statement {
+    sid       = "ListWebAcls"
+    effect    = "Allow"
+    actions   = ["wafv2:ListWebACLs"]
+    resources = ["*"] # List actions have no resource-level permission (summary, unverified). Read only.
+  }
+
+  # The AWS WAF reference maps AssociateWebACL to apigateway:SetWebACL. The
+  # stage ARN form is unverified.
+  statement {
+    sid       = "AttachWebAclToApiStage"
+    effect    = "Allow"
+    actions   = ["apigateway:SetWebACL"]
+    resources = [local.rest_api_stage_arn]
+  }
+}
+
+resource "aws_iam_policy" "apply_api" {
+  name        = "${var.project_prefix}-gha-apply-api"
+  description = "Apply role permissions for the api module (pass-role, Lambda, API Gateway, WAF), dev only."
+  policy      = data.aws_iam_policy_document.apply_api.json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "apply_api" {
+  role       = aws_iam_role.apply.name
+  policy_arn = aws_iam_policy.apply_api.arn
+}
+
+# ---------------------------------------------------------------------------
+# Apply role: observability (CloudWatch Logs and alarms), dev only.
+# A separate policy because a managed policy is limited to 6,144 characters.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "apply_observability" {
+  # The AWS reference maps CreateLogGroup to both logs:TagLogGroup and
+  # logs:TagResource, so both are listed.
+  statement {
+    sid    = "ManageDevLogGroups"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogGroup",
+      "logs:DeleteLogGroup",
+      "logs:DeleteMetricFilter",
+      "logs:ListTagsForResource",
+      "logs:ListTagsLogGroup",
+      "logs:PutMetricFilter",
+      "logs:PutRetentionPolicy",
+      "logs:TagLogGroup",
+      "logs:TagResource",
+      "logs:UntagLogGroup",
+      "logs:UntagResource",
+    ]
+    resources = local.dev_log_group_arns
+  }
+
+  # Read only. Whether these support resource-level permissions is unverified,
+  # so they use "*" because the provider calls them with name prefixes.
+  statement {
+    sid       = "DescribeLogGroupsAndMetricFilters"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups", "logs:DescribeMetricFilters"]
+    resources = ["*"]
+  }
+
+  # PutMetricAlarm, TagResource, UntagResource and ListTagsForResource rows
+  # were read from a summary, not verbatim (unverified). DescribeAlarms is
+  # listed with alarm* as its resource type; whether a describe call without
+  # alarm names is authorised by it is unverified.
+  statement {
+    sid    = "ManageDevAlarms"
+    effect = "Allow"
+    actions = [
+      "cloudwatch:DeleteAlarms",
+      "cloudwatch:DescribeAlarms",
+      "cloudwatch:ListTagsForResource",
+      "cloudwatch:PutMetricAlarm",
+      "cloudwatch:TagResource",
+      "cloudwatch:UntagResource",
+    ]
+    resources = [local.dev_alarm_arn]
+  }
+}
+
+resource "aws_iam_policy" "apply_observability" {
+  name        = "${var.project_prefix}-gha-apply-observability"
+  description = "Apply role permissions for CloudWatch log groups, metric filters and alarms, dev only."
+  policy      = data.aws_iam_policy_document.apply_observability.json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "apply_observability" {
+  role       = aws_iam_role.apply.name
+  policy_arn = aws_iam_policy.apply_observability.arn
+}
+
+# ---------------------------------------------------------------------------
 # Plan role: read access for the dev modules (Cognito and KMS)
 # S3 configuration reads for dev buckets are in the plan role inline policy.
 # ---------------------------------------------------------------------------
@@ -580,4 +889,91 @@ resource "aws_iam_policy" "plan_data_read" {
 resource "aws_iam_role_policy_attachment" "plan_data_read" {
   role       = aws_iam_role.plan.name
   policy_arn = aws_iam_policy.plan_data_read.arn
+}
+
+# ---------------------------------------------------------------------------
+# Plan role: read access for the api module
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "plan_api_read" {
+  statement {
+    sid    = "ReadDevFunctions"
+    effect = "Allow"
+    actions = [
+      "lambda:GetFunction",
+      "lambda:GetFunctionCodeSigningConfig", # unverified provider read
+      "lambda:GetFunctionConfiguration",
+      "lambda:GetPolicy",
+      "lambda:GetRuntimeManagementConfig", # unverified provider read
+      "lambda:ListTags",
+      "lambda:ListVersionsByFunction",
+    ]
+    resources = [local.dev_function_arn]
+  }
+
+  # Read verbs only. Scoped by ARN, as in the apply policy; the same
+  # dev-account-only restriction applies.
+  statement {
+    sid       = "ReadRestApisInDevAccount"
+    effect    = "Allow"
+    actions   = ["apigateway:GET"]
+    resources = [local.rest_apis_arn, local.rest_api_arn, local.apigw_tags_arn]
+  }
+
+  statement {
+    sid    = "ReadDevWebAcls"
+    effect = "Allow"
+    actions = [
+      "wafv2:GetWebACL",
+      "wafv2:ListResourcesForWebACL", # unverified provider read
+      "wafv2:ListTagsForResource",
+    ]
+    resources = [local.dev_web_acl_arn]
+  }
+
+  statement {
+    sid       = "ListWebAcls"
+    effect    = "Allow"
+    actions   = ["wafv2:ListWebACLs"]
+    resources = ["*"] # List actions have no resource-level permission (summary, unverified). Read only.
+  }
+
+  statement {
+    sid    = "ReadDevLogGroups"
+    effect = "Allow"
+    actions = [
+      "logs:ListTagsForResource",
+      "logs:ListTagsLogGroup",
+    ]
+    resources = local.dev_log_group_arns
+  }
+
+  statement {
+    sid       = "DescribeLogGroupsAndMetricFilters"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups", "logs:DescribeMetricFilters"]
+    resources = ["*"] # Resource-level support unverified. Read only.
+  }
+
+  statement {
+    sid       = "ReadDevAlarms"
+    effect    = "Allow"
+    actions   = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]
+    resources = [local.dev_alarm_arn]
+  }
+}
+
+resource "aws_iam_policy" "plan_api_read" {
+  name        = "${var.project_prefix}-gha-plan-api-read"
+  description = "Plan role read permissions for the api module (Lambda, API Gateway, WAF, CloudWatch)."
+  policy      = data.aws_iam_policy_document.plan_api_read.json
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "plan_api_read" {
+  role       = aws_iam_role.plan.name
+  policy_arn = aws_iam_policy.plan_api_read.arn
 }

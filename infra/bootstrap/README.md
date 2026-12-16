@@ -17,6 +17,33 @@ Creates the pieces every other Terraform stack depends on:
 - `migrateiq-permissions-boundary`: required on every IAM role the apply role
   creates. It denies those roles all access to the state and log buckets and to
   keys aliased `alias/migrateiq-tfstate`.
+- `migrateiq-apigw-cloudwatch`: the role API Gateway assumes to write stage access
+  logs, set as the account-level API Gateway CloudWatch role for the region
+  (`aws_api_gateway_account`). It carries the boundary and may only write log
+  events to log groups named `migrateiq-*`. It is applied by a person; the
+  GitHub roles have no access to it. Check the region's current setting first,
+  because this resource replaces it. The trust policy's `aws:SourceAccount`
+  condition is unverified; if API Gateway cannot assume the role, remove it.
+- `migrateiq-guardduty-scan-dev`: the role GuardDuty Malware Protection for S3
+  assumes to scan the dev uploads bucket (`incoming/` prefix) and write the
+  scan-result tag. It is created here, not by the pipeline, because whoever can
+  change it can forge the tag the backend relies on. Its name does not match
+  `migrateiq-dev-*`, so the apply role cannot modify it or pass it to Lambda or
+  API Gateway. It carries the boundary, which allows the tagging, bucket
+  notification and GuardDuty EventBridge rule actions for this role only
+  (`aws:PrincipalArn`, matching the role ARN or its `GuardDutyMalwareProtection`
+  session ARN). Its trust policy is AWS's template (no conditions) and its
+  permissions are AWS's eight statements, with object-level actions limited to
+  `incoming/*` and KMS limited to the one data key, which you pass as
+  `-var uploads_kms_key_arn=...` (the `kms_key_arn` output of `infra/envs/dev`).
+  Terraform must not manage `aws_guardduty_detector` or
+  `aws_s3_bucket_notification` for the uploads bucket: GuardDuty enables bucket
+  notifications itself and Terraform would overwrite them.
+  The bucket is versioned and the tag belongs to an object version. The parser
+  handler must therefore read the scan tag and the object with the same
+  `VersionId` and refuse to proceed if the tag is not clean. No Lambda role has
+  `s3:GetObjectVersion` or `s3:GetObjectVersionTagging` under the boundary yet;
+  adding them is part of the parser module's change.
 - A state bucket policy statement denies every principal except
   `state_admin_principal_arns` access to objects under `bootstrap/`. It matches
   on `aws:PrincipalArn`, which for assumed roles is the role ARN. For
@@ -41,6 +68,10 @@ Plan role:
   with its module.
 - Read DynamoDB table configuration for `migrateiq-dev-*` tables through the
   managed policy `migrateiq-gha-plan-data-read`. No item actions.
+- Read Lambda functions, REST APIs, WAF web ACLs, log groups and alarms for the
+  api module through the managed policy `migrateiq-gha-plan-api-read`, and
+  GuardDuty protection plans and EventBridge rules through
+  `migrateiq-gha-plan-scan-read`.
 - State can contain sensitive values. Anyone who can open a pull request in the
   repository can cause the plan role to read it. Keep repository write access
   tight and require review for workflow changes (see CODEOWNERS).
@@ -49,15 +80,18 @@ Apply role:
 
 - Read, write and delete `envs/*` state objects. It cannot delete object
   versions and cannot reach the `bootstrap/` state.
-- Create and manage IAM roles named `migrateiq-*` only when the role carries the
-  permissions boundary. It cannot remove a boundary from any role.
+- Create and manage IAM roles named `migrateiq-dev-*` only when the role carries
+  the permissions boundary. It cannot remove a boundary from any role, and it
+  cannot touch roles outside that pattern (the pipeline roles, the API Gateway
+  account role).
 - Explicitly denied: any change to the OIDC provider, to its own role, to the
   plan role, to the boundary policy and to the module policies above; management
   of the state KMS key and its alias (key policy, grants, aliases, tags,
   rotation, disable, deletion); and management of the
   state and log buckets (policy, encryption, logging, public access block,
   versioning, lifecycle, deletion).
-- It can attach only customer managed policies named `migrateiq-*` to roles.
+- It can attach only customer managed policies named `migrateiq-dev-*` to roles
+  that carry the boundary, and can manage only policies with that name pattern.
   AWS managed policies cannot be attached by the pipeline.
 - Service permissions are added one module at a time in `apply_modules.tf`, as
   one customer managed policy per module attached to the apply role. Currently:
@@ -68,7 +102,7 @@ Apply role:
   - `migrateiq-gha-apply-storage`: KMS keys (scoped by tag; `kms:CreateKey` needs
     `*` and is constrained by request tags, key spec and key usage), the alias
     `alias/migrateiq-dev-*`, and bucket configuration for `migrateiq-dev-*`. No
-    object actions, so the pipeline cannot read customer data.
+    object actions. See the api module below for how that changes.
   - Tag-on-create permissions (`cognito-idp:TagResource`, `kms:TagResource`) are
     a best reading of the AWS documentation and are unverified. If the first
     apply fails with AccessDenied, the message names the missing action.
@@ -80,12 +114,53 @@ Apply role:
     `alias/migrateiq-dev-db`; the grant is not. Key creation reuses the storage policy.
     `dynamodb:TagResource`, the `kms:GrantIsForAWSResource` condition and the
     `kms:ResourceAliases` condition are unverified, as above.
+  - `migrateiq-gha-apply-api`: `iam:PassRole` for `migrateiq-dev-*` roles only,
+    and only to Lambda and API Gateway (`iam:PassedToService`); Lambda functions
+    named `migrateiq-dev-*`; REST APIs; regional WAF web ACLs named
+    `migrateiq-dev-*`. REST APIs are scoped by ARN only, which covers every REST
+    API in the account and region, because API Gateway tag conditions are
+    unverified. That is acceptable only while the account is dev only:
+    production must be a separate AWS account.
+  - `migrateiq-gha-apply-observability`: log groups for `migrateiq-dev-*`
+    functions and the API, metric filters, and alarms named `migrateiq-dev-*`.
+  - With pass-role and function creation, the pipeline can create a function
+    that runs as a boundary-capped dev role and reach it through an API route it
+    also creates. The pipeline therefore can reach whatever the boundary allows,
+    including dev table items, indirectly. Main-branch protection, CODEOWNERS
+    review and the boundary are the controls.
+  - `migrateiq-gha-apply-scan`: GuardDuty malware protection plans (create with
+    `Project` and `Environment=dev` request tags, manage by resource tag),
+    `iam:PassRole` for the scan role only and only to
+    `malware-protection-plan.guardduty.amazonaws.com`, and EventBridge rules
+    named `migrateiq-dev-*`. No target actions yet.
+  - Unverified: `iam:PermissionsBoundary` on `CreateRole`, `PutRolePolicy` and
+    the other role actions (it fails closed: role creation is denied); the
+    API Gateway, WAF managed rule set and CloudWatch details marked in the
+    policy comments.
   Every module policy is in the apply role's explicit deny for policy changes,
   so the apply role cannot rewrite its own permissions. Widen `boundary.tf` in the
   same change when a module creates roles that need it. The boundary is not
-  changed by the auth, storage and data modules.
-- It cannot pass roles yet. Add `iam:PassRole` with an `iam:PassedToService`
-  condition together with the first module that needs it.
+  changed by the auth, storage, data and api modules. The scan role adds two
+  boundary statements that apply to that role only.
+- It can pass only `migrateiq-dev-*` roles, and only to `lambda.amazonaws.com`
+  and `apigateway.amazonaws.com`.
+
+## Accepted for dev, revisit before prod
+
+These permissions are wider than the rest of the apply role's policies. They are
+accepted because this account is dev only. Production must be a separate account,
+and each item must be narrowed or re-justified before it is reused there.
+
+- **All REST APIs in the account and region.** `ManageRestApisInDevAccount` and
+  `TagApiGatewayResources` are scoped by ARN only, because REST API IDs are random
+  and API Gateway tag conditions are unverified.
+- **`"*"` on read-only list actions.** `ListWebAcls`,
+  `DescribeLogGroupsAndMetricFilters` and `ListMalwareProtectionPlans` use
+  `"*"` because the AWS reference lists no resource type for them, or their
+  resource-level support is unverified. They change nothing.
+- **`"*"` on `CreateMalwareProtectionPlan`.** AWS lists no resource type for it.
+  `CreateTaggedMalwareProtectionPlan` limits it with `aws:RequestTag/Project` and
+  `aws:RequestTag/Environment`.
 
 ## Variables
 
@@ -95,6 +170,7 @@ Apply role:
 | `github_owner` | GitHub user or organisation. Used in role descriptions only. Required. |
 | `github_repo` | Repository name. Used in role descriptions only. Required. |
 | `state_admin_principal_arns` | IAM role or user ARNs allowed to use the state key, for example your administrator role. Use the role ARN, not an assumed-role session ARN. Required. |
+| `uploads_kms_key_arn` | Full ARN of the dev data KMS key that encrypts the uploads bucket. The scan role may use only this key. Required. |
 | `aws_region` | Default `ap-south-1`. |
 | `project_prefix` | Default `migrateiq`. |
 | `tags` | Extra tags. |
