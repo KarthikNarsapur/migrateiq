@@ -24,14 +24,20 @@ from migrateiq.common.logging import get_logger
 # fixture must use exactly these names; tests/test_table_schema.py enforces it.
 PK_ATTRIBUTE = "pk"
 SK_ATTRIBUTE = "sk"
+# The attribute that conditional transitions compare and set.
+STATUS_ATTRIBUTE = "status"
 PARTITION_PREFIX = "TENANT#"
 MAX_SK_LENGTH = 256
 MAX_ITEM_ATTRIBUTES = 100
+MAX_TRANSITION_ATTRIBUTES = 50
 DEFAULT_QUERY_LIMIT = 50
 MAX_QUERY_LIMIT = 100
 VIOLATION_EVENT = "tenant_isolation_violation"
 
 _RESERVED_ATTRIBUTES = frozenset({PK_ATTRIBUTE.lower(), SK_ATTRIBUTE.lower()})
+# Names a transition may set: lower snake case. Status values: upper snake case.
+_ATTRIBUTE_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
+_STATUS_VALUE = re.compile(r"[A-Z][A-Z0-9_]{1,31}", re.ASCII)
 # Printable ASCII without spaces or control characters.
 _SORT_KEY = re.compile(rf"[\x21-\x7e]{{1,{MAX_SK_LENGTH}}}")
 _SORT_KEY_PREFIX = re.compile(rf"[\x21-\x7e]{{0,{MAX_SK_LENGTH}}}")
@@ -90,6 +96,23 @@ class TenantRepository:
             if not isinstance(name, str) or name == "":
                 raise ValidationError("invalid_attribute_name")
             if name.lower() in _RESERVED_ATTRIBUTES:
+                raise ValidationError("reserved_attribute_name")
+
+    @staticmethod
+    def _validate_status(value: object) -> str:
+        if not isinstance(value, str) or not _STATUS_VALUE.fullmatch(value):
+            raise ValidationError("invalid_status")
+        return value
+
+    def _validate_transition_attributes(self, attributes: object) -> None:
+        if not isinstance(attributes, Mapping):
+            raise ValidationError("attributes_not_a_mapping")
+        if len(attributes) > MAX_TRANSITION_ATTRIBUTES:
+            raise ValidationError("too_many_attributes")
+        for name in attributes:
+            if not isinstance(name, str) or not _ATTRIBUTE_NAME.fullmatch(name):
+                raise ValidationError("invalid_attribute_name")
+            if name in _RESERVED_ATTRIBUTES or name == STATUS_ATTRIBUTE:
                 raise ValidationError("reserved_attribute_name")
 
     # -- isolation guard ----------------------------------------------------
@@ -175,6 +198,54 @@ class TenantRepository:
         return QueryPage(
             items=[self._public(item) for item in items], next_start_after_sk=next_token
         )
+
+    def transition_status(
+        self,
+        sk: str,
+        *,
+        expected: str,
+        new: str,
+        attributes: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Move an item from one status to another, only if it is still in `expected`.
+
+        Returns True if this call made the transition and False if the item is missing, belongs
+        to nobody in this tenant, or is not in `expected` any more (for example because a retry
+        got there first). It never creates an item. The partition key comes from the tenant
+        context. Attribute names must be lower snake case and cannot be a key or the status
+        attribute; names and values only ever reach DynamoDB as expression placeholders.
+        """
+        self._validate_sk(sk)
+        self._validate_status(expected)
+        self._validate_status(new)
+        if expected == new:
+            raise ValidationError("transition_to_same_status")
+        changes: Mapping[str, Any] = {} if attributes is None else attributes
+        self._validate_transition_attributes(changes)
+
+        item_key = {PK_ATTRIBUTE: self._pk, SK_ATTRIBUTE: sk}
+        names = {"#pk": PK_ATTRIBUTE, "#status": STATUS_ATTRIBUTE}
+        values: dict[str, Any] = {":expected": expected, ":new": new}
+        assignments = ["#status = :new"]
+        for index, (name, value) in enumerate(changes.items()):
+            names[f"#a{index}"] = name
+            values[f":v{index}"] = value
+            assignments.append(f"#a{index} = :v{index}")
+        try:
+            response = self._table.update_item(
+                Key=item_key,
+                UpdateExpression="SET " + ", ".join(assignments),
+                ConditionExpression="attribute_exists(#pk) AND #status = :expected",
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=values,
+                ReturnValues="ALL_NEW",
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
+        self._assert_owned(response.get("Attributes") or {}, "transition_status")
+        return True
 
     def delete_item(self, sk: str) -> None:
         self._validate_sk(sk)
