@@ -169,6 +169,13 @@ Apply role:
     `GetWebACLForResource`. No object access. The apply role now has 9 of 10 managed
     policies and the plan role 7 of 10; one more apply policy needs the next change to merge
     two of them.
+  - Accepted risk, usage plans: `apigateway` on `/usageplans` and `/usageplans/*` covers every usage
+    plan in the account and region, because plan IDs are random and tag conditions on API Gateway
+    are unverified. That is acceptable only while the account is dev only. Before production or any
+    shared account, scope it by tag or by plan ID (the same trigger applies to the REST API statements).
+  - Trust: the apply role trusts only the `main` branch subject, with no GitHub environment. Dev
+    deploys from main without an approval step. Production must use its own role trusting
+    `...:environment:prod`, with required reviewers on that environment.
   - `iam:PassRole` now also allows `states.amazonaws.com`, still only for
     `migrateiq-dev-*` roles. The apply role has no iam action, apigateway action
     on the account setting, or other path to `migrateiq-apigw-cloudwatch`;

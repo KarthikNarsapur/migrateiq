@@ -25,9 +25,9 @@
 # permission fails closed with an AccessDenied that names the action.
 
 locals {
-  dev_artifact_bucket_arn  = "${local.arn_base}:s3:::${local.dev_prefix}-artifacts-*"
-  dev_artifact_package_arn = "${local.arn_base}:s3:::${local.dev_prefix}-artifacts-*/lambda/*"
-  dev_web_bucket_objects   = "${local.arn_base}:s3:::${local.dev_prefix}-web-*/*"
+  # The bucket names are built in infra/envs/dev as <prefix>-dev-<purpose>-<account>-<region>.
+  dev_artifact_package_arn = "${local.arn_base}:s3:::${local.dev_prefix}-artifacts-${local.account_id}-${local.region}/lambda/*"
+  dev_web_bucket_objects   = "${local.arn_base}:s3:::${local.dev_prefix}-web-${local.account_id}-${local.region}/*"
 
   lambda_event_source_mapping_arn = "${local.arn_base}:lambda:${local.region}:${local.account_id}:event-source-mapping:*"
 
@@ -151,6 +151,18 @@ data "aws_iam_policy_document" "apply_deploy" {
     effect    = "Allow"
     actions   = ["lambda:TagResource"]
     resources = [local.lambda_event_source_mapping_arn]
+    # Same shape as TagUserPoolOnCreate: a mapping that already carries another
+    # Project or Environment tag cannot be re-tagged into scope.
+    condition {
+      test     = "StringEqualsIfExists"
+      variable = "aws:ResourceTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEqualsIfExists"
+      variable = "aws:ResourceTag/Environment"
+      values   = ["dev"]
+    }
     condition {
       test     = "StringEquals"
       variable = "aws:RequestTag/Project"
@@ -208,7 +220,8 @@ data "aws_iam_policy_document" "apply_deploy" {
 
   # Usage plans are account-level objects with random IDs, so this covers every
   # usage plan in the account and region; acceptable only while the account is
-  # dev only, as for the REST API statements. /usageplans/* includes the plan's
+  # dev only, as for the REST API statements. ACCEPTED RISK: before production
+  # or any shared account, scope this by tag or by plan ID (see the README). /usageplans/* includes the plan's
   # keys. No /apikeys and no /account: the CloudWatch role setting stays out
   # of reach.
   statement {

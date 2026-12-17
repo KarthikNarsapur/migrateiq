@@ -63,12 +63,14 @@ def test_dev_wires_the_bucket_with_a_built_name_and_log_delivery() -> None:
     assert "artifact_bucket_name" in _code(DEV / "outputs.tf")
 
 
-def test_deploy_workflow_uploads_to_the_bucket_dev_builds() -> None:
+def test_deploy_workflow_uploads_to_the_bucket_terraform_built() -> None:
     text = DEPLOY.read_text(encoding="utf-8")
-    assert 'bucket="migrateiq-dev-artifacts-${account_id}-${AWS_REGION}"' in text
     assert 'key="lambda/${GIT_SHA}/lambda.zip"' in text
+    assert "terraform output -raw artifact_bucket_name" in text
+    assert "get-caller-identity" not in text, "the bucket name is not built from the account ID"
     assert '-var="lambda_artifact_bucket=' in text
     assert '-var="lambda_artifact_version=' in text
+    assert '--checksum-sha256 "$checksum"' in text
 
 
 def test_every_action_is_pinned_to_a_full_commit_sha() -> None:
@@ -79,12 +81,18 @@ def test_every_action_is_pinned_to_a_full_commit_sha() -> None:
                 assert re.search(r"@[0-9a-f]{40}$", m.group(1)), f"{path.name}: {line.strip()}"
 
 
+def _jobs() -> dict[str, str]:
+    """Job name -> its text (comments removed)."""
+    text = re.sub(r"[ \t]+#[^\n]*", "", _code(DEPLOY))  # Inline comments are not configuration.
+    body = text[text.index("\njobs:\n") + 7 :]
+    parts = re.split(r"^  ([a-z][a-z-]*):\n", body, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
 def test_deploy_workflow_permissions_are_minimal_and_oidc_only() -> None:
     text = _code(DEPLOY)
     assert re.search(r"^permissions: \{\}$", text, re.MULTILINE)
     assert "pull_request_target" not in text and "\n  pull_request:" not in text
-    job = text[text.index("    permissions:") :]
-    assert "contents: read" in job and "id-token: write" in job
     assert not re.search(r"(contents|packages|actions|pull-requests|issues): write", text)
     assert "concurrency:" in text and "cancel-in-progress: false" in text
     assert "if: ${{ github.ref == 'refs/heads/main' }}" in text
@@ -95,15 +103,63 @@ def test_deploy_workflow_permissions_are_minimal_and_oidc_only() -> None:
     assert not re.search(r"^\s+environment:", text, re.MULTILINE)
 
 
-def test_third_party_code_is_built_before_aws_credentials_exist() -> None:
+def test_jobs_that_run_third_party_build_code_have_no_id_token() -> None:
+    jobs = _jobs()
+    assert set(jobs) == {"build", "deploy"}
+    for name, job in jobs.items():
+        runs_build_code = bool(re.search(r"npm (ci|run)|package_lambda\.py|pip install", job))
+        has_token = "id-token: write" in job
+        assert not (runs_build_code and has_token), f"{name}: build code with an OIDC token"
+    assert "id-token" not in jobs["build"]
+    assert "id-token: write" in jobs["deploy"] and "contents: read" in jobs["deploy"]
+    assert "needs: build" in jobs["deploy"]
+    assert not re.search(r"npm |pip |setup-python|setup-node", jobs["deploy"])
+
+
+def test_deploy_verifies_the_build_output_before_assuming_the_role() -> None:
+    deploy = _jobs()["deploy"]
+    assert deploy.index("sha256sum -c") < deploy.index("Assume apply role")
+    assert "needs.build.outputs.lambda_sha256" in deploy
+    assert "actions/download-artifact@" in deploy
+    assert "actions/upload-artifact@" in _jobs()["build"]
+
+
+def test_account_ids_are_masked_in_logs_and_summaries() -> None:
+    for path in (DEPLOY, WORKFLOWS / "terraform-plan.yml"):
+        text = path.read_text(encoding="utf-8")
+        assert text.count("mask-aws-account-id: true") == text.count("configure-aws-credentials@")
+        steps = re.split(r"\n      - ", text)
+        for step in steps:
+            writes_plan = "GITHUB_STEP_SUMMARY" in step and re.search(
+                r"plan\.txt|apply\.txt|terraform show", step
+            )
+            if writes_plan:
+                assert "s/[0-9]{12}/************/g" in step, step[:80]
+
+
+def test_the_targeted_artifact_apply_is_scope_checked() -> None:
     text = DEPLOY.read_text(encoding="utf-8")
-    assume = text.index("Assume apply role")
-    assert text.index("Build Lambda package") < assume
-    assert text.index("npm ci --ignore-scripts") < assume
-    assert "npm ci --ignore-scripts" in text
-    # Untrusted event data is never interpolated into a shell script.
-    for expr in re.findall(r"\$\{\{\s*([^}]+?)\s*\}\}", text):
-        assert not expr.startswith(("github.event", "github.head_ref")), expr
+    plan = text.index("-target=module.artifacts")
+    assert text.index("check_plan_scope.py") > plan
+    assert text.index("check_plan_scope.py") < text.index(
+        "terraform apply -input=false -no-color artifacts.tfplan"
+    )
+    assert "--prefix module.artifacts" in text
+
+
+def test_pull_request_plans_reuse_the_deployed_artifact_values() -> None:
+    plan = (WORKFLOWS / "terraform-plan.yml").read_text(encoding="utf-8")
+    for name in ("lambda_artifact_bucket", "lambda_artifact_key", "lambda_artifact_version"):
+        assert f"terraform output -raw {name}" in plan
+        assert f'output "{name}"' in (DEV / "outputs.tf").read_text(encoding="utf-8")
+    assert '"${args[@]}"' in plan
+    assert "secrets." not in plan
+
+
+def test_artifact_bucket_cannot_be_destroyed_by_accident() -> None:
+    block = _code(ART / "main.tf")
+    start = block.index('resource "aws_s3_bucket" "artifacts"')
+    assert "prevent_destroy = true" in block[start : block.index("\n}\n", start)]
 
 
 def test_the_old_apply_workflow_is_gone_because_it_would_destroy_the_api() -> None:

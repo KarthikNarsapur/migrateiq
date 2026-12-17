@@ -153,6 +153,26 @@ def test_zip_has_no_tests_bytecode_or_scripts_and_keeps_data_files(
     assert digest == hashlib.sha256(out.read_bytes()).hexdigest()
 
 
+def test_only_code_and_json_data_files_of_the_source_are_shipped(
+    pkg: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_install(pkg, monkeypatch)
+    src = _source(tmp_path)
+    for stray in (".env", "notes.txt", "key.pem", "core/data.csv", "core/x.so", "README.md"):
+        (src / stray).write_text("secret")
+    (src / "py.typed").write_text("")
+    out = tmp_path / "lambda.zip"
+    pkg.build(_requirements(tmp_path, GOOD), src, out)
+    mine = sorted(n for n in zipfile.ZipFile(out).namelist() if n.startswith("migrateiq/"))
+    assert mine == [
+        "migrateiq/__init__.py",
+        "migrateiq/core/__init__.py",
+        "migrateiq/core/price_snapshot.json",
+        "migrateiq/core/rvtools_columns.json",
+        "migrateiq/py.typed",
+    ]
+
+
 def test_build_without_a_price_snapshot_still_succeeds(
     pkg: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

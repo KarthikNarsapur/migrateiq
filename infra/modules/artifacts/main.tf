@@ -112,6 +112,10 @@ resource "aws_s3_bucket" "artifacts" {
   #checkov:skip=CKV_AWS_144: Cross-region replication is not required in dev; every package is rebuilt from a commit.
   #checkov:skip=CKV2_AWS_62: Event notifications are not needed for deployment packages.
   bucket = var.bucket_name
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "artifacts" {

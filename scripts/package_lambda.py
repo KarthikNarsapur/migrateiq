@@ -4,8 +4,8 @@
     python3 scripts/package_lambda.py [--output dist/lambda.zip]
 
 The zip holds the hash-pinned runtime dependencies from backend/requirements-runtime.txt at its root
-and the backend/src/migrateiq package beside them (including data files such as
-core/price_snapshot.json when it exists). No tests, no bytecode, no pip scripts.
+and the backend/src/migrateiq package beside them (only .py, .json and .typed files, so
+core/price_snapshot.json is included when it exists). No tests, no bytecode, no pip scripts.
 
 Safety rules, all enforced here and covered by backend/tests/test_package_lambda.py:
 
@@ -15,8 +15,8 @@ Safety rules, all enforced here and covered by backend/tests/test_package_lambda
   build machine's), through an argument list: no shell, no eval.
 * The zip is byte for byte reproducible: sorted entries, fixed timestamps and permissions.
 
-stdout carries only the lowercase hex SHA-256 of the zip, so a workflow can capture it. Progress goes
-to stderr. Nothing here reads credentials or the environment beyond what pip itself reads.
+stdout carries only the lowercase hex SHA-256 of the zip, so a workflow can capture it. Progress
+goes to stderr. Nothing here reads credentials or the environment beyond what pip itself reads.
 """
 
 from __future__ import annotations
@@ -115,13 +115,18 @@ def _excluded_dependency(relative: Path) -> bool:
     return "__pycache__" in parts or relative.suffix in {".pyc", ".pyo"} or parts[0] == "bin"
 
 
+# Only these file types of the application package are shipped: code, data (such as
+# core/price_snapshot.json) and the PEP 561 marker. Anything else in the source tree stays out.
+SOURCE_SUFFIXES = {".py", ".json", ".typed"}
+
+
 def _excluded_source(relative: Path) -> bool:
     parts = relative.parts
     name = relative.name
     return (
-        "__pycache__" in parts
+        relative.suffix not in SOURCE_SUFFIXES
+        or "__pycache__" in parts
         or "tests" in parts
-        or relative.suffix in {".pyc", ".pyo"}
         or name.startswith("test_")
         or name == "conftest.py"
     )

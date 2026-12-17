@@ -224,6 +224,8 @@ def test_no_resource_tag_condition_is_satisfied_by_a_missing_tag() -> None:
             test = re.search(r'test\s*=\s*"(\w+)"', body)
             var = re.search(r'variable\s*=\s*"([^"]+)"', body)
             if test and var and var.group(1).startswith("aws:ResourceTag/"):
+                if s.actions == ["lambda:TagResource"] and "aws:RequestTag/Project" in s.raw:
+                    continue  # Tag-on-create: the request tags are required, as for Cognito.
                 assert "IfExists" not in test.group(1), f"{s.document}/{s.sid}: {body}"
 
 
@@ -401,9 +403,10 @@ def _by_sid(document: str) -> dict[str, Statement]:
 def test_apply_role_package_access_is_limited_to_the_lambda_prefix_without_delete() -> None:
     st = _by_sid("apply_deploy")
     for sid in ("UploadLambdaPackages", "ReadLambdaPackages"):
-        assert [r.replace("arn:UNKNOWN", "arn:aws") for r in st[sid].resources] == [
-            "arn:aws:s3:::migrateiq-dev-artifacts-*/lambda/*"
-        ], sid
+        (resource,) = st[sid].resources
+        assert resource.startswith("arn:UNKNOWN:s3:::migrateiq-dev-artifacts-"), resource
+        assert resource.endswith("/lambda/*"), resource
+        assert "*" not in resource[: -len("/lambda/*")], "the bucket name is exact"
     assert st["UploadLambdaPackages"].actions == ["s3:PutObject"]
     assert set(st["ReadLambdaPackages"].actions) == {"s3:GetObject", "s3:GetObjectVersion"}
     actions = {a for s in st.values() for a in s.actions}
@@ -475,3 +478,29 @@ def test_log_and_alarm_actions_for_metric_filters_are_already_granted() -> None:
             assert all(PREFIX + "-dev-" in r for r in s.resources), (s.sid, s.resources)
     alarms = [s for s in allows if "cloudwatch:DescribeAlarms" in s.actions]
     assert alarms and all("alarm:" + PREFIX + "-dev-*" in r for s in alarms for r in s.resources)
+
+
+def test_tag_resource_on_id_scoped_resources_cannot_retag_foreign_resources() -> None:
+    """A TagResource statement on a resource with a random ID must check the resource's tags too.
+
+    Without it the role could add the project tags to a resource that belongs to someone else and
+    so bring it into scope of the tag-scoped Manage* statements.
+    """
+    checked = 0
+    for s in _allows():
+        if not any(a.endswith(":TagResource") for a in s.actions) or "principals" in s.raw:
+            continue  # Key policies (resource-based) are not pipeline role policies.
+        if s.resources != ["*"] and all(PREFIX in r for r in s.resources):
+            continue  # Named after the project: scoped by name.
+        checked += 1
+        assert "aws:ResourceTag/Project" in s.raw, f"{s.document}/{s.sid}: no Project tag check"
+        assert "aws:ResourceTag/Environment" in s.raw or '"Null"' in s.raw, (
+            f"{s.document}/{s.sid}: no Environment tag check"
+        )
+    assert checked >= 5, "the scan found too few tag statements to be trusted"
+
+
+def test_deploy_object_arns_name_the_bucket_exactly() -> None:
+    text = (BOOTSTRAP / "apply_deploy.tf").read_text(encoding="utf-8")
+    assert "-artifacts-${local.account_id}-${local.region}/lambda/*" in text
+    assert "-web-${local.account_id}-${local.region}/*" in text

@@ -107,3 +107,21 @@ output "artifact_kms_key_arn" {
   description = "ARN of the customer managed key that encrypts the Lambda artifact bucket."
   value       = module.artifacts.kms_key_arn
 }
+
+# The values the last deploy passed in. terraform-plan.yml reads them from state
+# so that a pull request plan keeps the API module instead of planning its
+# destruction. Null (so not readable with -raw) until the first deploy.
+output "lambda_artifact_bucket" {
+  description = "Bucket of the Lambda package the API module was last applied with, or null before the first deploy."
+  value       = var.lambda_artifact_bucket == "" ? null : var.lambda_artifact_bucket
+}
+
+output "lambda_artifact_key" {
+  description = "Object key of the Lambda package the API module was last applied with, or null before the first deploy."
+  value       = var.lambda_artifact_key == "" ? null : var.lambda_artifact_key
+}
+
+output "lambda_artifact_version" {
+  description = "S3 object version ID of the Lambda package the API module was last applied with, or null."
+  value       = var.lambda_artifact_version
+}
