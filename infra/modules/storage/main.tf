@@ -224,12 +224,18 @@ data "aws_iam_policy_document" "logs_bucket" {
       type        = "Service"
       identifiers = ["logging.s3.amazonaws.com"]
     }
-    actions   = ["s3:PutObject"]
-    resources = [for purpose in keys(local.data_buckets) : "${aws_s3_bucket.logs.arn}/${purpose}/*"]
+    actions = ["s3:PutObject"]
+    resources = concat(
+      [for purpose in keys(local.data_buckets) : "${aws_s3_bucket.logs.arn}/${purpose}/*"],
+      [for purpose in keys(var.extra_log_source_bucket_arns) : "${aws_s3_bucket.logs.arn}/${purpose}/*"],
+    )
     condition {
       test     = "ArnEquals"
       variable = "aws:SourceArn"
-      values   = [for purpose in keys(local.data_buckets) : aws_s3_bucket.data[purpose].arn]
+      values = concat(
+        [for purpose in keys(local.data_buckets) : aws_s3_bucket.data[purpose].arn],
+        values(var.extra_log_source_bucket_arns),
+      )
     }
     condition {
       test     = "StringEquals"
