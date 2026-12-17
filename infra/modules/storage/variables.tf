@@ -68,7 +68,7 @@ variable "reports_expiration_days" {
 }
 
 variable "reports_noncurrent_expiration_days" {
-  description = "Days after which noncurrent versions of reports expire. Pending CloudThat confirmation. Results are written once per attempt under a new key and never overwritten, so a noncurrent result version only ever comes from lifecycle expiry; keeping it longer would only extend retention."
+  description = "Days after which noncurrent versions of reports expire. Pending CloudThat confirmation. Relies on the write-once rule for results/: each attempt writes <uuid>.json, <uuid>.pdf and <uuid>.csv under a fresh random name and nothing overwrites them, so a noncurrent version only ever comes from lifecycle expiry and keeping it longer would only extend retention. Revisit if anything starts overwriting objects there."
   type        = number
   default     = 1
 

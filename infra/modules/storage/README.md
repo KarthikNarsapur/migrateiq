@@ -87,12 +87,14 @@ with the defaults:
 2. Within a few days: DynamoDB TTL deletes the item.
 3. Day 37 (retention plus `results_expiry_margin_days`): this rule expires the
    now-orphaned result. The 7-day margin lets TTL remove the item first.
-4. About a day later (`reports_noncurrent_expiration_days`, 1: results are
-   written once per attempt and never overwritten, so the only noncurrent
-   version is the one expiry made), the old version and then the expired
-   delete marker are removed. A read after that answers `AccessDenied`
-   (no `s3:ListBucket`), which is why the application decides by age and never
-   maps `AccessDenied` to 410.
+4. About a day later (`reports_noncurrent_expiration_days`, 1), the old version
+   and then the expired delete marker are removed. The 1-day value relies on
+   the write-once rule for `results/`: each attempt writes
+   `<uuid>.json`, `<uuid>.pdf` and `<uuid>.csv` under a fresh random name and
+   nothing overwrites them, so the only noncurrent version is the one expiry
+   made. If anything starts overwriting objects there, revisit this value. A
+   read after that answers `AccessDenied` (no `s3:ListBucket`), which is why
+   the application decides by age and never maps `AccessDenied` to 410.
 
 Inside retention, a missing object (`NoSuchKey`, for example a manual delete)
 still answers 410. Validation keeps the margin at 1 day or more and the sum
