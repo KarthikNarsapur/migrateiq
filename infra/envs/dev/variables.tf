@@ -44,3 +44,9 @@ variable "lambda_artifact_version" {
   type        = string
   default     = null
 }
+
+variable "alarm_email" {
+  description = "Address that receives alarm notifications. Empty creates no subscription. Personal data: supply it at apply time (TF_VAR_alarm_email), never commit it. A person confirms the subscription from the email SNS sends."
+  type        = string
+  default     = ""
+}
