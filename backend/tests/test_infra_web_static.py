@@ -99,12 +99,8 @@ def test_viewer_policy_tls_and_http_versions() -> None:
     code = _web_code()
     assert 'viewer_protocol_policy     = "redirect-to-https"' in code
     assert "allow-all" not in code
-    # TLSv1 is only the default-certificate branch, where CloudFront forces it anyway.
-    assert re.search(
-        r'minimum_protocol_version\s*=\s*local\.use_custom_domain \? "TLSv1\.2_2021" : "TLSv1"',
-        code,
-    )
-    assert code.count("TLSv1") == 2  # no other, weaker, value anywhere
+    assert re.search(r'minimum_protocol_version\s*=\s*"TLSv1\.2_2021"', code)
+    assert not re.search(r'"TLSv1"|"TLSv1_2016"|"TLSv1\.1_2016"', code)
     assert 'http_version        = "http2and3"' in code
     assert 'default_root_object = "index.html"' in code
 

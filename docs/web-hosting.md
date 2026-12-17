@@ -41,10 +41,13 @@ The `web_app_origin` output is the app origin; give it to the API CORS allowed-o
 
 ## Known limits
 
-- **TLS floor (rule 10): met only with a custom domain and an ACM certificate.** With the default
-  `*.cloudfront.net` certificate CloudFront forces TLS 1.0, so the configuration states `TLSv1` there to avoid a
-  permanent plan diff, and uses `TLSv1.2_2021` once `custom_domain` and `acm_certificate_arn` are set. Until then
-  this is a known gap, not met.
+- **TLS floor (rule 10): met only with a custom domain and an ACM certificate.** The configuration always sets
+  `TLSv1.2_2021`, but with the default `*.cloudfront.net` certificate CloudFront ignores it and accepts TLS 1.0.
+  This is a known gap, not met, until `custom_domain` and `acm_certificate_arn` are set. If the provider shows a
+  perpetual diff on that attribute for the default certificate at first apply, the follow-up is a lifecycle
+  `ignore_changes` on that one attribute, decided then.
+- **HSTS preload is off** (`hsts_preload`, default false), so checkov CKV_AWS_259 is skipped inline. Max age,
+  includeSubDomains and override are enforced.
 - **SPA error mapping.** Mapping 403 to `/index.html` with status 200 also turns a 403 that the WAF returns into
   the app shell with 200. Blocked requests are visible in WAF metrics, not in the status code.
 - **`style-src 'self'` blocks inline style attributes and `<style>` tags.** The frontend (T1-5) must ship only

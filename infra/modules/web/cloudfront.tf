@@ -30,6 +30,7 @@ resource "aws_cloudfront_origin_access_control" "web" {
 }
 
 resource "aws_cloudfront_response_headers_policy" "web" {
+  #checkov:skip=CKV_AWS_259: The check also demands preload = true. Preload is a one-way commitment for a custom domain and meaningless on cloudfront.net, so it is deliberately off (variable hsts_preload, default false). Max age (2 years), includeSubDomains and override are enforced.
   name    = "${var.name_prefix}-web-security-headers"
   comment = "Security headers for the ${var.name_prefix} app (CLAUDE.md rule 10)"
 
@@ -95,7 +96,7 @@ resource "aws_cloudfront_response_headers_policy" "web" {
 }
 
 resource "aws_cloudfront_distribution" "web" {
-  #checkov:skip=CKV_AWS_174: With the default cloudfront.net certificate CloudFront forces TLSv1 whatever is set, so TLSv1 is stated to avoid a perpetual diff. TLSv1.2_2021 is used as soon as custom_domain and acm_certificate_arn are given.
+  #checkov:skip=CKV_AWS_174: With the default cloudfront.net certificate CloudFront ignores minimum_protocol_version, so TLS 1.2+ is enforced only once custom_domain and acm_certificate_arn are given (documented gap). TLSv1.2_2021 is set for that case.
   #checkov:skip=CKV_AWS_310: A second origin for failover is not needed for static assets from one regional bucket.
   #checkov:skip=CKV_AWS_374: Geo restriction is a business decision, not set in the MVP.
   #checkov:skip=CKV2_AWS_32: The response headers policy is attached to the default cache behaviour.
@@ -153,6 +154,6 @@ resource "aws_cloudfront_distribution" "web" {
     cloudfront_default_certificate = local.use_custom_domain ? null : true
     acm_certificate_arn            = local.use_custom_domain ? var.acm_certificate_arn : null
     ssl_support_method             = local.use_custom_domain ? "sni-only" : null
-    minimum_protocol_version       = local.use_custom_domain ? "TLSv1.2_2021" : "TLSv1"
+    minimum_protocol_version       = "TLSv1.2_2021"
   }
 }
