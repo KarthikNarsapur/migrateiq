@@ -57,3 +57,23 @@ output "scan_protection_plan_id" {
   description = "ID of the GuardDuty malware protection plan for the uploads bucket."
   value       = module.scan.protection_plan_id
 }
+
+output "web_distribution_id" {
+  description = "ID of the CloudFront distribution that serves the app."
+  value       = module.web.distribution_id
+}
+
+output "web_distribution_domain_name" {
+  description = "Default cloudfront.net domain of the app."
+  value       = module.web.distribution_domain_name
+}
+
+output "web_app_origin" {
+  description = "Origin the app is served from. Use it as the API CORS allowed origin."
+  value       = module.web.app_origin
+}
+
+output "web_bucket_name" {
+  description = "Name of the private web bucket the deploy workflow uploads to."
+  value       = module.web.web_bucket_name
+}
