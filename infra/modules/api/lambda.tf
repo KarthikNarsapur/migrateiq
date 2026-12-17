@@ -59,7 +59,7 @@ resource "aws_lambda_function" "function" {
   # the default AWS-managed key is enough. A customer managed key for them is a
   # tracked FTR gap (docs/api-module.md): it needs boundary and apply-role
   # changes (kms:Decrypt for the function role, kms:CreateGrant for the applier).
-  # nosemgrep: terraform.aws.security.aws-lambda-environment-unencrypted
+  # nosemgrep: terraform.aws.security.aws-lambda-environment-unencrypted.aws-lambda-environment-unencrypted
   environment {
     variables = merge(
       local.base_environment,
