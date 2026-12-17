@@ -77,3 +77,23 @@ output "api_function_names" {
   description = "Lambda function names by key, or null while the API module is not created."
   value       = one(module.api[*].function_names)
 }
+
+output "web_distribution_id" {
+  description = "ID of the CloudFront distribution that serves the app."
+  value       = module.web.distribution_id
+}
+
+output "web_distribution_domain_name" {
+  description = "Default cloudfront.net domain of the app."
+  value       = module.web.distribution_domain_name
+}
+
+output "web_app_origin" {
+  description = "Origin the app is served from. Use it as the API CORS allowed origin."
+  value       = module.web.app_origin
+}
+
+output "web_bucket_name" {
+  description = "Name of the private web bucket the deploy workflow uploads to."
+  value       = module.web.web_bucket_name
+}
