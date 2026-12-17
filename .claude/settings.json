@@ -10,7 +10,8 @@
       "Bash(gh pr view:*)",
       "Bash(gh pr checks:*)",
       "Bash(gh run view:*)",
-      "Bash(gh run list:*)"
+      "Bash(gh run list:*)",
+      "Bash(gh api:*)"
     ],
     "deny": [
       "Read(./.env)",
@@ -31,7 +32,6 @@
       "Bash(wget:*)",
       "Bash(gh pr merge:*)",
       "Bash(gh pr create:*)",
-      "Bash(gh api:*)",
       "Bash(gh repo:*)",
       "Bash(gh auth:*)",
       "Bash(gh secret:*)",
