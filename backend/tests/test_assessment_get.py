@@ -14,12 +14,14 @@ from api_helpers import (
     api_event,
     put_object,
     response_body,
+    run_worker,
     seed_assessment,
+    seed_queued,
 )
 from core_helpers import csv_row, to_csv
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.tenancy import TenantRepository
-from migrateiq.handlers import assessment_get, assessment_start
+from migrateiq.handlers import assessment_get, assessment_worker
 from pricing_stub import StaticProvider, make_presentable
 
 PRICE_LIST = "aws-price-list"
@@ -39,22 +41,16 @@ def complete(
     source: str = PRICE_LIST,
     servers: int = 3,
 ) -> SimpleNamespace:
-    """Run a real start so the stored result is exactly what production code writes."""
+    """Run a real worker delivery so the stored result is exactly what production code writes."""
     provider = (
         make_presentable(monkeypatch, source)
         if source == PRICE_LIST
         else StaticProvider(source=source)
     )
-    monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: provider)
-    assessment = seed_assessment(env, tenant)
+    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: provider)
+    assessment = seed_queued(env, tenant)
     put_object(env, assessment.key, to_csv([csv_row(f"srv-{n}") for n in range(servers)]))
-    event = api_event(
-        tenant=tenant,
-        path={"assessment_id": assessment.assessment_id},
-        body={"current_monthly_cost": "1000.00"},
-    )
-    started = assessment_start.handler(event, FakeContext())
-    assert response_body(started)["status"] == "COMPLETED"
+    assert run_worker(tenant, assessment.assessment_id) == {"batchItemFailures": []}
     return assessment
 
 

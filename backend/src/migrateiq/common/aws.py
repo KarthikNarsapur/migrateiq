@@ -21,6 +21,11 @@ _CONFIG = Config(
     s3={"addressing_style": "virtual"},
 )
 
+# Same timeouts, but the S3-specific signing and addressing options do not apply to SQS.
+_SQS_CONFIG = Config(
+    connect_timeout=2, read_timeout=5, retries={"max_attempts": 2, "mode": "standard"}
+)
+
 _cache: dict[str, Any] = {}
 
 
@@ -29,6 +34,13 @@ def s3_client(settings: Settings) -> Any:
     if "s3" not in _cache:
         _cache["s3"] = boto3.client("s3", config=_CONFIG)
     return _cache["s3"]
+
+
+def sqs_client(settings: Settings) -> Any:
+    del settings  # the queue URL is passed per call
+    if "sqs" not in _cache:
+        _cache["sqs"] = boto3.client("sqs", config=_SQS_CONFIG)
+    return _cache["sqs"]
 
 
 def dynamodb_table(settings: Settings) -> Any:

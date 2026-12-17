@@ -6,13 +6,13 @@ from typing import Any
 
 import pytest
 
-from api_helpers import REPORTS_BUCKET, FakeContext, api_event, put_object, seed_assessment
+from api_helpers import REPORTS_BUCKET, FakeContext, put_object, run_worker, seed_queued
 from core_helpers import csv_row, to_csv
 from migrateiq.common import deadline
 from migrateiq.common.errors import BudgetExceededError
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.core import inventory
-from migrateiq.handlers import assessment_start
+from migrateiq.handlers import assessment_worker
 from pricing_stub import StaticProvider
 from xlsx_builders import build_workbook, rvtools_row
 
@@ -137,25 +137,23 @@ class TestAnExceptionFromTheCallbackIsNotSwallowed:
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> StaticProvider:
     instance = StaticProvider()
-    monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: instance)
+    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: instance)
     return instance
 
 
 def _start(tenant: str, assessment_id: str) -> dict[str, Any]:
-    event = api_event(
-        tenant=tenant, path={"assessment_id": assessment_id}, body={"current_monthly_cost": "1000"}
-    )
-    return assessment_start.handler(event, FakeContext())
+    """Deliver the queued message with the 25 s budget these tests were written around."""
+    return run_worker(tenant, assessment_id, context=FakeContext(27_000))
 
 
-class TestAssessmentStartStopsItself:
+class TestWorkerStopsItself:
     def test_a_slow_parse_stops_within_the_budget_and_leaves_state_unchanged(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clock = [1000.0]
         monkeypatch.setattr(deadline, "_monotonic", lambda: clock[0])
         monkeypatch.setattr(inventory, "PROGRESS_EVERY_ROWS", 100)
-        assessment = seed_assessment(api_env, "tenant-a")
+        assessment = seed_queued(api_env, "tenant-a")
         put_object(api_env, assessment.key, csv_with(1000))
 
         ticks: list[int] = []
@@ -172,12 +170,11 @@ class TestAssessmentStartStopsItself:
         monkeypatch.setattr(inventory, "parse_csv", parse_that_takes_ten_seconds_per_tick)
         response = _start("tenant-a", assessment.assessment_id)
 
-        assert response["statusCode"] == 503
-        assert response["headers"]["Retry-After"] == "5"
+        assert len(response["batchItemFailures"]) == 1  # the message is redelivered
         assert len(ticks) == 3  # 25 s budget: the third tick (30 s) stops it at row 300 of 1000
         item = TenantRepository(api_env.table, _tenant("tenant-a")).get_item(assessment.sk)
         assert item is not None
-        assert item["status"] == "UPLOAD_PENDING"
+        assert item["status"] == "QUEUED"
         assert api_env.s3.list_objects_v2(Bucket=REPORTS_BUCKET).get("KeyCount", 0) == 0
 
     def test_the_same_holds_for_a_workbook(
@@ -186,7 +183,7 @@ class TestAssessmentStartStopsItself:
         clock = [1000.0]
         monkeypatch.setattr(deadline, "_monotonic", lambda: clock[0])
         monkeypatch.setattr(inventory, "PROGRESS_EVERY_ROWS", 100)
-        assessment = seed_assessment(api_env, "tenant-a", content_type=inventory_xlsx_type())
+        assessment = seed_queued(api_env, "tenant-a", content_type=inventory_xlsx_type())
         put_object(api_env, assessment.key, workbook_with(1000), content_type=inventory_xlsx_type())
         real = inventory.parse_rvtools_xlsx
         ticks: list[int] = []
@@ -201,19 +198,19 @@ class TestAssessmentStartStopsItself:
 
         monkeypatch.setattr(inventory, "parse_rvtools_xlsx", slow)
         response = _start("tenant-a", assessment.assessment_id)
-        assert response["statusCode"] == 503
+        assert len(response["batchItemFailures"]) == 1
         assert len(ticks) == 3
         item = TenantRepository(api_env.table, _tenant("tenant-a")).get_item(assessment.sk)
         assert item is not None
-        assert item["status"] == "UPLOAD_PENDING"
+        assert item["status"] == "QUEUED"
 
     def test_a_fast_parse_is_unaffected(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(inventory, "PROGRESS_EVERY_ROWS", 10)
-        assessment = seed_assessment(api_env, "tenant-a")
+        assessment = seed_queued(api_env, "tenant-a")
         put_object(api_env, assessment.key, csv_with(300))
-        assert _start("tenant-a", assessment.assessment_id)["statusCode"] == 200
+        assert _start("tenant-a", assessment.assessment_id) == {"batchItemFailures": []}
         item = TenantRepository(api_env.table, _tenant("tenant-a")).get_item(assessment.sk)
         assert item is not None
         assert item["status"] == "COMPLETED"
