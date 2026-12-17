@@ -18,7 +18,7 @@ data "aws_iam_policy_document" "apply_scan" {
     sid       = "CreateTaggedMalwareProtectionPlan"
     effect    = "Allow"
     actions   = ["guardduty:CreateMalwareProtectionPlan"]
-    resources = ["*"]
+    resources = ["*"] # No resource type is listed for it (verbatim). Constrained by request tags.
     condition {
       test     = "StringEquals"
       variable = "aws:RequestTag/Project"

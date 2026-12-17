@@ -132,13 +132,14 @@ The start response never carries cost figures. A result larger than about 4.8 MB
 
 Per function, scoped to this project's resources. Boundary today allows `s3:GetObject`,
 `s3:PutObject` and `s3:GetObjectTagging` on `migrateiq-*` objects, `kms` use through the project
-alias and DynamoDB item actions. It does **not** allow `s3:GetObjectVersion`, so the boundary must
-be widened in the same change (CLAUDE.md: do not widen it silently).
+alias and DynamoDB item actions. Since the bootstrap widening (T2-2) it also allows
+`s3:GetObjectVersion` and `s3:GetObjectVersionTagging` on `incoming/*` of the dev uploads bucket; the
+bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 
 | Function | DynamoDB | Uploads bucket | Reports bucket | KMS |
 |----------|----------|----------------|----------------|-----|
 | `upload_url` | `PutItem` | `s3:PutObject` on `incoming/*` (the signer's authority for the form) | none | `GenerateDataKey`, `Decrypt` |
-| `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. **No** `s3:GetObjectVersionTagging`, no `s3:GetObject`. | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
+| `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. No `s3:GetObject`. (The boundary also allows `s3:GetObjectVersionTagging` there; the function does not need it.) | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
 | `assessment_get` | `GetItem` | none | `s3:GetObject` on `results/*` | `Decrypt` |
 
 **The clean-tag deny must cover `s3:GetObjectVersion` as well as `s3:GetObject`.** A version-pinned

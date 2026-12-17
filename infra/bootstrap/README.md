@@ -137,17 +137,35 @@ Apply role:
     `iam:PassRole` for the scan role only and only to
     `malware-protection-plan.guardduty.amazonaws.com`, and EventBridge rules
     named `migrateiq-dev-*`. No target actions yet.
+  - `migrateiq-gha-apply-workflow`: SQS queues, Step Functions state machines and
+    SNS topics named `migrateiq-dev-*` (create with `Project` and `Environment=dev`
+    request tags). No message, execution or publish actions. SNS subscriptions are
+    limited to the email protocol. `ValidateStateMachineDefinition` needs `*`
+    (no resource type) and changes nothing.
+  - `migrateiq-gha-apply-edge`: CloudFront distributions (scoped by tag; IDs are
+    random), origin access controls, response headers and cache policies (cannot
+    be tagged, so account scoped), CloudFront-scope WAF web ACLs named
+    `migrateiq-dev-*` in us-east-1, and ACM certificates in us-east-1 (plain
+    `StringEquals` tag conditions, so an untagged certificate is out of scope). No Route 53 permission: a person adds DNS validation records.
+  - `iam:PassRole` now also allows `states.amazonaws.com`, still only for
+    `migrateiq-dev-*` roles. The apply role has no iam action, apigateway action
+    on the account setting, or other path to `migrateiq-apigw-cloudwatch`;
+    `backend/tests/test_bootstrap_policies.py` checks this on every build.
   - Unverified: `iam:PermissionsBoundary` on `CreateRole`, `PutRolePolicy` and
     the other role actions (it fails closed: role creation is denied); the
     API Gateway, WAF managed rule set and CloudWatch details marked in the
     policy comments.
   Every module policy is in the apply role's explicit deny for policy changes,
   so the apply role cannot rewrite its own permissions. Widen `boundary.tf` in the
-  same change when a module creates roles that need it. The boundary is not
-  changed by the auth, storage, data and api modules. The scan role adds two
+  same change when a module creates roles that need it. The boundary gains
+  `s3:GetObjectVersion` and `s3:GetObjectVersionTagging` on `incoming/*` of the dev
+  uploads bucket and runtime queue access (`sqs:SendMessage`, `ReceiveMessage`,
+  `DeleteMessage`, `ChangeMessageVisibility`, `GetQueueAttributes`, `GetQueueUrl`)
+  on `migrateiq-dev-*` queues; it is otherwise unchanged by the auth, storage, data and
+  api modules. The scan role adds two
   boundary statements that apply to that role only.
-- It can pass only `migrateiq-dev-*` roles, and only to `lambda.amazonaws.com`
-  and `apigateway.amazonaws.com`.
+- It can pass only `migrateiq-dev-*` roles, and only to `lambda.amazonaws.com`,
+  `apigateway.amazonaws.com` and `states.amazonaws.com`.
 
 ## Accepted for dev, revisit before prod
 
@@ -166,6 +184,23 @@ and each item must be narrowed or re-justified before it is reused there.
   read and write every log group in the account and region, because API Gateway
   generates the stage log group names and the role carries no boundary. Only API
   Gateway can assume it.
+- **Policy content cannot be constrained by IAM.** `sns:SetTopicAttributes` and
+  `sqs:SetQueueAttributes` can rewrite the topic or queue resource policy, and IAM
+  cannot limit what that policy says. Modules must set the policy explicitly, and
+  Checkov covers public policies. `sns:Subscribe` is limited to the email
+  protocol, but that does not limit the endpoint; the subscription stays pending
+  until a person confirms it.
+- **CloudFront tag-on-create can adopt an untagged distribution.**
+  `TagNewDistribution` allows `cloudfront:TagResource` with the Project and
+  Environment request tags and requires the distribution to have no Project tag
+  (`Null`), so a distribution tagged for another project cannot be re-tagged into
+  scope. IAM cannot tell creation from tagging, so an existing distribution with no
+  Project tag at all could be tagged and then managed. Dev account only; whether
+  CloudFront evaluates the condition for `TagResource` is unverified.
+- **Account-wide, untaggable CloudFront resources.** Origin access controls,
+  response headers policies and cache policies cannot be tagged, so
+  `ManageAccessControlsAndPolicies` covers every one in the account. The apply role
+  can therefore modify another project's policies in the same account. Dev only.
 - **`"*"` on `CreateMalwareProtectionPlan`.** AWS lists no resource type for it.
   `CreateTaggedMalwareProtectionPlan` limits it with `aws:RequestTag/Project` and
   `aws:RequestTag/Environment`.

@@ -55,6 +55,37 @@ data "aws_iam_policy_document" "boundary" {
     resources = ["${local.arn_base}:s3:::${var.project_prefix}-*/*"]
   }
 
+  # Lambda runtime roles read the GuardDuty scan tag and a specific object
+  # version of an upload. Limited to incoming/* of the dev uploads bucket. The
+  # scan role has its own, broader statement below, bound to that role only.
+  # s3:GetObjectTagging on all project buckets is already in ProjectBucketObjects.
+  statement {
+    sid    = "ReadUploadVersionsAndTags"
+    effect = "Allow"
+    actions = [
+      "s3:GetObjectVersion",
+      "s3:GetObjectVersionTagging",
+    ]
+    resources = [local.scan_prefix_objects_arn]
+  }
+
+  # Queue access for runtime roles (worker consumer, dead-letter and on-failure
+  # destinations). Queue management (create, delete, set attributes, purge) is
+  # deliberately absent: only the pipeline creates queues.
+  statement {
+    sid    = "UseProjectQueues"
+    effect = "Allow"
+    actions = [
+      "sqs:SendMessage",
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:ChangeMessageVisibility",
+      "sqs:GetQueueAttributes",
+      "sqs:GetQueueUrl",
+    ]
+    resources = ["${local.arn_base}:sqs:${local.region}:${local.account_id}:${var.project_prefix}-dev-*"]
+  }
+
   statement {
     sid    = "UseProjectKeys"
     effect = "Allow"
