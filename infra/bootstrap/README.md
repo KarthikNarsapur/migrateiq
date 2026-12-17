@@ -137,17 +137,35 @@ Apply role:
     `iam:PassRole` for the scan role only and only to
     `malware-protection-plan.guardduty.amazonaws.com`, and EventBridge rules
     named `migrateiq-dev-*`. No target actions yet.
+  - `migrateiq-gha-apply-workflow`: SQS queues, Step Functions state machines and
+    SNS topics named `migrateiq-dev-*` (create with `Project` and `Environment=dev`
+    request tags). No message, execution or publish actions. SNS subscriptions are
+    limited to the email protocol. `ValidateStateMachineDefinition` needs `*`
+    (no resource type) and changes nothing.
+  - `migrateiq-gha-apply-edge`: CloudFront distributions (scoped by tag; IDs are
+    random), origin access controls, response headers and cache policies (cannot
+    be tagged, so account scoped), CloudFront-scope WAF web ACLs named
+    `migrateiq-dev-*` in us-east-1, and ACM certificates in us-east-1 (tag
+    conditions). No Route 53 permission: a person adds DNS validation records.
+  - `iam:PassRole` now also allows `states.amazonaws.com`, still only for
+    `migrateiq-dev-*` roles. The apply role has no iam action, apigateway action
+    on the account setting, or other path to `migrateiq-apigw-cloudwatch`;
+    `backend/tests/test_bootstrap_policies.py` checks this on every build.
   - Unverified: `iam:PermissionsBoundary` on `CreateRole`, `PutRolePolicy` and
     the other role actions (it fails closed: role creation is denied); the
     API Gateway, WAF managed rule set and CloudWatch details marked in the
     policy comments.
   Every module policy is in the apply role's explicit deny for policy changes,
   so the apply role cannot rewrite its own permissions. Widen `boundary.tf` in the
-  same change when a module creates roles that need it. The boundary is not
-  changed by the auth, storage, data and api modules. The scan role adds two
+  same change when a module creates roles that need it. The boundary gains
+  `s3:GetObjectVersion` and `s3:GetObjectVersionTagging` on `incoming/*` of the dev
+  uploads bucket and runtime queue access (`sqs:SendMessage`, `ReceiveMessage`,
+  `DeleteMessage`, `ChangeMessageVisibility`, `GetQueueAttributes`, `GetQueueUrl`)
+  on `migrateiq-*` queues; it is otherwise unchanged by the auth, storage, data and
+  api modules. The scan role adds two
   boundary statements that apply to that role only.
-- It can pass only `migrateiq-dev-*` roles, and only to `lambda.amazonaws.com`
-  and `apigateway.amazonaws.com`.
+- It can pass only `migrateiq-dev-*` roles, and only to `lambda.amazonaws.com`,
+  `apigateway.amazonaws.com` and `states.amazonaws.com`.
 
 ## Accepted for dev, revisit before prod
 

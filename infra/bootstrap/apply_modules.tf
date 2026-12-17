@@ -526,7 +526,7 @@ data "aws_iam_policy_document" "apply_api" {
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
-      values   = ["lambda.amazonaws.com", "apigateway.amazonaws.com"]
+      values   = ["lambda.amazonaws.com", "apigateway.amazonaws.com", "states.amazonaws.com"]
     }
   }
 

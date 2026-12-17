@@ -1,0 +1,297 @@
+"""Static checks on the Terraform IAM policies in infra/bootstrap.
+
+No terraform binary is needed: the .tf files are scanned as text. These tests guard CLAUDE.md
+rule 3 (least privilege, boundary on every role) and the apigw-cloudwatch exemption conditions:
+the apply role must have no path to modify or pass `migrateiq-apigw-cloudwatch`.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+INFRA = Path(__file__).resolve().parents[2] / "infra"
+BOOTSTRAP = INFRA / "bootstrap"
+PREFIX = "migrateiq"
+APIGW_CW_ROLE = "migrateiq-apigw-cloudwatch"
+# Roles allowed to omit permissions_boundary, per CLAUDE.md rule 3.
+BOUNDARY_EXEMPT_ROLES = {"plan", "apply", "apigw_cloudwatch"}
+# Services whose resources must be named after the project prefix wherever the API allows it.
+PREFIX_SCOPED_SERVICES = {"sqs", "sns", "states", "lambda", "wafv2", "cloudfront", "acm"}
+
+
+@dataclass
+class Statement:
+    document: str
+    sid: str
+    effect: str
+    actions: list[str]
+    resources: list[str]
+    raw: str
+    preceding: str
+
+
+def _strip_comment(line: str) -> str:
+    out, in_str = [], False
+    for ch in line:
+        if ch == '"':
+            in_str = not in_str
+        if ch == "#" and not in_str:
+            break
+        out.append(ch)
+    return "".join(out)
+
+
+def _block_end(text: str, open_index: int) -> int:
+    """Index just past the brace closing the one at open_index, skipping strings and comments."""
+    depth, i, n = 0, open_index, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            i += 1
+            while text[i] != '"':
+                if text[i] == "\\":
+                    i += 1
+                elif text[i : i + 2] == "${":
+                    i = _block_end(text, i + 1) - 1
+                i += 1
+        elif ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise AssertionError("unbalanced braces")
+
+
+def _locals() -> dict[str, str]:
+    found: dict[str, str] = {}
+    for path in BOOTSTRAP.glob("*.tf"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = re.match(r'\s{2}(\w+)\s*=\s*"(.*)"\s*(#.*)?$', line)
+            if m:
+                found[m.group(1)] = m.group(2)
+    return found
+
+
+def _resolve(value: str, known: dict[str, str]) -> str:
+    for _ in range(6):
+        value = re.sub(r"\$\{local\.(\w+)\}", lambda m: known.get(m.group(1), "UNKNOWN"), value)
+    value = value.replace("${var.project_prefix}", PREFIX)
+    return value.replace("${local.account_id}", "ACCT")
+
+
+def _strings(expr: str, known: dict[str, str]) -> list[str]:
+    """String values of a list expression; bare local references are resolved too."""
+    values = [_resolve(s, known) for s in re.findall(r'"((?:[^"\\]|\\.)*)"', expr)]
+    for name in re.findall(r"(?<![\w\"$.])local\.(\w+)", expr):
+        if name in known:
+            values.append(_resolve(known[name], known))
+    return values
+
+
+def _attr(body: str, name: str) -> str:
+    m = re.search(rf"^\s{{4}}{name}\s*=\s*(\[|\"|[\w.]+)", body, re.MULTILINE)
+    if not m:
+        return ""
+    start = m.end() - 1
+    if m.group(1) == "[":
+        depth, i = 0, start
+        while True:
+            if body[i] == '"':
+                i += 1
+                while body[i] != '"':
+                    i += 1
+            elif body[i] == "[":
+                depth += 1
+            elif body[i] == "]":
+                depth -= 1
+                if depth == 0:
+                    return body[start : i + 1]
+            i += 1
+    return body[m.start(1) : body.index("\n", m.start(1))]
+
+
+def _statements() -> list[Statement]:
+    known = _locals()
+    out: list[Statement] = []
+    for path in sorted(BOOTSTRAP.glob("*.tf")):
+        text = path.read_text(encoding="utf-8")
+        for doc in re.finditer(r'data "aws_iam_policy_document" "(\w+)" \{', text):
+            end = _block_end(text, doc.end() - 1)
+            body = text[doc.end() : end]
+            for st in re.finditer(r"^\s{2}statement \{", body, re.MULTILINE):
+                s_end = _block_end(body, st.end() - 1)
+                raw = body[st.start() : s_end]
+                code = "\n".join(_strip_comment(line) for line in raw.splitlines())
+                before = body[: st.start()].splitlines()
+                comments = []
+                for line in reversed(before):
+                    if line.strip().startswith("#"):
+                        comments.append(line)
+                    else:
+                        break
+                sid = re.search(r'sid\s*=\s*"(\w+)"', code)
+                effect = re.search(r'effect\s*=\s*"(\w+)"', code)
+                out.append(
+                    Statement(
+                        document=doc.group(1),
+                        sid=sid.group(1) if sid else "",
+                        effect=effect.group(1) if effect else "Allow",
+                        actions=_strings(_attr(code, "actions"), known),
+                        resources=_strings(_attr(code, "resources"), known),
+                        raw=raw,
+                        preceding="\n".join(comments),
+                    )
+                )
+    return out
+
+
+def _allows() -> list[Statement]:
+    return [s for s in _statements() if s.effect == "Allow"]
+
+
+def test_the_scanner_finds_the_policies() -> None:
+    docs = {s.document for s in _statements()}
+    assert {"boundary", "apply_api", "apply_observability", "apply_workflow", "apply_edge"} <= docs
+    assert all(s.actions for s in _statements()), "scanner failed to read an action list"
+    for s in _statements():
+        if s.document in {"apply_workflow", "apply_edge", "plan_workflow_read", "plan_edge_read"}:
+            assert s.resources, f"{s.document}/{s.sid}: scanner failed to read resources"
+
+
+def test_no_allow_statement_uses_a_wildcard_action() -> None:
+    for s in _allows():
+        for action in s.actions:
+            assert action != "*" and not action.endswith(":*"), f"{s.document}/{s.sid}: {action}"
+
+
+def test_every_star_resource_is_explained_by_a_comment() -> None:
+    for s in _allows():
+        if "*" in s.resources:
+            commented = "#" in s.raw or s.preceding or "checkov:skip" in s.raw
+            assert commented, f"{s.document}/{s.sid} allows resource * without a comment"
+
+
+def test_project_services_are_scoped_to_the_project_prefix() -> None:
+    for s in _allows():
+        for resource in s.resources:
+            if resource == "*":
+                continue
+            m = re.match(r"arn:\$\{local\.partition\}:(\w+):|arn:[^:]*:(\w+):", resource)
+            service = (m.group(1) or m.group(2)) if m else None
+            if service not in PREFIX_SCOPED_SERVICES:
+                continue
+            if "managedruleset" in resource:
+                continue  # AWS managed rule groups are not ours.
+            tail = resource.split(":", 5)[-1] if resource.count(":") >= 5 else resource
+            if service == "cloudfront" and re.search(
+                r":(origin-access-control|response-headers-policy|cache-policy)/", resource
+            ):
+                continue  # These cannot be tagged; the comment in the policy says so.
+            if service in {"cloudfront", "acm"}:
+                # Distribution and certificate IDs are random; these are limited by tags, which
+                # must then appear as a condition on the same statement.
+                assert "aws:ResourceTag/Project" in s.raw or "aws:RequestTag/Project" in s.raw, (
+                    f"{s.document}/{s.sid}: {resource} needs a Project tag condition"
+                )
+            elif service == "lambda" and "event-source-mapping" in resource:
+                continue
+            else:
+                assert PREFIX in tail, f"{s.document}/{s.sid}: {resource} is not project scoped"
+
+
+def test_apply_role_cannot_modify_or_pass_the_apigw_cloudwatch_role() -> None:
+    for s in _allows():
+        if s.document in {"boundary", "plan"}:
+            continue  # The plan role only reads IAM; the boundary denies iam:*.
+        if any(a.startswith("iam:") for a in s.actions):
+            for resource in s.resources:
+                assert resource != "*", f"{s.document}/{s.sid}: iam action on *"
+                name = resource.rsplit("/", 1)[-1] if ":role/" in resource else None
+                if name:
+                    assert not fnmatch.fnmatchcase(APIGW_CW_ROLE, name), (
+                        f"{s.document}/{s.sid}: {resource} matches {APIGW_CW_ROLE}"
+                    )
+            if "iam:PassRole" in s.actions:
+                assert "iam:PassedToService" in s.raw, f"{s.sid}: PassRole without a service"
+        assert APIGW_CW_ROLE not in " ".join(s.resources)
+        if any(a.startswith("apigateway:") for a in s.actions):
+            for resource in s.resources:
+                assert "/restapis" in resource or "/tags/" in resource, (
+                    f"{s.document}/{s.sid}: apigateway action outside REST APIs ({resource}); "
+                    "the account setting that holds the CloudWatch role must stay out of reach"
+                )
+
+
+def test_pass_role_reaches_step_functions_and_lambda_only_through_dev_roles() -> None:
+    (stmt,) = [s for s in _allows() if s.sid == "PassDevRolesToLambdaAndApiGateway"]
+    assert stmt.resources == [f"arn:aws:iam::ACCT:role/{PREFIX}-dev-*"] or all(
+        r.endswith(f":role/{PREFIX}-dev-*") for r in stmt.resources
+    )
+    assert "states.amazonaws.com" in stmt.raw
+
+
+def test_boundary_keeps_its_denies_and_gains_the_upload_read_permissions() -> None:
+    boundary = [s for s in _statements() if s.document == "boundary"]
+    deny_iam = [s for s in boundary if s.effect == "Deny" and "iam:*" in s.actions]
+    assert deny_iam, "the boundary must deny iam:*"
+    version = [s for s in boundary if "s3:GetObjectVersion" in s.actions and s.effect == "Allow"]
+    assert any(
+        s.resources and all(r.endswith("/incoming/*") for r in s.resources)
+        for s in version
+        if "aws:PrincipalArn" not in s.raw
+    ), "Lambda runtime roles need s3:GetObjectVersion on incoming/* of the uploads bucket"
+    assert any("s3:GetObjectTagging" in s.actions for s in boundary if s.effect == "Allow")
+    sqs = [s for s in boundary if any(a.startswith("sqs:") for a in s.actions)]
+    assert sqs, "runtime roles need queue access"
+    for s in sqs:
+        assert s.effect == "Allow"
+        assert not {"sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"} & set(s.actions)
+
+
+def test_boundary_does_not_grant_pipeline_only_services() -> None:
+    boundary_actions = {a for s in _allows() if s.document == "boundary" for a in s.actions}
+    for prefix in ("cloudfront:", "wafv2:", "sns:", "acm:", "apigateway:", "iam:"):
+        assert not any(a.startswith(prefix) for a in boundary_actions), prefix
+
+
+def test_every_managed_policy_is_protected_from_the_apply_role() -> None:
+    oidc = (BOOTSTRAP / "github_oidc.tf").read_text(encoding="utf-8")
+    deny = oidc[oidc.index('sid    = "DenyChangesToPipelineIdentity"') :]
+    deny = deny[: deny.index("\n  }\n")]
+    for path in BOOTSTRAP.glob("*.tf"):
+        for name in re.findall(r'resource "aws_iam_policy" "(\w+)"', path.read_text("utf-8")):
+            assert f"aws_iam_policy.{name}.arn" in deny, f"{name} is not in the apply role's deny"
+
+
+def test_every_module_policy_is_attached_and_within_the_attachment_limit() -> None:
+    text = "\n".join(p.read_text("utf-8") for p in BOOTSTRAP.glob("*.tf"))
+    for role in ("apply", "plan"):
+        attached = re.findall(
+            rf'resource "aws_iam_role_policy_attachment" "\w+" \{{\s*role\s*=\s*'
+            rf"aws_iam_role\.{role}\.name",
+            text,
+        )
+        assert attached, role
+        assert len(attached) <= 9, "the default limit is 10 managed policies per role"
+    policies = set(re.findall(r'resource "aws_iam_policy" "(\w+)"', text))
+    attached_policies = set(re.findall(r"policy_arn\s*=\s*aws_iam_policy\.(\w+)\.arn", text))
+    assert policies - {"boundary"} <= attached_policies
+
+
+def test_every_iam_role_carries_the_boundary_unless_exempt() -> None:
+    for path in INFRA.rglob("*.tf"):
+        text = path.read_text("utf-8")
+        for m in re.finditer(r'resource "aws_iam_role" "(\w+)" \{', text):
+            body = text[m.end() : _block_end(text, m.end() - 1)]
+            if m.group(1) in BOUNDARY_EXEMPT_ROLES and path.parent == BOOTSTRAP:
+                continue
+            assert "permissions_boundary" in body, f"{path.name}: role {m.group(1)}"
