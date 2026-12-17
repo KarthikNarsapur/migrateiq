@@ -10,8 +10,9 @@ exactly the AWS Price List. A fixture-priced result can therefore never become a
 
 CLAUDE.md rule 6: every CSV cell, labels and headers included, goes through `neutralise_cell`,
 which prefixes a single quote to any cell that starts (after optional whitespace or invisible
-characters) with = + - @ tab or carriage return, or their full-width forms. Negative amounts are
-escaped too: the rule has no exception for numbers, so a negative saving reads '-120.00.
+characters or combining marks) with = + - @ tab or carriage return, their full-width forms,
+the minus sign U+2212, or the small plus and hyphen-minus U+FE62 and U+FE63. Negative amounts
+are escaped too: the rule has no exception for numbers, so a negative saving reads '-120.00.
 
 PDF: a small PDF 1.4 writer with the built-in Helvetica fonts (WinAnsiEncoding), no dependency.
 Every piece of text reaches the content stream only through `_pdf_literal`, which emits printable
@@ -28,10 +29,10 @@ import io
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from migrateiq.core.inventory import MAX_ROWS
@@ -44,12 +45,19 @@ MAX_TEXT_LENGTH = 256
 
 # Characters that make a spreadsheet treat a cell as a formula (OWASP CSV injection), and the
 # full-width forms some spreadsheet programs normalise to them.
-FORMULA_TRIGGERS = frozenset("=+-@\t\r\uff1d\uff0b\uff0d\uff20")
+FORMULA_TRIGGERS = frozenset("=+-@\t\r\uff1d\uff0b\uff0d\uff20\u2212\ufe62\ufe63")
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
-# Decimal.normalize() writes whole numbers such as 10 as "1E+1", so a short exponent is accepted
-# and the figure is printed in plain notation.
-_DECIMAL = re.compile(r"-?[0-9]{1,15}(?:\.[0-9]{1,6})?(?:E[+-]?[0-9]{1,2})?", re.ASCII)
+# The shape of a number as the worker writes it (str(Decimal), possibly normalised to "1E+1").
+# Only the characters are checked here; the value itself is bounded as a Decimal in _number.
+_NUMBER_SHAPE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?", re.ASCII)
+MAX_NUMBER_TEXT = 40
+# Largest magnitude accepted (well above any money or capacity figure) and the finest precision.
+_MAX_MAGNITUDE = Decimal(10) ** 15
+_MIN_EXPONENT = -20
+_QUANTITY = Decimal("0.01")  # vCPU and GiB are shown with two decimals
+# Bidirectional controls can reorder what a reader sees; they are replaced in both formats.
+BIDI_CONTROLS = frozenset("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
 NOTE_TEXT = {
     "cpu_utilisation_missing": "CPU utilisation missing: sized on allocated vCPU",
@@ -137,17 +145,42 @@ def _text(value: object) -> str:
     raise ReportDataError("unexpected_value_type")
 
 
-def _amount(value: object) -> str:
-    """A money or count figure as the worker writes it: a plain decimal string, or nothing."""
-    if value is None:
-        return ""
+def _number(value: object, *, allow_float: bool = False) -> Decimal:
+    """A finite, bounded Decimal from an int, a plain decimal string or (capacities only, which
+    the worker writes as parsed floats) a float. Money is never a float."""
     if isinstance(value, bool):
         raise ReportDataError("unexpected_value_type")
     if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str) and _DECIMAL.fullmatch(value):
-        return value if "E" not in value else format(Decimal(value), "f")
-    raise ReportDataError("invalid_amount")
+        number = Decimal(value)
+    elif isinstance(value, float) and allow_float:
+        number = Decimal(repr(value))
+    elif (
+        isinstance(value, str) and len(value) <= MAX_NUMBER_TEXT and _NUMBER_SHAPE.fullmatch(value)
+    ):
+        number = Decimal(value)
+    else:
+        raise ReportDataError("invalid_amount")
+    if not number.is_finite() or abs(number) >= _MAX_MAGNITUDE:
+        raise ReportDataError("invalid_amount")
+    exponent = number.as_tuple().exponent
+    if not isinstance(exponent, int) or exponent < _MIN_EXPONENT:
+        raise ReportDataError("invalid_amount")
+    return number
+
+
+def _amount(value: object) -> str:
+    """A money, percentage or count figure in plain notation at its own precision, or nothing."""
+    if value is None:
+        return ""
+    return format(_number(value), "f")
+
+
+def _quantity(value: object) -> str:
+    """A capacity (vCPU, GiB) rounded half-up to two decimals, or nothing."""
+    if value is None:
+        return ""
+    number = _number(value, allow_float=True)
+    return format(number.quantize(_QUANTITY, rounding=ROUND_HALF_UP), "f")
 
 
 def _server(raw: object) -> _Server:
@@ -160,14 +193,14 @@ def _server(raw: object) -> _Server:
         name=_text(raw.get("name")),
         os=_text(raw.get("os")),
         vcpu=_amount(raw.get("vcpu")),
-        memory_gb=_text(raw.get("memory_gb")),
-        storage_gb=_text(raw.get("storage_gb")),
+        memory_gb=_quantity(raw.get("memory_gb")),
+        storage_gb=_quantity(raw.get("storage_gb")),
         status=_text(raw.get("status")),
         instance_type=_text(raw.get("instance_type")),
         category=_text(raw.get("category")),
         architecture=_text(raw.get("architecture")),
-        required_vcpu=_amount(raw.get("required_vcpu")),
-        required_memory_gb=_amount(raw.get("required_memory_gb")),
+        required_vcpu=_quantity(raw.get("required_vcpu")),
+        required_memory_gb=_quantity(raw.get("required_memory_gb")),
         sized_on_allocated=raw.get("sized_on_allocated_capacity") is True,
         confidence=_text(raw.get("confidence")),
         notes=tuple(n[:64] for n in notes[:32]),
@@ -295,7 +328,9 @@ def neutralise_cell(value: str) -> str:
     for char in value:
         if char in FORMULA_TRIGGERS:
             return "'" + value
-        if char.isspace() or unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp"):
+        # Whitespace, control and format characters and combining marks can all sit invisibly
+        # in front of a trigger.
+        if char.isspace() or unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp", "Mn"):
             continue
         break
     return value
@@ -303,9 +338,11 @@ def neutralise_cell(value: str) -> str:
 
 def _csv_cell(value: object) -> str:
     text = neutralise_cell(_text(value))
-    # NUL and other control characters (but not tab, CR, LF, which quoting handles) become "?".
+    # NUL and other control characters (but not tab, CR, LF, which quoting handles) and
+    # bidirectional controls become "?".
     return "".join(
-        "?" if unicodedata.category(c) == "Cc" and c not in "\t\r\n" else c for c in text
+        "?" if (unicodedata.category(c) == "Cc" and c not in "\t\r\n") or c in BIDI_CONTROLS else c
+        for c in text
     )
 
 
@@ -430,13 +467,18 @@ def _width(data: bytes, size: float, bold: bool) -> float:
 
 
 def _fit(text: str, max_width: float, size: float, bold: bool = False) -> bytes:
+    """The text, or its longest prefix plus "..." that fits. One pass over the characters."""
     data = _winansi(text)
     if _width(data, size, bold) <= max_width:
         return data
     ellipsis = b"..."
-    while data and _width(data + ellipsis, size, bold) > max_width:
-        data = data[:-1]
-    return data + ellipsis
+    room = max_width - _width(ellipsis, size, bold)
+    used = 0.0
+    for index in range(len(data)):
+        used += _width(data[index : index + 1], size, bold)
+        if used > room:
+            return data[:index] + ellipsis
+    return data + ellipsis  # not reached: the whole text was measured as too wide above
 
 
 def _pdf_literal(data: bytes) -> str:
@@ -658,9 +700,9 @@ def _assemble(pages: Sequence[Sequence[str]], title: str) -> bytes:
                 f"/Contents {contents} 0 R >>"
             ).encode("ascii")
         )
-        stream = ("\n".join(operations) + "\n").encode("ascii")
+        stream = "\n".join(operations).encode("ascii")
         objects.append(
-            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"endstream"
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream"
         )
 
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
@@ -701,7 +743,22 @@ def build_csv(document: object, *, generated_at: datetime) -> bytes:
     return _render_csv(_load(document, generated_at))
 
 
-def build_reports(document: object, *, generated_at: datetime) -> Reports:
-    """Both reports, or ReportRefusedError for a result that may not be shown to a customer."""
+def build_reports(
+    document: object,
+    *,
+    generated_at: datetime,
+    on_progress: Callable[[], None] | None = None,
+) -> Reports:
+    """Both reports, or ReportRefusedError for a result that may not be shown to a customer.
+
+    `on_progress` is called between the steps (the worker passes its deadline check); whatever it
+    raises propagates unchanged.
+    """
+    check = on_progress or (lambda: None)
     report = _load(document, generated_at)
-    return Reports(pdf=_render_pdf(report), csv=_render_csv(report))
+    check()
+    pdf = _render_pdf(report)
+    check()
+    csv_bytes = _render_csv(report)
+    check()
+    return Reports(pdf=pdf, csv=csv_bytes)

@@ -142,6 +142,37 @@ class TestWorkerWritesReports:
                 assert cell.lstrip()[:1] not in {"=", "+", "-", "@"}, cell
 
 
+class TestWorkerReportFailure:
+    def test_bad_report_data_fails_fast_without_writing_anything(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
+        from migrateiq.core.report import ReportDataError
+        from migrateiq.services import processing
+
+        def broken(*_: Any, **__: Any) -> Any:
+            raise ReportDataError("invalid_amount")
+
+        monkeypatch.setattr(processing, "build_reports", broken)
+        monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
+        monkeypatch.setattr(
+            assessment_worker, "get_pricing_provider", lambda: make_presentable(monkeypatch)
+        )
+        assessment = seed_queued(api_env, "tenant-a")
+        put_object(api_env, assessment.key, to_csv([csv_row("secret-host-name")]))
+        api_env.calls.clear()
+        # First delivery: no retry is requested, the assessment ends FAILED at once.
+        assert run_worker("tenant-a", assessment.assessment_id) == {"batchItemFailures": []}
+        item = item_of(api_env, "tenant-a", assessment)
+        assert item["status"] == "FAILED"
+        assert item["failed_reason"] == "report_data"
+        assert "result_key" not in item and "report_pdf_key" not in item
+        assert api_env.calls.params("PutObject") == []
+        events = [r for r in log_capture.records if r["message"] == "report_build_failed"]
+        assert events and events[0]["reason"] == "invalid_amount"
+        assert "secret-host-name" not in log_capture.text
+        assert download("tenant-a", assessment.assessment_id)["statusCode"] == 409
+
+
 # ---------------------------------------------------------------------------
 # Download
 
@@ -337,15 +368,24 @@ class TestRefusals:
         # The other format is still there and still downloads.
         assert download("tenant-a", assessment.assessment_id, "pdf")["statusCode"] == 200
 
-    def test_a_missing_report_key_is_a_500(
-        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    def test_a_completed_result_without_a_report_key_is_a_409(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
     ) -> None:
+        monkeypatch.setattr(report_url, "logger", log_capture.logger)
         assessment = complete(api_env, monkeypatch)
         api_env.table.update_item(
             Key={"pk": "TENANT#tenant-a", "sk": assessment.sk},
             UpdateExpression="REMOVE report_pdf_key",
         )
-        assert download("tenant-a", assessment.assessment_id)["statusCode"] == 500
+        api_env.calls.clear()
+        response = download("tenant-a", assessment.assessment_id)
+        assert response["statusCode"] == 409
+        assert response_body(response)["error"]["code"] == "conflict"
+        assert api_env.calls.operations == []
+        warnings = [r for r in log_capture.records if r["message"] == "report_not_available"]
+        assert warnings and warnings[0]["level"] == "WARNING"
+        # The other format still downloads.
+        assert download("tenant-a", assessment.assessment_id, "csv")["statusCode"] == 200
 
     def test_unexpected_object_metadata_is_a_500(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch

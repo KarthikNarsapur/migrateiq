@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import time
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +18,7 @@ from migrateiq.core.report import (
     CSV_CONTENT_TYPE,
     FORMULA_TRIGGERS,
     MAX_REPORT_SERVERS,
+    NOTE_TEXT,
     PDF_CONTENT_TYPE,
     ReportDataError,
     ReportRefusedError,
@@ -151,8 +154,8 @@ class TestDataValidation:
         cells = csv_cells(build_csv(doc, generated_at=GENERATED_AT))
         header = next(i for i, row in enumerate(cells) if row[:1] == ["Server"])
         row = dict(zip(cells[header], cells[header + 1], strict=True))
-        assert row["Required memory GiB"] == "10"
-        assert row["Required vCPU"] == "250"
+        assert row["Required memory GiB"] == "10.00"
+        assert row["Required vCPU"] == "250.00"
 
     def test_generated_at_needs_a_timezone(self) -> None:
         with pytest.raises(ReportDataError):
@@ -393,3 +396,191 @@ class TestPdfStructure:
         doc = document()
         first = build_pdf(doc, generated_at=GENERATED_AT)
         assert first == build_pdf(doc, generated_at=GENERATED_AT)
+
+
+# ---------------------------------------------------------------------------
+# Review round: real worker output with fractional figures, performance, Unicode edge cases
+
+
+RVTOOLS_HEADERS = [
+    "VM",
+    "Powerstate",
+    "Template",
+    "CPUs",
+    "Memory",
+    "Provisioned MiB",
+    "In use MiB",
+    "OS according to the configuration file",
+    "VM UUID",
+]
+
+
+def _documents_from(servers: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    report = size_servers(servers, make_presentable(monkeypatch))
+    tco = compute_tco(Decimal("1000.00"), report)
+    assert tco.customer_presentable is True
+    return result_document("0b0e8f4e-5b7a-4bd5-9a43-2f9d7f0ad001", servers, report, tco)
+
+
+def _server_row(cells: list[list[str]], index: int = 0) -> dict[str, str]:
+    header = next(i for i, row in enumerate(cells) if row[:1] == ["Server"])
+    return dict(zip(cells[header], cells[header + 1 + index], strict=True))
+
+
+class TestRealWorkerFigures:
+    """The worker writes required capacity as str(Decimal.normalize()), with many decimals."""
+
+    def test_fractional_utilisation_from_a_csv(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rows = [csv_row("a", vcpu="3", memory_gb="3.808594", cpu="33.333333", memory="47.123456")]
+        parsed = inventory.parse_csv(to_csv(rows))
+        assert not parsed.errors and parsed.file_error is None
+        doc = _documents_from(parsed.servers, monkeypatch)
+        assert len(doc["servers"][0]["required_vcpu"].split(".")[1]) > 6  # the case that broke
+        reports = build_reports(doc, generated_at=GENERATED_AT)
+        row = _server_row(csv_cells(reports.csv))
+        assert row["Required vCPU"] == "1.25"
+        assert row["Memory GiB"] == "3.81"
+        assert "3.81" in pdf_text(reports.pdf)  # the PDF table shows memory, not required vCPU
+
+    @pytest.mark.parametrize(
+        ("mib", "shown"), [(3900, "3.81"), (2047, "2.00"), (16384, "16.00"), (256, "0.25")]
+    )
+    def test_rvtools_memory_in_mib(
+        self, monkeypatch: pytest.MonkeyPatch, mib: int, shown: str
+    ) -> None:
+        from xlsx_builders import build_workbook
+
+        row = ["vm-1", "poweredOn", False, 2, mib, 102400, 51200, "Ubuntu Linux (64-bit)", "u-0"]
+        parsed = inventory.parse_rvtools_xlsx(build_workbook([row], headers=RVTOOLS_HEADERS))
+        assert not parsed.errors and parsed.file_error is None
+        doc = _documents_from(parsed.servers, monkeypatch)
+        reports = build_reports(doc, generated_at=GENERATED_AT)
+        server = _server_row(csv_cells(reports.csv))
+        assert server["Memory GiB"] == shown
+        assert server["Required memory GiB"] == shown
+
+    @pytest.mark.parametrize("vcpu", ["1", "3", "7", "1024"])
+    @pytest.mark.parametrize("memory", ["0.25", "0.333333", "3.808594", "1.999023", "24576"])
+    @pytest.mark.parametrize("utilisation", ["", "0", "0.000001", "12.345678", "99.999999", "100"])
+    @pytest.mark.parametrize("storage", ["0", "0.000001", "999999.999999", "1000000"])
+    def test_sweep_of_the_parsers_accepted_ranges(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        vcpu: str,
+        memory: str,
+        utilisation: str,
+        storage: str,
+    ) -> None:
+        rows = [csv_row("s", vcpu=vcpu, memory_gb=memory, storage_gb=storage,
+                        cpu=utilisation, memory=utilisation)]  # fmt: skip
+        parsed = inventory.parse_csv(to_csv(rows))
+        assert not parsed.errors and parsed.file_error is None
+        reports = build_reports(
+            _documents_from(parsed.servers, monkeypatch), generated_at=GENERATED_AT
+        )
+        server = _server_row(csv_cells(reports.csv))
+        for column in ("Memory GiB", "Storage GiB", "Required vCPU", "Required memory GiB"):
+            value = server[column]
+            assert re.fullmatch(r"[0-9]+\.[0-9]{2}", value), (column, value)
+
+    @pytest.mark.parametrize(
+        ("raw", "shown"),
+        [("1.19999988", "1.20"), ("1.9990234375", "2.00"), ("3.80859375", "3.81"), (2, "2.00")],
+    )
+    def test_capacities_are_shown_with_two_decimals(self, raw: Any, shown: str) -> None:
+        doc = document(
+            [server_doc(required_vcpu=raw, required_memory_gb=raw, memory_gb=3.80859375)]
+        )
+        row = _server_row(csv_cells(build_csv(doc, generated_at=GENERATED_AT)))
+        assert row["Required vCPU"] == shown and row["Required memory GiB"] == shown
+        assert row["Memory GiB"] == "3.81"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "1E+999",
+            "1" * 41,
+            "1E-50",
+            "Infinity",
+            "-Infinity",
+            "sNaN",
+            "1_000",
+            "١٢",
+            "0x10",
+            "1e5",
+        ],
+    )
+    def test_unbounded_or_odd_numbers_are_refused(self, value: str) -> None:
+        with pytest.raises(ReportDataError):
+            build_reports(document([server_doc(required_vcpu=value)]), generated_at=GENERATED_AT)
+
+    def test_money_is_never_a_float(self) -> None:
+        with pytest.raises(ReportDataError):
+            build_reports(document([server_doc(on_demand_monthly=1.5)]), generated_at=GENERATED_AT)
+
+
+class TestProgress:
+    def test_on_progress_runs_between_the_steps_and_can_stop_them(self) -> None:
+        calls: list[int] = []
+        build_reports(document(), generated_at=GENERATED_AT, on_progress=lambda: calls.append(1))
+        assert len(calls) == 3
+
+        class StopError(Exception):
+            pass
+
+        def stop() -> None:
+            raise StopError
+
+        with pytest.raises(StopError):
+            build_reports(document(), generated_at=GENERATED_AT, on_progress=stop)
+
+
+class TestWorstCasePerformance:
+    def test_five_thousand_rows_of_maximum_length_wide_text(self) -> None:
+        servers = [
+            server_doc(("W" * 255) + str(n % 10), os="@" * 256, notes=list(NOTE_TEXT))
+            for n in range(MAX_REPORT_SERVERS)
+        ]
+        started = time.perf_counter()
+        reports = build_reports(document(servers), generated_at=GENERATED_AT)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 6, f"{elapsed:.1f} s"  # about 1.6 s on a developer machine
+        assert len(reports.pdf) < 5_000_000
+
+
+class TestUnicodeEdgeCases:
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "\u0301=1",  # combining acute accent in front
+            "\u0301\u0308 +1",
+            "\u22121",  # minus sign
+            "\ufe621",  # small plus sign
+            "\ufe631",  # small hyphen-minus
+            " \u2212x",
+        ],
+    )
+    def test_more_formula_triggers(self, value: str) -> None:
+        assert neutralise_cell(value) == "'" + value
+
+    @pytest.mark.parametrize(
+        "control", ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067",
+                    "\u2068", "\u2069", "\u200e", "\u200f"],
+    )  # fmt: skip
+    def test_bidi_controls_are_replaced_in_both_formats(self, control: str) -> None:
+        name = f"ab{control}cd"
+        reports = build_reports(document([server_doc(name)]), generated_at=GENERATED_AT)
+        assert _server_row(csv_cells(reports.csv))["Server"] == "ab?cd"
+        assert "ab?cd" in pdf_text(reports.pdf)
+        assert control not in reports.csv.decode("utf-8")
+
+    def test_a_bidi_control_in_front_of_a_formula_is_still_neutralised(self) -> None:
+        reports = build_reports(document([server_doc("\u202e=1+1")]), generated_at=GENERATED_AT)
+        assert _server_row(csv_cells(reports.csv))["Server"] == "'?=1+1"
+
+
+class TestStreamLayout:
+    def test_length_excludes_the_end_of_line_before_endstream(self) -> None:
+        data = build_pdf(document(), generated_at=GENERATED_AT)
+        for stream in pdf_streams(data):  # pdf_streams checks body == stream + b"\nendstream"
+            assert not stream.endswith(b"\n")

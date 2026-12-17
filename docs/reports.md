@@ -16,10 +16,10 @@ Cognito ID-token authorizer like every other route; the tenant comes only from t
 | 400 | Bad `assessment_id` or format | generic `validation_error` |
 | 403 | No tenant claim | generic `forbidden` |
 | 404 | Unknown assessment, or another tenant's (indistinguishable) | generic `not_found` |
-| 409 | The assessment is not `COMPLETED` (still waiting, or `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`) | generic `conflict` |
+| 409 | The assessment is not `COMPLETED` (still waiting, or `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`), or it is completed but has no key for that report (logged as `report_not_available`) | generic `conflict` |
 | 410 | The report object was removed by the bucket lifecycle | `result_expired` |
 | 503 | The result is not customer presentable (rule 13); no S3 call is made | `service_unavailable` |
-| 500 | A report key outside this assessment's prefix (logged as `tenant_isolation_violation`), a missing key, unexpected object metadata, any other S3 error | generic `internal_error` |
+| 500 | A report key outside this assessment's prefix (logged as `tenant_isolation_violation`), unexpected object metadata, any other S3 error | generic `internal_error` |
 
 Every error carries only a fixed code, a fixed message and the correlation ID.
 
@@ -47,12 +47,28 @@ result object (same prefix, same lifecycle).
   dead-letter handling. A crash leaves the item `QUEUED` and redelivery repeats it. A download
   has no rendering to time out under the API's 29 second limit.
 - Cost and performance: rendered once per assessment, not on every download. A 5,000-server PDF
-  is about 2.2 MB (the CSV about 1 MB) and both take about 0.4 seconds on a developer machine.
+  is about 2.2 MB (the CSV about 1 MB). Building both takes about 0.4 seconds for typical
+  names and about 1.6 seconds for the worst case (5,000 rows of 256-character wide names and
+  operating systems) on a developer machine; a test bounds the worst case at 6 seconds. Truncating
+  text to its column is a single pass over the characters.
 
 The cost: assessments completed before this change have no report keys. None exist in a
 deployment (nothing can complete there until the AWS Price List snapshot is in place), so a
-presentable `COMPLETED` item without a report key is treated as a fault (500), not as "build it
-now".
+presentable `COMPLETED` item without a report key answers 409 `conflict` with a
+`report_not_available` warning in the log, and the report is not built on demand.
+
+**Bad report data fails fast.** A `ReportDataError` while building the reports is deterministic
+for that result, so a retry would fail the same way. The worker logs `report_build_failed` with
+a fixed reason slug (no names or figures), marks the assessment `FAILED` (`failed_reason`
+`report_data`) on the first delivery and writes nothing. The worker's deadline is checked
+between building the PDF and the CSV.
+
+**Figures.** Amounts are validated as `Decimal`: finite, magnitude below 10^15, no finer than
+10^-20, at most 40 characters of plain digits (an `E` exponent is allowed because
+`Decimal.normalize()` writes 10 as `1E+1`). Capacities (vCPU, GiB) are rounded half-up to two
+decimals, because the worker stores them unrounded (for example `1.19999988` vCPU, or
+`3.80859375` GiB from 3,900 MiB). Money and percentages keep the precision the TCO gave them.
+Money is never accepted as a float.
 
 **No dependency.** The PDF is written by a small PDF 1.4 writer in `core/report.py` with the
 built-in Helvetica fonts (no embedded fonts, no images, no compression). That covers text tables
@@ -65,9 +81,12 @@ Non-Latin server names therefore appear as question marks in the PDF; the CSV ke
 `neutralise_cell`: a cell whose first character is `= + - @`, tab or carriage return, or whose
 first character after any whitespace or invisible characters (spaces, no-break and em spaces,
 newlines, vertical tab, zero-width space, byte order mark) is one of those, gets a leading single
-quote. The full-width forms `＝ ＋ － ＠` count as well. Numbers are not exempt, so a negative
-saving reads `'-120.00 USD`. The parser already rejects formula-like cells on the way in; this is
-the second layer. Other control characters in a cell become `?`.
+quote. Leading combining marks are skipped the same way. The full-width forms `＝ ＋ － ＠`, the
+minus sign U+2212 and the small plus and hyphen-minus U+FE62 and U+FE63 count as triggers too.
+Numbers are not exempt, so a negative saving reads `'-120.00 USD`. The parser already rejects
+formula-like cells on the way in; this is the second layer. Other control characters and the
+bidirectional controls (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) become `?`, in the
+CSV and in the PDF.
 
 **PDF strings cannot inject operators.** All text reaches a content stream only through
 `_pdf_literal`, which writes printable ASCII only: `(`, `)` and `\` are escaped with a backslash
@@ -75,7 +94,8 @@ and every other byte outside 0x20 to 0x7E, including line breaks, is an octal es
 first mapped to Windows-1252, with control, format, private-use and unassigned characters and
 anything unmappable replaced by `?`. Each text run is one line of the form
 `BT /F1 <size> Tf <x> <y> Td (<text>) Tj ET`; the tests parse every content stream with an
-independent tokenizer and fail on any other shape.
+independent tokenizer and fail on any other shape. Each stream's `/Length` excludes the end of
+line before `endstream`.
 
 **Refusal (rule 13), three times.**
 1. The worker builds reports only when `TcoResult.customer_presentable` is true and the source is
@@ -96,7 +116,8 @@ in `docs/assessment-flow.md`.
 | Function | Needs |
 |----------|-------|
 | `assessment_worker` | Nothing new: `s3:PutObject` on `results/*` and `kms:GenerateDataKey` through S3 were already granted for the result. |
-| `report_url` (new) | `dynamodb:GetItem` (LeadingKeys `TENANT#*`), table key through DynamoDB, `s3:GetObject` on `results/*` of the reports bucket (the signer's authority for the pre-signed GET, and what `HeadObject` checks), `kms:Decrypt` on the data key through S3 (the download decrypts as the signer), its own log group, X-Ray writes. |
+| `assessment_get` | Narrowed: `kms:GenerateDataKey` on the table key was removed, because the function only calls `GetItem`. |
+| `report_url` (new) | `dynamodb:GetItem` (LeadingKeys `TENANT#*`), `kms:Decrypt` and `kms:DescribeKey` on the table key through DynamoDB (no `GenerateDataKey`: it only reads), `s3:GetObject` on `results/*` of the reports bucket (the signer's authority for the pre-signed GET, and what `HeadObject` checks), `kms:Decrypt` on the data key through S3 (the download decrypts as the signer), its own log group, X-Ray writes. |
 
 The permissions boundary already allows `s3:GetObject` on `migrateiq-*` objects and the data key
 through S3. The apply role creates functions, roles, log groups and API Gateway resources by the

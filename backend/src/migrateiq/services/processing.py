@@ -40,7 +40,13 @@ from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRe
 from migrateiq.core import inventory
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, PricingProvider
-from migrateiq.core.report import CSV_CONTENT_TYPE, PDF_CONTENT_TYPE, Reports, build_reports
+from migrateiq.core.report import (
+    CSV_CONTENT_TYPE,
+    PDF_CONTENT_TYPE,
+    ReportDataError,
+    Reports,
+    build_reports,
+)
 from migrateiq.core.sizing import ServerSizing, SizingReport, size_servers
 from migrateiq.core.tco import InvalidCostError, TcoResult, compute_tco, parse_monthly_cost
 from migrateiq.services.models import (
@@ -379,7 +385,17 @@ def process_assessment(
     # as well. They are built before anything is written, so a failure stores nothing.
     rendered: Reports | None = None
     if tco.customer_presentable is True and tco.pricing_source == AWS_PRICE_LIST_SOURCE:
-        rendered = build_reports(document, generated_at=datetime.now(UTC))
+        try:
+            rendered = build_reports(
+                document, generated_at=datetime.now(UTC), on_progress=deadline.check
+            )
+        except ReportDataError as error:
+            # Deterministic for this result: a retry would fail the same way, so end it now
+            # instead of spending the queue's deliveries. The reason is a fixed slug.
+            logger.error("report_build_failed", reason=str(error))
+            return settle(
+                repo, sk, AssessmentStatus.FAILED, {"failed_reason": "report_data"}, settings
+            )
 
     deadline.check()
     # One random name per attempt for the result and its reports: the conditional transition

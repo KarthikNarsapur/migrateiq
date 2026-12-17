@@ -559,7 +559,6 @@ def test_report_url_reads_one_item_and_signs_result_downloads_only() -> None:
         "dynamodb:GetItem",
         "kms:Decrypt",
         "kms:DescribeKey",
-        "kms:GenerateDataKey",  # the table key, through DynamoDB only
         "s3:GetObject",
     }
     assert _statement_actions("report_url", "UseDataKeyThroughS3") == {"kms:Decrypt"}
@@ -568,6 +567,16 @@ def test_report_url_reads_one_item_and_signs_result_downloads_only() -> None:
     assert "local.reports_results_objects_arn" in signing
     assert "upload" not in signing
     assert "aws_sqs_queue" not in document
+
+
+def test_read_only_functions_cannot_generate_data_keys() -> None:
+    # GetItem only needs the table key to decrypt; GenerateDataKey is for writers.
+    for name in ("assessment_get", "report_url"):
+        assert _statement_actions(name, "UseTableKeyThroughDynamoDb") == {
+            "kms:Decrypt",
+            "kms:DescribeKey",
+        }, name
+        assert "kms:GenerateDataKey" not in _allowed_actions(name), name
 
 
 def test_report_route_is_a_get_with_both_path_parameters() -> None:

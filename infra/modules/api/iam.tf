@@ -43,6 +43,8 @@ resource "aws_iam_role" "function" {
 # request carries no leading key at all, so it is a guard rail, not a boundary.
 # KMS: DynamoDB and S3 use the keys on the caller's behalf, so the key actions
 # are limited with kms:ViaService to those services in this region.
+# Functions that only read items (assessment_get, report_url) get kms:Decrypt
+# and kms:DescribeKey on the table key; GenerateDataKey is for writers.
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "upload_url" {
@@ -163,7 +165,7 @@ data "aws_iam_policy_document" "assessment_get" {
   statement {
     sid       = "UseTableKeyThroughDynamoDb"
     effect    = "Allow"
-    actions   = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"]
+    actions   = ["kms:Decrypt", "kms:DescribeKey"]
     resources = [var.table_kms_key_arn]
     condition {
       test     = "StringEquals"
@@ -230,7 +232,7 @@ data "aws_iam_policy_document" "report_url" {
   statement {
     sid       = "UseTableKeyThroughDynamoDb"
     effect    = "Allow"
-    actions   = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"]
+    actions   = ["kms:Decrypt", "kms:DescribeKey"]
     resources = [var.table_kms_key_arn]
     condition {
       test     = "StringEquals"

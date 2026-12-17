@@ -5,11 +5,12 @@ only checks and signs. What a caller can learn:
 
 - 404 for an unknown assessment and for another tenant's: the item is read under the caller's
   own TENANT# partition, so the two cases are the same lookup and the same answer.
-- 409 while the assessment is not COMPLETED (still waiting, or ended without a result).
+- 409 while the assessment is not COMPLETED (still waiting, or ended without a result), and for
+  a completed one that has no report key (logged as report_not_available).
 - 503 when the result is not customer presentable (CLAUDE.md rule 13), before any S3 call.
 - 410 when the report object was removed by the bucket lifecycle, as for the result itself.
 - 500 for anything that should not happen: a report key outside this assessment's prefix (also
-  logged as tenant_isolation_violation), a missing key, unexpected object metadata.
+  logged as tenant_isolation_violation), unexpected object metadata, other S3 errors.
 
 The link is a pre-signed GET (CLAUDE.md rule 9): one object key, 5 minutes, a fixed content type
 and an attachment disposition, both enforced through the signed response-header overrides.
@@ -77,7 +78,9 @@ def create_report_url(
 
     key = item.get(REPORT_KEY_ATTRIBUTES[report_format])
     if key is None:
-        raise InternalError("report_key_missing")
+        # Completed without reports (for example before reports existed): nothing to sign.
+        logger.warning("report_not_available", report_format=report_format)
+        raise ConflictError("report_not_available")
     owned = has_prefix(key, result_prefix(tenant.tenant_id, assessment_id))
     if not owned or not str(key).endswith(f".{report_format}"):
         logger.error(

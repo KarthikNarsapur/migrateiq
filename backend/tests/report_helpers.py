@@ -148,7 +148,7 @@ def pdf_streams(data: bytes) -> list[bytes]:
             raise PdfError("stream dictionary")
         length = int(match.group(1))
         stream = body[match.end() : match.end() + length]
-        if body[match.end() + length :] != b"endstream":
+        if body[match.end() + length :] != b"\nendstream":
             raise PdfError("stream length does not match")
         streams.append(stream)
     return streams
