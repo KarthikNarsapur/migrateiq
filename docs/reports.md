@@ -15,11 +15,11 @@ Cognito ID-token authorizer like every other route; the tenant comes only from t
 | 200 | Report exists | `{"assessment_id", "format", "url", "expires_in": 300}` |
 | 400 | Bad `assessment_id` or format | generic `validation_error` |
 | 403 | No tenant claim | generic `forbidden` |
-| 404 | Unknown assessment, or another tenant's (indistinguishable) | generic `not_found` |
+| 404 | Unknown assessment, another tenant's, or one past its TTL (`expires_at` at or before now); all indistinguishable, no S3 call | generic `not_found` |
 | 409 | The assessment is not `COMPLETED` (still waiting, or `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`), or it is completed but has no key for that report (logged as `report_not_available`) | generic `conflict` |
-| 410 | The report object was removed by the bucket lifecycle | `result_expired` |
+| 410 | `COMPLETED` and `completed_at` plus `RETENTION_DAYS` has passed (decided from the item, no S3 call); or, inside retention, the report object is missing | `result_expired` |
 | 503 | The result is not customer presentable (rule 13); no S3 call is made | `service_unavailable` |
-| 500 | A report key outside this assessment's prefix (logged as `tenant_isolation_violation`), unexpected object metadata, any other S3 error | generic `internal_error` |
+| 500 | A `COMPLETED` item without a readable `completed_at` (no S3 call), a report key outside this assessment's prefix (logged as `tenant_isolation_violation`), unexpected object metadata, any other S3 error | generic `internal_error` |
 
 Every error carries only a fixed code, a fixed message and the correlation ID.
 
@@ -106,10 +106,15 @@ line before `endstream`.
 3. The download refuses with 503 unless the item's stored flags are exactly the same, before any
    S3 call.
 
-**Retention.** Reports live in the reports bucket under `results/`, so they share the result's
-lifecycle (90 days in the storage module) and expire with it. A download after that is a 410,
-like `assessment_get`. Retention for `results/` is still the open business decision recorded
-in `docs/assessment-flow.md`.
+**Retention.** Reports live in the reports bucket under `results/`, next to the result, so
+they share its lifecycle: the storage module expires `results/` objects after `RETENTION_DAYS`
+plus a 7-day margin (37 days by default, pending CloudThat confirmation) and their noncurrent
+versions a day later. `report_url` checks, in order and before any S3 call: an item past
+`expires_at` is a 404 like an unknown one; a non-`COMPLETED` item is a 409; a `COMPLETED` item past
+`completed_at` plus `RETENTION_DAYS` is a 410. Only then come the presentable check (503) and the
+report key. Age decides rather than S3 because, once the lifecycle has removed the delete marker,
+`HeadObject` answers `AccessDenied` (no `s3:ListBucket`), which must stay a 500. The helpers are
+shared with `assessment_get` (`past_ttl`, `past_retention` in `services/models.py`).
 
 ## IAM
 
@@ -128,5 +133,6 @@ method, integration and the CORS preflight need no bootstrap change.
 
 - Non-Windows-1252 characters show as `?` in the PDF.
 - The PDF has no embedded fonts, so it is not PDF/A.
-- Orphaned report objects from losing attempts need the same lifecycle work as orphaned results.
+- Orphaned report objects from losing attempts expire with the `results/` lifecycle (retention
+  plus margin), not sooner.
 - No per-tenant rate limit on download links (plan section 7).

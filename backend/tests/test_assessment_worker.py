@@ -628,7 +628,7 @@ class TestRetention:
         run_worker("tenant-a", assessment.assessment_id)
         item = item_of(api_env, "tenant-a", assessment)
         assert item["retention_days"] == 30
-        assert abs(int(item["ttl"]) - (time.time() + 30 * 86400)) < 120
+        assert abs(int(item["expires_at"]) - (time.time() + 30 * 86400)) < 120
 
     def test_the_retention_is_a_setting(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
