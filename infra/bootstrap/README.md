@@ -211,6 +211,28 @@ the resources above, and Terraform 1.11 or later.
 4. Record the outputs. Put the role ARNs in GitHub Actions repository variables,
    not in the repository.
 
+## Applying a later change: apply.sh
+
+After the first apply, a change to this stack is applied by a person running `./apply.sh` from any
+checkout or worktree of the repository. Nothing else applies it: not a pipeline, not an assistant.
+The script is a protected path; read it before you merge a change to it.
+
+Before it plans, it fetches `origin/main` and requires `HEAD` to be exactly that commit, so what is
+applied is what was reviewed and merged (`git switch --detach origin/main` after merging). A one-off
+exception is `--allow-unmerged`, which prints a warning. It also refuses to run with uncommitted
+changes, or any git-ignored file terraform could read (for example `*.auto.tfvars`), in this directory.
+
+It removes every `AWS_*` and `TF_*` variable from its environment, then sets
+`AWS_PROFILE=migrateiq-sandbox` for its own process only. It looks up the ARN of
+`alias/migrateiq-dev-data` and plans with that ARN and the `terraform.tfvars` from the **main
+checkout** (the file is git-ignored). It refuses a plan that destroys or replaces anything, prints the
+resources and the full plan (terraform masks sensitive values; the key ARN is redacted) and waits for
+you to type exactly `apply`. It applies the saved plan and nothing else, plans again, and requires
+`No changes`. It never prints the tfvars file, and the saved plan is removed however it ends.
+
+A change that has to destroy or replace something is not applied by this script; plan it by hand,
+read it, and apply it deliberately.
+
 ## Move bootstrap state into the bucket
 
 The first apply uses local state. After it succeeds:

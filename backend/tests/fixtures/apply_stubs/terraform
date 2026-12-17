@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+{ printf 'terraform'; printf ' %q' "$@"; printf ' | AWS_PROFILE=%s KEY=%s TFVAR=%s TFCLI=%s TFLOG=%s\n' "${AWS_PROFILE-}" "${AWS_ACCESS_KEY_ID-}" "${TF_VAR_evil-}" "${TF_CLI_ARGS_plan-}" "${TF_LOG-}"; } >>"$STUB_LOG"
+case "$1" in
+  init) exit 0 ;;
+  plan)
+    out=""; detailed=0
+    for argument in "$@"; do
+      case "$argument" in -out=*) out="${argument#-out=}" ;; -detailed-exitcode) detailed=1 ;; esac
+    done
+    if [[ -f "$STUB_STATE/applied" ]]; then scenario="${STUB_SECOND_PLAN:-none}"; else scenario="$STUB_SCENARIO"; fi
+    if [[ -n "$out" ]]; then printf '%s\n' "$scenario" >"$out"; fi
+    case "$scenario" in
+      none) echo "No changes. Your infrastructure matches the configuration."; exit 0 ;;
+      *) echo "Plan: 2 to add, 0 to change, 0 to destroy."; [[ $detailed -eq 1 ]] && exit 2; exit 0 ;;
+    esac ;;
+  show)
+    if [[ "$2" == "-json" ]]; then file="$3"; mode=json; else file="$3"; mode=text; fi
+    [[ "$2" == "-no-color" ]] && { file="$3"; mode=text; }
+    scenario="$(cat "$file")"
+    if [[ "$mode" == text ]]; then
+      case "$scenario" in none) echo "No changes. Your infrastructure matches the configuration." ;;
+        *) echo "Terraform will perform the following actions:"; echo "Plan: 2 to add, 0 to change, 0 to destroy." ;; esac
+      exit 0
+    fi
+    case "$scenario" in
+      none) echo '{"resource_changes":[{"address":"aws_s3_bucket.state","change":{"actions":["no-op"]}}]}' ;;
+      create) echo '{"resource_changes":[{"address":"aws_iam_policy.scan","change":{"actions":["create"]}},{"address":"aws_iam_role.scan","change":{"actions":["create"]}},{"address":"aws_s3_bucket.state","change":{"actions":["no-op"]}}]}' ;;
+      update) echo '{"resource_changes":[{"address":"aws_iam_policy.apply_api","change":{"actions":["update"]}}]}' ;;
+      destroy) echo '{"resource_changes":[{"address":"aws_iam_role.old","change":{"actions":["delete"]}},{"address":"aws_iam_policy.new","change":{"actions":["create"]}}]}' ;;
+      replace_dc) echo '{"resource_changes":[{"address":"aws_kms_key.data","change":{"actions":["delete","create"]}}]}' ;;
+      replace_cd) echo '{"resource_changes":[{"address":"aws_kms_key.data","change":{"actions":["create","delete"]}}]}' ;;
+    esac
+    exit 0 ;;
+  apply)
+    plan="${@: -1}"
+    [[ -f "$plan" ]] || { echo "no such plan file" >&2; exit 1; }
+    touch "$STUB_STATE/applied"; echo "Apply complete! Resources: 2 added, 0 changed, 0 destroyed."; exit 0 ;;
+esac
+exit 0
