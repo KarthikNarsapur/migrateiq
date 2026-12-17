@@ -201,7 +201,7 @@ def test_functions_use_python312_arm64_s3_code_and_no_tracing() -> None:
     assert re.search(r'architectures\s*=\s*\["arm64"\]', body)
     assert "s3_bucket" in body and "s3_key" in body
     assert not re.search(r"^\s*filename\s*=", body, re.M)
-    assert not re.search(r'mode\s*=\s*"Active"', body)
+    assert re.search(r'mode\s*=\s*"Active"', body)  # Lambda active tracing (semgrep rule)
     assert "permissions_boundary" not in body
     assert "log_group" in body  # logs go to the module's own log group
 
@@ -651,3 +651,30 @@ def test_aws_provider_is_6x_and_access_log_ip_is_documented() -> None:
     assert re.search(r'version\s*=\s*"~> 6\.0"', dev)
     api = (API / "api.tf").read_text(encoding="utf-8")
     assert "personal data" in api  # sourceIp is logged, so say so
+
+
+def test_every_role_can_write_xray_traces_and_nothing_more_of_xray() -> None:
+    for name in ("upload_url", "assessment_start", "assessment_get", "assessment_worker"):
+        assert _statement_actions(name, "WriteXRayTraces") == {
+            "xray:PutTraceSegments",
+            "xray:PutTelemetryRecords",
+        }
+        assert not [a for a in _allowed_actions(name) if a.startswith("xray:Get")]
+
+
+def test_function_environment_holds_configuration_only() -> None:
+    lambda_code = _strip_comments((API / "lambda.tf").read_text(encoding="utf-8"))
+    entries = re.findall(r"^\s{4}([A-Z][A-Z0-9_]+)\s*=\s*(.+)$", lambda_code, re.MULTILINE)
+    assert len(entries) >= 9
+    secret_like = re.compile(r"SECRET|PASSWORD|PASSWD|TOKEN|ACCESS_KEY|PRIVATE|CREDENTIAL", re.I)
+    for name, value in entries:
+        assert not secret_like.search(name), name
+        # Every value is a reference (variable, resource attribute, local), never a literal,
+        # so no key ARN or account ID can be written in here.
+        assert not value.lstrip().startswith('"'), (name, value)
+        assert not re.search(r"(?<![0-9])[0-9]{12}(?![0-9])", value), (name, value)
+        assert not re.search(r"arn:aws", value), (name, value)
+    assert "nosemgrep: terraform.aws.security.aws-lambda-environment-unencrypted" in (
+        API / "lambda.tf"
+    ).read_text(encoding="utf-8")
+    assert "xray" not in lambda_code.lower() or "Active" in lambda_code

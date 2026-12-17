@@ -46,6 +46,17 @@ resource "aws_iam_role" "function" {
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "upload_url" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
   statement {
     sid       = "WriteOwnLogs"
     effect    = "Allow"
@@ -119,6 +130,17 @@ data "aws_iam_policy_document" "upload_url" {
 }
 
 data "aws_iam_policy_document" "assessment_get" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
   statement {
     sid       = "WriteOwnLogs"
     effect    = "Allow"
@@ -174,6 +196,17 @@ data "aws_iam_policy_document" "assessment_get" {
 # work; the worker does the parse. So it reads the tag only (no object read, no
 # result write, no data key) and never creates items.
 data "aws_iam_policy_document" "assessment_start" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
   statement {
     sid       = "WriteOwnLogs"
     effect    = "Allow"
@@ -235,6 +268,17 @@ data "aws_iam_policy_document" "assessment_start" {
 }
 
 data "aws_iam_policy_document" "assessment_worker" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
   statement {
     sid       = "WriteOwnLogs"
     effect    = "Allow"

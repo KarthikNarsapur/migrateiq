@@ -2,8 +2,9 @@
 # the zip and uploads it); environment variables carry configuration only.
 #
 # Not set, and why:
-# - Tracing: X-Ray is off (PassThrough). The boundary allows xray calls but the
-#   roles do not grant them, so enabling it would also need role changes.
+# - Tracing: Lambda active tracing is on and each role has the two X-Ray write
+#   actions (iam.tf). Until the permissions boundary allows xray:PutTraceSegments
+#   and xray:PutTelemetryRecords (bootstrap), traces are dropped, nothing fails.
 # - Reserved concurrency: only when var.reserved_concurrency names the function,
 #   because the apply role has no lambda:PutFunctionConcurrency yet.
 # - Dead-letter config, VPC, code signing, environment-variable CMK: not needed
@@ -31,7 +32,6 @@ locals {
 }
 
 resource "aws_lambda_function" "function" {
-  #checkov:skip=CKV_AWS_50: X-Ray is off; the roles grant no xray actions.
   #checkov:skip=CKV_AWS_117: The functions call only AWS APIs over the public endpoints; a VPC adds NAT cost and no isolation the IAM policies do not already give.
   #checkov:skip=CKV_AWS_116: API-facing functions are invoked synchronously, so a dead-letter queue does not apply; the worker's failures go to the queue's own DLQ.
   #checkov:skip=CKV_AWS_173: Environment variables hold configuration only (no secrets), so the default service key is enough.
@@ -54,6 +54,12 @@ resource "aws_lambda_function" "function" {
 
   reserved_concurrent_executions = lookup(var.reserved_concurrency, each.key, null)
 
+  # Environment variables hold configuration only, never secrets (CLAUDE.md
+  # rule 4; test_function_environment_holds_configuration_only enforces it), so
+  # the default AWS-managed key is enough. A customer managed key for them is a
+  # tracked FTR gap (docs/api-module.md): it needs boundary and apply-role
+  # changes (kms:Decrypt for the function role, kms:CreateGrant for the applier).
+  # nosemgrep: terraform.aws.security.aws-lambda-environment-unencrypted
   environment {
     variables = merge(
       local.base_environment,
@@ -62,7 +68,7 @@ resource "aws_lambda_function" "function" {
   }
 
   tracing_config {
-    mode = "PassThrough"
+    mode = "Active"
   }
 
   logging_config {

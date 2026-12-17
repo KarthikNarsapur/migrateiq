@@ -329,7 +329,7 @@ resource "aws_api_gateway_deployment" "this" {
 }
 
 resource "aws_api_gateway_stage" "this" {
-  #checkov:skip=CKV_AWS_73: X-Ray is off; the roles grant no xray actions.
+  #checkov:skip=CKV_AWS_73: Stage tracing is off; the functions trace themselves (Lambda active tracing).
   #checkov:skip=CKV_AWS_120: Caching is not used; responses are tenant specific.
   #checkov:skip=CKV2_AWS_51: A client certificate only matters for a backend that checks it; the backend is Lambda.
   #checkov:skip=CKV2_AWS_4: Execution logging is off on purpose (no bodies in logs); access logs and metrics are on.
