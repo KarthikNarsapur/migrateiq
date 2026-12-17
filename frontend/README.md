@@ -20,11 +20,13 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 | Upload | `POST /assessments/upload-url` `{file_name, size, content_type}` | Returns a **pre-signed POST form** (not a PUT). The browser posts the signed fields, then the file last, to the uploads bucket. The form's `Content-Type` must equal the file's type and its origin must equal `VITE_UPLOAD_ORIGIN`, or the app refuses it. No token is sent to S3. |
 | Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50"}` | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (retried up to 5 times). |
 | Status | `GET /assessments/{id}` | Polled every 3 s for a minute, then every 10 s, for at most 20 minutes. 404 not found (or another tenant's), 410 result expired, 503 not presentable. |
-| Report | `GET /assessments/{id}/report/{pdf,csv}` | **Not on main yet (T1-4).** Implemented against the assumed contract `{url, expires_in}` in the isolated module `src/api/reports.ts`; adjust only there when T1-4 lands. |
+| Report | `GET /assessments/{id}/report/{pdf,csv}` | **Not on main yet (T1-4).** Implemented against the assumed contract `{url, expires_in}` in the isolated module `src/api/reports.ts`; adjust only there when T1-4 lands. The link must be on exactly `VITE_REPORTS_ORIGIN`, with no credentials, a key `reports/<tenant>/<id>/<name>.<format>` and a signature. The download window is opened synchronously in the click (no popup blocking), its opener is cut, and its location is set after the link is checked. |
 
 Results are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
 "aws-price-list"` (CLAUDE.md rule 13, checked again on this side). Errors are shown as fixed,
-generic messages with the correlation ID only (rule 7). React escapes all text; there is no
+generic messages with the correlation ID only (rule 7). The API exposes `X-Correlation-Id` and
+`Retry-After` to the browser (`Access-Control-Expose-Headers`, in the Lambda responses and the
+API Gateway error responses). React escapes all text; there is no
 `dangerouslySetInnerHTML`, `innerHTML` or inline style (ESLint and a static test enforce this).
 
 ## Sign-in (CLAUDE.md rule 1)
@@ -37,6 +39,9 @@ generic messages with the correlation ID only (rule 7). React escapes all text; 
   access and refresh tokens are discarded on receipt. The client never sends a tenant or user ID.
 - The app checks `iss`, `aud`, `token_use`, `exp`, `iat` and `nonce` for the user experience only.
   It does not verify the signature: API Gateway does, and the backend reads the verified claims.
+- On the callback, the URL is captured and the address bar replaced with `/` **before** the code
+  exchange, so the code never stays in history or the address bar. `index.html` and CloudFront
+  both send `Referrer-Policy: no-referrer`.
 - **Tokens live in module memory only** (`src/auth/tokenStore.ts`). Nothing is written to
   localStorage, cookies or IndexedDB. A reload or an expired token means signing in again (the
   managed login keeps its own session). sessionStorage holds one record during the redirect round
@@ -45,24 +50,36 @@ generic messages with the correlation ID only (rule 7). React escapes all text; 
   code Cognito sends to the registered redirect URI. A test spies on `Storage.prototype.setItem`
   through a full sign-in.
 
-## Configuration (build time, no secrets)
+## Configuration (no secrets)
 
-Copy `.env.example` to `.env.local` and fill in. Every value is validated at startup
-(`src/config.ts`); a bad or missing value shows a configuration error page instead of running.
-`terraform output frontend_build_env` in `infra/envs/dev` prints the values for dev.
+Two sources, one strict validator (`src/config.ts`):
 
-| Variable | Example |
-|----------|---------|
-| `VITE_API_BASE_URL` | `https://abc123.execute-api.ap-south-1.amazonaws.com/dev` (stage invoke URL) |
-| `VITE_COGNITO_DOMAIN` | `https://<prefix>.auth.ap-south-1.amazoncognito.com` |
-| `VITE_COGNITO_CLIENT_ID` | app client ID |
-| `VITE_COGNITO_USER_POOL_ID` | `ap-south-1_XXXX` (for the issuer check) |
-| `VITE_AWS_REGION` | `ap-south-1` |
-| `VITE_REDIRECT_URI` | `https://<app>/auth/callback` (must be a client callback URL) |
-| `VITE_UPLOAD_ORIGIN` | `https://<uploads-bucket>.s3.ap-south-1.amazonaws.com` |
+- **Deployed builds: runtime `/config.json`.** The deploy workflow's build job has no AWS access,
+  so the values cannot be baked in at build time. At startup the app fetches `/config.json` from
+  its own origin (`cache: "no-store"`, `credentials: "omit"`; covered by `connect-src 'self'`).
+  The deploy workflow writes it from `terraform output -json frontend_build_env` in
+  `infra/envs/dev` (upload it with `Content-Type: application/json`; CloudFront answers a missing
+  file with `index.html`, which the app rejects by its type). Exactly these keys, all strings:
+  `apiBaseUrl`, `cognitoDomain`, `clientId`, `userPoolId`, `region`, `redirectUri`, `logoutUri`,
+  `uploadOrigin`, `reportsOrigin`. Unknown or missing keys, `http` URLs, and a `redirectUri` or
+  `logoutUri` on another origin than the page are refused.
+- **Local development: `VITE_*` at build time.** If any `VITE_*` value is set, the build-time
+  values are used and `/config.json` is not fetched. Copy `.env.example` to `.env.local`.
+  `http://localhost` is accepted only here.
 
-The build itself does not need the variables, so CI builds succeed without them; a deployed build
-without them shows the configuration error page.
+A missing or invalid configuration shows a configuration error page; the app does not run.
+
+| Key | `VITE_*` | Example |
+|-----|----------|---------|
+| `apiBaseUrl` | `VITE_API_BASE_URL` | `https://abc123.execute-api.ap-south-1.amazonaws.com/dev` (stage invoke URL) |
+| `cognitoDomain` | `VITE_COGNITO_DOMAIN` | `https://<prefix>.auth.ap-south-1.amazoncognito.com` |
+| `clientId` | `VITE_COGNITO_CLIENT_ID` | app client ID |
+| `userPoolId` | `VITE_COGNITO_USER_POOL_ID` | `ap-south-1_XXXX` (for the ID token issuer check) |
+| `region` | `VITE_AWS_REGION` | `ap-south-1` |
+| `redirectUri` | `VITE_REDIRECT_URI` | `https://<app>/auth/callback` (must be a client callback URL) |
+| `logoutUri` | derived from the redirect URI | `https://<app>/` |
+| `uploadOrigin` | `VITE_UPLOAD_ORIGIN` | `https://<uploads-bucket>.s3.ap-south-1.amazonaws.com` |
+| `reportsOrigin` | `VITE_REPORTS_ORIGIN` | `https://<reports-bucket>.s3.ap-south-1.amazonaws.com` (report links must point exactly here) |
 
 ## CSP (CLAUDE.md rule 10)
 
@@ -83,9 +100,13 @@ is protected):
 2. Then set `cognito_domain_prefix` (enables the managed login domain and the client's OAuth code
    flow with the CloudFront callback and logout URLs) and `enable_upload_cors = true` in
    `infra/envs/dev`.
-3. Set the API's `allowed_origin` to the `web_app_origin` output (CORS on the API).
-4. **Deploy workflow (protected path):** export the `frontend_build_env` values as `VITE_*`
-   before `npm run build`.
+3. Set the API's `allowed_origin` to the `web_app_origin` output (CORS on the API); it **must
+   equal the web app origin** or the browser cannot read any API answer. It is not wired from
+   `module.web` in dev because that would be a dependency cycle (web CSP <- API origin, API
+   gateway responses <- allowed_origin <- CloudFront domain).
+4. **Deploy workflow (protected path):** write `terraform output -json frontend_build_env` to
+   `config.json` next to `index.html` (Content-Type `application/json`, `Cache-Control: no-cache`,
+   and not removed by `s3 sync --delete`).
 
 Local development against dev needs `http://localhost:5173/auth/callback` added to the client's
 callback URLs; it is not added by default.

@@ -158,6 +158,9 @@ resource "aws_s3_bucket_cors_configuration" "uploads" {
 
   bucket = module.storage.upload_bucket_name
 
+  # No allowed_headers: a fetch of a FormData POST with no custom headers is a
+  # CORS "simple request", so the browser sends no preflight and no header
+  # needs allowing. No expose_headers: the app reads only the status code.
   cors_rule {
     allowed_methods = ["POST"]
     allowed_origins = [module.web.app_origin]

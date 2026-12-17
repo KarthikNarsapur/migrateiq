@@ -678,3 +678,19 @@ def test_function_environment_holds_configuration_only() -> None:
         API / "lambda.tf"
     ).read_text(encoding="utf-8")
     assert "xray" not in lambda_code.lower() or "Active" in lambda_code
+
+
+def test_gateway_errors_expose_the_correlation_id_and_retry_after_to_the_app() -> None:
+    code = (API / "api.tf").read_text(encoding="utf-8")
+    for name in ("client_error", "server_error"):
+        start = code.index(f'resource "aws_api_gateway_gateway_response" "{name}"')
+        block = code[start : code.index("\n}\n", start)]
+        assert "response_parameters = local.gateway_error_headers" in block, name
+    headers = code[code.index("gateway_error_headers = merge(") :]
+    headers = headers[: headers.index("\n  )\n")]
+    assert '"gatewayresponse.header.X-Correlation-Id" = "context.requestId"' in headers
+    assert "'X-Correlation-Id, Retry-After'" in headers
+    allow_origin = (
+        '"gatewayresponse.header.Access-Control-Allow-Origin"   = "\'${var.allowed_origin}\'"'
+    )
+    assert allow_origin in headers

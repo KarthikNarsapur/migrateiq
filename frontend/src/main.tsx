@@ -2,44 +2,28 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App";
-import { ConfigError, loadConfig, type AppConfig } from "./config";
+import { loadAppConfig } from "./startup";
+import { finishRedirect } from "./auth/callback";
 import { completeSignIn } from "./auth/oauth";
 import { CALLBACK_PATH } from "./router";
 
-function showConfigError(root: HTMLElement, error: ConfigError): void {
-  // Plain DOM text: no React needed to say the build is misconfigured.
-  const main = document.createElement("main");
-  const heading = document.createElement("h1");
-  heading.textContent = "MigrateIQ is not configured";
-  const detail = document.createElement("p");
-  detail.textContent = `${error.variable} is missing or invalid in this build.`;
-  main.append(heading, detail);
-  root.replaceChildren(main);
-}
-
 async function boot(root: HTMLElement): Promise<void> {
-  let config: AppConfig;
-  try {
-    config = loadConfig(import.meta.env);
-  } catch (error) {
-    if (error instanceof ConfigError) {
-      showConfigError(root, error);
-      return;
-    }
-    throw error;
-  }
+  // Take the authorization code out of the address bar before anything else runs, including
+  // the configuration fetch. finishRedirect works from the captured URL.
+  const callbackHref = window.location.pathname === CALLBACK_PATH ? window.location.href : null;
+  if (callbackHref !== null) window.history.replaceState(null, "", "/");
 
-  let signInError: unknown = null;
-  if (window.location.pathname === CALLBACK_PATH) {
-    let next = "/";
-    try {
-      next = await completeSignIn(config, window.location.href);
-    } catch (error) {
-      signInError = error;
-    }
-    // Take the code and state out of the address bar and history either way.
-    window.history.replaceState(null, "", next);
-  }
+  const config = await loadAppConfig(root, import.meta.env, window.location.origin);
+  if (config === null) return;
+
+  const signInError =
+    callbackHref === null
+      ? null
+      : await finishRedirect(config, {
+          href: callbackHref,
+          replaceUrl: (path) => window.history.replaceState(null, "", path),
+          complete: completeSignIn,
+        });
 
   createRoot(root).render(
     <StrictMode>

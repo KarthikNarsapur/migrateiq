@@ -46,6 +46,7 @@ describe("parseUploadTicket", () => {
   it.each([
     ["an upload URL on another origin", { upload: { url: "https://evil.example.com/", fields: {} } }, {}],
     ["an http upload URL", { upload: { url: "http://example-uploads.s3.ap-south-1.amazonaws.com/", fields: {} } }, {}],
+    ["credentials in the upload URL", { upload: { url: `${config.uploadOrigin.replace("https://", "https://u:p@")}/`, fields: {} } }, {}],
     ["a path on the upload URL", { upload: { url: `${config.uploadOrigin}/other`, fields: {} } }, {}],
     ["a non-UUID assessment id", { assessment_id: "../x" }, {}],
     ["a long expiry", { expires_in: 86400 }, {}],

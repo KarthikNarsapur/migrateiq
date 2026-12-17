@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, SessionExpiredError, apiRequest } from "../src/api/client";
+import { ApiError, MAX_RESPONSE_BYTES, SessionExpiredError, apiRequest, readBody } from "../src/api/client";
 import { clearSession, getSession, setSession } from "../src/auth/tokenStore";
 import { jsonResponse, testConfig } from "./helpers";
 
@@ -85,5 +85,19 @@ describe("apiRequest", () => {
       await expect(apiRequest(config, { method: "GET", path }, fetchMock)).rejects.toThrow("invalid API path");
     }
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("stops reading a body that grows past the limit", async () => {
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(1024 * 1024).fill(0x20));
+      },
+    });
+    await expect(readBody(new Response(stream))).resolves.toBeNull();
+    expect(pulled).toBeLessThanOrEqual(MAX_RESPONSE_BYTES / (1024 * 1024) + 2);
+    await expect(readBody(jsonResponse(200, { a: 1 }))).resolves.toEqual({ a: 1 });
+    await expect(readBody(new Response("not json"))).resolves.toBeNull();
   });
 });

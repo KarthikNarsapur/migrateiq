@@ -5,16 +5,17 @@
  * return a short-lived pre-signed URL"):
  *
  *   GET /assessments/{id}/report/{pdf|csv}
- *        -> 200 {"url": "https://<reports-bucket>.s3.<region>.amazonaws.com/...", "expires_in": <seconds>}
+ *        -> 200 {"url": "https://<reports-bucket>.s3.<region>.amazonaws.com/reports/<tenant>/<id>/<name>.<pdf|csv>?X-Amz-...",
+ *                "expires_in": <seconds, at most 900>}
  *        -> 404 unknown or another tenant's assessment, 410 expired,
  *           503 result not customer presentable (rule 13)
  *
- * When T1-4 lands, check this file against the real handler and adjust only here. Until the
- * route exists, API Gateway answers 403/404 and the UI shows a generic error.
+ * When T1-4 lands, check this file (in particular REPORT_PATH) against the real handler and adjust
+ * only here. Until the route exists, API Gateway answers 403/404 and the UI shows a generic error.
  *
- * The download is opened in a new browsing context with noopener/noreferrer, so this page (and
- * the in-memory session) stays where it is. A top-level navigation is not governed by the CSP's
- * connect-src, so the reports bucket origin does not need to be listed there.
+ * The link must point at exactly the configured reports bucket origin (VITE_REPORTS_ORIGIN), carry
+ * no credentials, and name a key for this assessment and format. A top-level navigation is not
+ * governed by the CSP's connect-src, so the bucket does not need to be listed there.
  */
 
 import type { AppConfig } from "../config";
@@ -23,10 +24,19 @@ import { apiRequest } from "./client";
 
 export type ReportFormat = "pdf" | "csv";
 
-const S3_HOST = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3\.([a-z]{2}(-[a-z]+)+-[0-9])\.amazonaws\.com$/;
 const MAX_URL_LENGTH = 8192;
+const SEGMENT = "[A-Za-z0-9._-]{1,128}";
 
-export function parseReportLink(body: unknown, config: AppConfig): string {
+function reportPath(assessmentId: string, format: ReportFormat): RegExp {
+  return new RegExp(`^/reports/${SEGMENT}/${assessmentId}/${SEGMENT}\\.${format}$`);
+}
+
+export function parseReportLink(
+  body: unknown,
+  config: AppConfig,
+  assessmentId: string,
+  format: ReportFormat,
+): string {
   if (typeof body !== "object" || body === null) throw new UnexpectedResponseError("report");
   const { url, expires_in: expiresIn } = body as Record<string, unknown>;
   if (typeof url !== "string" || url.length > MAX_URL_LENGTH) throw new UnexpectedResponseError("report");
@@ -39,8 +49,15 @@ export function parseReportLink(body: unknown, config: AppConfig): string {
   } catch {
     throw new UnexpectedResponseError("report");
   }
-  const host = S3_HOST.exec(parsed.hostname);
-  if (parsed.protocol !== "https:" || parsed.port !== "" || !host || host[1] !== config.region) {
+  if (
+    parsed.origin !== config.reportsOrigin ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.hash !== "" ||
+    !UUID.test(assessmentId) ||
+    !reportPath(assessmentId, format).test(parsed.pathname) ||
+    !parsed.searchParams.has("X-Amz-Signature")
+  ) {
     throw new UnexpectedResponseError("report");
   }
   return parsed.toString();
@@ -57,9 +74,38 @@ export async function getReportLink(
     method: "GET",
     path: `/assessments/${assessmentId}/report/${format}`,
   });
-  return parseReportLink(response.body, config);
+  return parseReportLink(response.body, config, assessmentId, format);
 }
 
-export function openDownload(url: string, open: typeof window.open = (...a) => window.open(...a)): void {
-  open(url, "_blank", "noopener,noreferrer");
+export interface DownloadWindowDeps {
+  readonly open: (url: string, target: string) => Window | null;
+  readonly assign: (url: string) => void;
+}
+
+const defaultWindowDeps: DownloadWindowDeps = {
+  open: (url, target) => window.open(url, target),
+  assign: (url) => window.location.assign(url),
+};
+
+/**
+ * Download a report without the popup blocker eating it: the new window is opened synchronously
+ * inside the click handler (a user gesture), its opener link is cut, and its location is set only
+ * once the link has been fetched and checked. If the browser still refuses a window, the current
+ * tab navigates instead; the pre-signed response is an attachment, so the app stays loaded.
+ */
+export async function downloadReport(
+  fetchLink: () => Promise<string>,
+  deps: DownloadWindowDeps = defaultWindowDeps,
+): Promise<void> {
+  const target = deps.open("about:blank", "_blank");
+  if (target !== null) target.opener = null;
+  let url: string;
+  try {
+    url = await fetchLink();
+  } catch (error) {
+    target?.close();
+    throw error;
+  }
+  if (target !== null) target.location.replace(url);
+  else deps.assign(url);
 }

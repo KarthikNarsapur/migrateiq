@@ -103,17 +103,27 @@ output "managed_login_origin" {
   value       = module.auth.managed_login_origin
 }
 
-# Build-time configuration for the frontend (frontend/.env.example). None of
-# these is a secret. Null entries mean the piece does not exist yet.
+# Runtime configuration for the frontend: the deploy workflow writes this map,
+# as is, to /config.json in the web bucket (terraform output -json
+# frontend_build_env). The keys are exactly the ones src/config.ts accepts; any
+# other key makes the app refuse the file. None of these is a secret. A null
+# value means the piece does not exist yet, and the app shows its configuration
+# error page until it does.
+# The API only answers the browser if var.allowed_origin equals web_app_origin.
+# It cannot be wired from module.web here: the web CSP takes the API origin and
+# the API's gateway responses (part of its deployment) take allowed_origin,
+# so wiring both ways is a dependency cycle. Pass it as -var allowed_origin.
 output "frontend_build_env" {
-  description = "VITE_* values for building the frontend against this environment."
+  description = "Frontend runtime configuration (config.json). The API's allowed_origin must equal web_app_origin."
   value = {
-    VITE_API_BASE_URL         = one(module.api[*].api_invoke_url)
-    VITE_COGNITO_DOMAIN       = local.cognito_origin == "" ? null : local.cognito_origin
-    VITE_COGNITO_CLIENT_ID    = module.auth.user_pool_client_id
-    VITE_COGNITO_USER_POOL_ID = module.auth.user_pool_id
-    VITE_AWS_REGION           = var.aws_region
-    VITE_REDIRECT_URI         = "${module.web.app_origin}/auth/callback"
-    VITE_UPLOAD_ORIGIN        = local.upload_origin
+    apiBaseUrl    = one(module.api[*].api_invoke_url)
+    cognitoDomain = local.cognito_origin == "" ? null : local.cognito_origin
+    clientId      = module.auth.user_pool_client_id
+    userPoolId    = module.auth.user_pool_id
+    region        = var.aws_region
+    redirectUri   = "${module.web.app_origin}/auth/callback"
+    logoutUri     = "${module.web.app_origin}/"
+    uploadOrigin  = local.upload_origin
+    reportsOrigin = "https://${module.storage.reports_bucket_name}.s3.${var.aws_region}.amazonaws.com"
   }
 }

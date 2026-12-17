@@ -8,6 +8,7 @@ export const VALID_ENV = {
   VITE_AWS_REGION: "ap-south-1",
   VITE_REDIRECT_URI: "https://d1234example.cloudfront.net/auth/callback",
   VITE_UPLOAD_ORIGIN: "https://example-uploads.s3.ap-south-1.amazonaws.com",
+  VITE_REPORTS_ORIGIN: "https://example-reports.s3.ap-south-1.amazonaws.com",
 } as const;
 
 export function testConfig(): AppConfig {

@@ -158,11 +158,13 @@ class TestResponses:
         assert headers["Cache-Control"] == "no-store"
         assert headers["X-Content-Type-Options"] == "nosniff"
         assert headers["Access-Control-Allow-Origin"] == ORIGIN
+        assert headers["Access-Control-Expose-Headers"] == "X-Correlation-Id, Retry-After"
         assert headers["Vary"] == "Origin"
 
     def test_no_cors_header_without_settings(self) -> None:
         response = json_response(200, {}, None)
         assert "Access-Control-Allow-Origin" not in response["headers"]
+        assert "Access-Control-Expose-Headers" not in response["headers"]
 
     def test_service_unavailable_asks_the_client_to_retry(self) -> None:
         response = error_response(ServiceUnavailableError("x"), api_event())

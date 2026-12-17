@@ -43,6 +43,10 @@ describe("loadConfig", () => {
     ["VITE_UPLOAD_ORIGIN", "https://example-uploads.s3.us-east-1.amazonaws.com"],
     ["VITE_UPLOAD_ORIGIN", "https://example-uploads.s3.ap-south-1.amazonaws.com/"],
     ["VITE_UPLOAD_ORIGIN", "https://evil.example.com"],
+    ["VITE_REPORTS_ORIGIN", "https://example-reports.s3.amazonaws.com"],
+    ["VITE_REPORTS_ORIGIN", "https://example-reports.s3.us-east-1.amazonaws.com"],
+    ["VITE_REPORTS_ORIGIN", "https://example-reports.s3.ap-south-1.amazonaws.com:8443"],
+    ["VITE_REPORTS_ORIGIN", "https://evil.example.com"],
   ])("rejects %s = %s", (name, value) => {
     expect(() => loadConfig(withEnv({ [name]: value }))).toThrow(ConfigError);
   });

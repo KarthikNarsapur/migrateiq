@@ -59,13 +59,35 @@ function retryAfter(header: string | null): number | null {
   return Math.min(Number(header), 60);
 }
 
-async function readBody(response: Response): Promise<unknown> {
+/** The body as JSON, read in chunks and abandoned as soon as it exceeds MAX_RESPONSE_BYTES. */
+export async function readBody(response: Response): Promise<unknown> {
   const declared = Number(response.headers.get("Content-Length") ?? "0");
-  if (declared > MAX_RESPONSE_BYTES) return null;
-  const text = await response.text();
-  if (text.length > MAX_RESPONSE_BYTES || text === "") return null;
+  if (declared > MAX_RESPONSE_BYTES || response.body === null) {
+    await response.body?.cancel();
+    return null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_RESPONSE_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (total === 0) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
   } catch {
     return null;
   }

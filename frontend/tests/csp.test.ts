@@ -55,6 +55,7 @@ describe("CSP in infra/modules/web", () => {
     expect(directives.get("object-src")).toBe("'none'");
     expect(directives.get("frame-ancestors")).toBe("'none'");
     expect(directives.get("base-uri")).toBe("'self'");
+    expect(directives.get("form-action")).toBe("'self'");
   });
 
   it("builds connect-src from 'self' and the API, upload and Cognito origins", () => {
@@ -132,6 +133,12 @@ describe("built index.html against the CSP", () => {
     expect(html).not.toMatch(/\sstyle\s*=/i);
     expect(html).not.toMatch(/\son[a-z]+\s*=/i);
     expect(html).not.toMatch(/javascript:/i);
+  });
+
+  it("sends no Referer, matching the CloudFront Referrer-Policy", () => {
+    expect(html).toMatch(/<meta name="referrer" content="no-referrer"/);
+    const policy = readFileSync(join(INFRA, "modules", "web", "cloudfront.tf"), "utf8");
+    expect(policy).toMatch(/referrer_policy\s*=\s*"no-referrer"/);
   });
 
   it("loads nothing from another origin", () => {

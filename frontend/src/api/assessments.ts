@@ -96,7 +96,14 @@ export function parseUploadTicket(
   } catch {
     throw new UnexpectedResponseError("upload-url");
   }
-  if (parsed.origin !== config.uploadOrigin || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+  if (
+    parsed.origin !== config.uploadOrigin ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search ||
+    parsed.hash
+  ) {
     throw new UnexpectedResponseError("upload-url");
   }
   if (!isRecord(fields)) throw new UnexpectedResponseError("upload-url");

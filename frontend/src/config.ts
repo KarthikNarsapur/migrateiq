@@ -1,5 +1,9 @@
 /**
- * Build-time configuration (Vite `VITE_*` variables), validated once at startup.
+ * App configuration, validated once at startup. It comes from build-time Vite `VITE_*` variables
+ * when they are present (local development), otherwise from `/config.json` on the app's own
+ * origin, which the deploy workflow writes from `terraform output -json frontend_build_env`
+ * (the build job has no AWS access, so it cannot bake the values in). Both sources go through
+ * the same strict validator.
  *
  * Nothing here is a secret: the client has no secret, and every value ends up in the public
  * bundle. Validation is strict so that a typo fails loudly on the first page load instead of
@@ -23,6 +27,8 @@ export interface AppConfig {
   readonly logoutUri: string;
   /** Origin that pre-signed uploads must be posted to. */
   readonly uploadOrigin: string;
+  /** Origin of the reports bucket that pre-signed report downloads must point at. */
+  readonly reportsOrigin: string;
 }
 
 export class ConfigError extends Error {
@@ -38,78 +44,112 @@ const REGION = /^[a-z]{2}(-[a-z]+)+-[0-9]$/;
 const CLIENT_ID = /^[a-z0-9]{1,128}$/;
 const USER_POOL_ID = /^([a-z]{2}(-[a-z]+)+-[0-9])_[A-Za-z0-9]{1,55}$/;
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
-const UPLOAD_HOST = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3\.([a-z]{2}(-[a-z]+)+-[0-9])\.amazonaws\.com$/;
+const S3_HOST = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3\.([a-z]{2}(-[a-z]+)+-[0-9])\.amazonaws\.com$/;
 
-function read(env: Env, name: string): string {
-  const value = env[name];
-  if (typeof value !== "string" || value.trim() !== value || value === "") {
-    throw new ConfigError(name);
-  }
-  return value;
+/** The fields both sources provide, named as in config.json. */
+export const RUNTIME_CONFIG_KEYS = [
+  "apiBaseUrl",
+  "cognitoDomain",
+  "clientId",
+  "userPoolId",
+  "region",
+  "redirectUri",
+  "logoutUri",
+  "uploadOrigin",
+  "reportsOrigin",
+] as const;
+type Field = (typeof RUNTIME_CONFIG_KEYS)[number];
+type RawConfig = Readonly<Record<Field, unknown>>;
+
+/** VITE_* variable for each field. logoutUri is derived from the redirect URI at build time. */
+const ENV_NAMES: Readonly<Record<Exclude<Field, "logoutUri">, string>> = {
+  apiBaseUrl: "VITE_API_BASE_URL",
+  cognitoDomain: "VITE_COGNITO_DOMAIN",
+  clientId: "VITE_COGNITO_CLIENT_ID",
+  userPoolId: "VITE_COGNITO_USER_POOL_ID",
+  region: "VITE_AWS_REGION",
+  redirectUri: "VITE_REDIRECT_URI",
+  uploadOrigin: "VITE_UPLOAD_ORIGIN",
+  reportsOrigin: "VITE_REPORTS_ORIGIN",
+};
+
+interface Rules {
+  /** How a field is named in an error. */
+  readonly name: (field: Field) => string;
+  /** http://localhost is allowed only for local development builds. */
+  readonly allowLocalhost: boolean;
 }
 
 function isLocalhost(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1";
 }
 
-function parseUrl(name: string, value: string): URL {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new ConfigError(name);
-  }
-  const secure = url.protocol === "https:" || (url.protocol === "http:" && isLocalhost(url));
-  if (!secure || url.username || url.password || url.search || url.hash) {
-    throw new ConfigError(name);
-  }
-  if (!isLocalhost(url) && !HOST.test(url.hostname)) {
-    throw new ConfigError(name);
-  }
-  return url;
-}
+function validate(raw: RawConfig, rules: Rules): AppConfig {
+  const fail = (field: Field): never => {
+    throw new ConfigError(rules.name(field));
+  };
+  const str = (field: Field): string => {
+    const value = raw[field];
+    if (typeof value !== "string" || value.trim() !== value || value === "" || value.length > 2048) {
+      return fail(field);
+    }
+    return value;
+  };
+  const url = (field: Field): URL => {
+    const value = str(field);
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      return fail(field);
+    }
+    const local = rules.allowLocalhost && isLocalhost(parsed);
+    const secure = parsed.protocol === "https:" || (parsed.protocol === "http:" && local);
+    if (!secure || parsed.username || parsed.password || parsed.search || parsed.hash) fail(field);
+    if (!local && !HOST.test(parsed.hostname)) fail(field);
+    return parsed;
+  };
+  /** An origin only: scheme, host and optional port, no path (a bare "/" is not allowed either). */
+  const origin = (field: Field): URL => {
+    const parsed = url(field);
+    if (str(field) !== parsed.origin) fail(field);
+    return parsed;
+  };
 
-/** An origin only: scheme, host and optional port, no path (a bare "/" is not allowed either). */
-function parseOrigin(name: string, value: string): URL {
-  const url = parseUrl(name, value);
-  if (value !== url.origin) {
-    throw new ConfigError(name);
-  }
-  return url;
-}
+  const region = str("region");
+  if (!REGION.test(region)) fail("region");
 
-export function loadConfig(env: Env): AppConfig {
-  const region = read(env, "VITE_AWS_REGION");
-  if (!REGION.test(region)) throw new ConfigError("VITE_AWS_REGION");
+  /** An https regional virtual-host S3 bucket origin in the app's region. */
+  const s3Origin = (field: Field): URL => {
+    const parsed = origin(field);
+    const match = S3_HOST.exec(parsed.hostname);
+    if (parsed.protocol !== "https:" || parsed.port !== "" || !match || match[1] !== region) fail(field);
+    return parsed;
+  };
 
-  const apiRaw = read(env, "VITE_API_BASE_URL");
-  const api = parseUrl("VITE_API_BASE_URL", apiRaw);
-  if (api.protocol !== "https:" && !isLocalhost(api)) throw new ConfigError("VITE_API_BASE_URL");
-  if (apiRaw.endsWith("/") || `${api.origin}${api.pathname}` !== apiRaw) {
-    throw new ConfigError("VITE_API_BASE_URL");
-  }
+  const apiRaw = str("apiBaseUrl");
+  const api = url("apiBaseUrl");
+  if (apiRaw.endsWith("/") || `${api.origin}${api.pathname}` !== apiRaw) fail("apiBaseUrl");
 
-  const cognitoDomain = parseOrigin("VITE_COGNITO_DOMAIN", read(env, "VITE_COGNITO_DOMAIN"));
-  if (cognitoDomain.protocol !== "https:") throw new ConfigError("VITE_COGNITO_DOMAIN");
+  const cognitoDomain = origin("cognitoDomain");
+  if (cognitoDomain.protocol !== "https:") fail("cognitoDomain");
 
-  const clientId = read(env, "VITE_COGNITO_CLIENT_ID");
-  if (!CLIENT_ID.test(clientId)) throw new ConfigError("VITE_COGNITO_CLIENT_ID");
+  const clientId = str("clientId");
+  if (!CLIENT_ID.test(clientId)) fail("clientId");
 
-  const userPoolId = read(env, "VITE_COGNITO_USER_POOL_ID");
+  const userPoolId = str("userPoolId");
   const pool = USER_POOL_ID.exec(userPoolId);
-  if (!pool || pool[1] !== region) throw new ConfigError("VITE_COGNITO_USER_POOL_ID");
+  if (!pool || pool[1] !== region) fail("userPoolId");
 
-  const redirectRaw = read(env, "VITE_REDIRECT_URI");
-  const redirect = parseUrl("VITE_REDIRECT_URI", redirectRaw);
-  if (redirect.href !== redirectRaw || redirect.pathname === "/") {
-    throw new ConfigError("VITE_REDIRECT_URI");
-  }
+  const redirect = url("redirectUri");
+  if (redirect.href !== str("redirectUri") || redirect.pathname === "/") fail("redirectUri");
 
-  const upload = parseOrigin("VITE_UPLOAD_ORIGIN", read(env, "VITE_UPLOAD_ORIGIN"));
-  const uploadMatch = UPLOAD_HOST.exec(upload.hostname);
-  if (upload.protocol !== "https:" || !uploadMatch || uploadMatch[1] !== region) {
-    throw new ConfigError("VITE_UPLOAD_ORIGIN");
-  }
+  // Sign-out returns to the app root, on the same origin as the sign-in callback.
+  const logout = url("logoutUri");
+  if (str("logoutUri") !== `${redirect.origin}/` || logout.href !== `${redirect.origin}/`) fail("logoutUri");
+
+  const upload = s3Origin("uploadOrigin");
+  const reports = s3Origin("reportsOrigin");
 
   return Object.freeze({
     apiBaseUrl: apiRaw,
@@ -120,7 +160,93 @@ export function loadConfig(env: Env): AppConfig {
     region,
     issuer: `https://cognito-idp.${region}.amazonaws.com/${userPoolId}`,
     redirectUri: redirect.href,
-    logoutUri: `${redirect.origin}/`,
+    logoutUri: logout.href,
     uploadOrigin: upload.origin,
+    reportsOrigin: reports.origin,
   });
+}
+
+/** Configuration from build-time VITE_* variables. */
+export function loadConfig(env: Env): AppConfig {
+  const raw: Record<Field, unknown> = {
+    apiBaseUrl: env[ENV_NAMES.apiBaseUrl],
+    cognitoDomain: env[ENV_NAMES.cognitoDomain],
+    clientId: env[ENV_NAMES.clientId],
+    userPoolId: env[ENV_NAMES.userPoolId],
+    region: env[ENV_NAMES.region],
+    redirectUri: env[ENV_NAMES.redirectUri],
+    logoutUri: undefined,
+    uploadOrigin: env[ENV_NAMES.uploadOrigin],
+    reportsOrigin: env[ENV_NAMES.reportsOrigin],
+  };
+  const redirect = raw.redirectUri;
+  try {
+    if (typeof redirect === "string") raw.logoutUri = `${new URL(redirect).origin}/`;
+  } catch {
+    // Reported as an invalid redirect URI below.
+  }
+  return validate(raw, {
+    name: (field) => (field === "logoutUri" ? ENV_NAMES.redirectUri : ENV_NAMES[field]),
+    allowLocalhost: true,
+  });
+}
+
+/** True when this build carries VITE_* configuration (local development). */
+export function hasBuildConfig(env: Env): boolean {
+  return Object.values(ENV_NAMES).some((name) => env[name] !== undefined && env[name] !== "");
+}
+
+export const RUNTIME_CONFIG_PATH = "/config.json";
+const MAX_RUNTIME_CONFIG_BYTES = 16 * 1024;
+
+/**
+ * Validate the parsed /config.json. Exactly the known keys, string values, https only, and the
+ * sign-in URLs must belong to the origin the app is actually served from.
+ */
+export function parseRuntimeConfig(value: unknown, appOrigin: string): AppConfig {
+  const name = (field: Field): string => `config.json ${field}`;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ConfigError("config.json");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!(RUNTIME_CONFIG_KEYS as readonly string[]).includes(key)) throw new ConfigError("config.json");
+  }
+  const raw = Object.fromEntries(RUNTIME_CONFIG_KEYS.map((f) => [f, record[f]])) as RawConfig;
+  const config = validate(raw, { name, allowLocalhost: false });
+  if (new URL(config.redirectUri).origin !== appOrigin) throw new ConfigError(name("redirectUri"));
+  return config;
+}
+
+/** Build-time configuration if present, otherwise /config.json from the app's own origin. */
+export async function resolveConfig(
+  env: Env,
+  appOrigin: string,
+  fetchImpl: typeof fetch = (...args) => window.fetch(...args),
+): Promise<AppConfig> {
+  if (hasBuildConfig(env)) return loadConfig(env);
+  let response: Response;
+  try {
+    response = await fetchImpl(RUNTIME_CONFIG_PATH, {
+      method: "GET",
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+    });
+  } catch {
+    throw new ConfigError("config.json");
+  }
+  // CloudFront answers a missing object with index.html and a 200, so the type matters.
+  const type = response.headers.get("Content-Type") ?? "";
+  if (!response.ok || !/^application\/json(;|$)/i.test(type)) throw new ConfigError("config.json");
+  const text = await response.text();
+  if (text.length > MAX_RUNTIME_CONFIG_BYTES) throw new ConfigError("config.json");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ConfigError("config.json");
+  }
+  return parseRuntimeConfig(parsed, appOrigin);
 }

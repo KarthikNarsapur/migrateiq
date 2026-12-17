@@ -46,7 +46,7 @@ variable "upload_origin" {
 }
 
 variable "cognito_origin" {
-  description = "Origin of the Cognito hosted UI or identity provider, for example https://migrateiq-dev.auth.ap-south-1.amazoncognito.com. Added to connect-src and form-action only when set. Empty by default, because the app signs in through the Cognito API origin named in api_origin or not at all."
+  description = "Origin of the Cognito hosted UI or identity provider, for example https://migrateiq-dev.auth.ap-south-1.amazoncognito.com. Added to connect-src only when set (the token exchange is a fetch; sign-in itself is a navigation). Empty by default, because the app signs in through the Cognito API origin named in api_origin or not at all."
   type        = string
   default     = ""
 

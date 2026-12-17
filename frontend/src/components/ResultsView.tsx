@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AppConfig } from "../config";
 import type { AssessmentResult, Cell } from "../api/assessments";
-import { getReportLink, openDownload, type ReportFormat } from "../api/reports";
+import { downloadReport, getReportLink, type ReportFormat } from "../api/reports";
 import { ErrorNotice } from "./ErrorNotice";
 
 const PAGE_SIZE = 100;
@@ -66,7 +66,8 @@ export function ResultsView({
     setError(null);
     setDownloading(format);
     try {
-      openDownload(await getReportLink(config, assessmentId, format));
+      // downloadReport opens its window before its first await, inside this click's user gesture.
+      await downloadReport(() => getReportLink(config, assessmentId, format));
     } catch (caught) {
       setError(caught);
     } finally {

@@ -87,7 +87,7 @@ Acceptance: a fixture-priced result cannot produce a report; a formula-like cell
 cross-tenant download attempt returns 404.
 
 **T1-5 Frontend.**
-React, Vite, TypeScript. Cognito sign-in with ID tokens and MFA. Screens: upload (pre-signed PUT),
+React, Vite, TypeScript. Cognito sign-in with ID tokens and MFA. Screens: upload (pre-signed POST),
 start, status polling, results, report download. Strict CSP with no inline scripts and no third-party
 scripts; the API origin comes from build-time configuration. Static build output only.
 Acceptance: `npm run lint`, `npm test` and `npm run build` pass; no token is written to `localStorage`;
