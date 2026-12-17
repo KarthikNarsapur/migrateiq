@@ -26,6 +26,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from migrateiq.core.inventory import Environment, Server
+from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
     Architecture,
     Category,
@@ -136,6 +137,8 @@ class SizingReport:
     pricing_source: str
     region: str
     options: SizingOptions
+    # Set from the provider's type, never from the source string (CLAUDE.md rule 13).
+    presentable: bool = False
 
     @property
     def sized_on_allocated_count(self) -> int:
@@ -335,7 +338,11 @@ def size_servers(
     catalogue = _Catalogue(provider)
     results = tuple(_size(server, catalogue, settings) for server in servers)
     return SizingReport(
-        results=results, pricing_source=provider.source, region=provider.region, options=settings
+        results=results,
+        pricing_source=provider.source,
+        region=provider.region,
+        options=settings,
+        presentable=isinstance(provider, SnapshotPricingProvider) and provider.presentable,
     )
 
 

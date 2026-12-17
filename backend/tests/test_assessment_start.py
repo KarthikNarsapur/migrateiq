@@ -629,6 +629,23 @@ class TestBudgetAndPricing:
         assert item_of(api_env, "tenant-a", assessment)["status"] == "UPLOAD_PENDING"
         assert "GetObject" not in api_env.calls.operations
 
+    def test_a_snapshot_that_expires_mid_request_is_a_503_and_stores_nothing(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from migrateiq.core.price_snapshot import SnapshotRefusedError
+
+        class Expiring(StaticProvider):
+            def assert_fresh(self) -> None:
+                raise SnapshotRefusedError("pricing snapshot is stale")
+
+        instance = Expiring()
+        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: instance)
+        assessment = pending_csv(api_env)
+        response = start("tenant-a", assessment.assessment_id)
+        assert response["statusCode"] == 503
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "UPLOAD_PENDING"
+        assert api_env.s3.list_objects_v2(Bucket=REPORTS_BUCKET).get("KeyCount", 0) == 0
+
     def test_a_missing_price_for_every_server_still_completes_as_incomplete(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:

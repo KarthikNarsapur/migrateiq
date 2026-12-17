@@ -29,10 +29,16 @@ from botocore.exceptions import ClientError
 
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.deadline import Deadline
-from migrateiq.common.errors import InternalError, NotFoundError, TenantIsolationError
+from migrateiq.common.errors import (
+    InternalError,
+    NotFoundError,
+    ServiceUnavailableError,
+    TenantIsolationError,
+)
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
 from migrateiq.core import inventory
+from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import PricingProvider
 from migrateiq.core.sizing import ServerSizing, SizingReport, size_servers
 from migrateiq.core.tco import TcoResult, compute_tco
@@ -62,6 +68,16 @@ _PENDING = {"status": "PENDING"}
 class Outcome:
     status_code: int
     body: dict[str, Any]
+
+
+def _require_fresh_prices(provider: PricingProvider) -> None:
+    """A snapshot that expired while the request ran must not price anything."""
+    check = getattr(provider, "assert_fresh", None)
+    if callable(check):
+        try:
+            check()
+        except SnapshotRefusedError as error:
+            raise ServiceUnavailableError("pricing_provider_not_available") from error
 
 
 def _now() -> str:
@@ -272,6 +288,7 @@ def start_assessment(
         logger.warning("assessment_invalid", error_count=len(parsed.errors))
         return _settle(repo, sk, AssessmentStatus.INVALID, {"error_codes": _error_codes(parsed)})
 
+    _require_fresh_prices(provider)
     report: SizingReport = size_servers(parsed.servers, provider)
     tco = compute_tco(request.current_monthly_cost, report)
     document = {

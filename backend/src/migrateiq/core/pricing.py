@@ -186,9 +186,14 @@ class JsonPricingProvider:
     def source(self) -> str:
         return FIXTURE_SOURCE
 
+    @property
+    def presentable(self) -> bool:
+        """Fixture prices are never customer-presentable, whatever a caller does."""
+        return False
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        if "source" in cls.__dict__:
+        if "source" in cls.__dict__ or "presentable" in cls.__dict__:
             raise TypeError("the fixture provider's source cannot be overridden")
 
     def __init__(

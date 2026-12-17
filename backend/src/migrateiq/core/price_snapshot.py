@@ -134,6 +134,15 @@ class SnapshotPricingProvider:
         return AWS_PRICE_LIST_SOURCE
 
     @property
+    def presentable(self) -> bool:
+        """True only for a verified snapshot that is still fresh right now."""
+        try:
+            self.assert_fresh()
+        except SnapshotRefusedError:
+            return False
+        return True
+
+    @property
     def generated_at(self) -> datetime:
         return self._generated_at
 
@@ -171,7 +180,14 @@ def parse_snapshot(document: object, *, now: datetime | None = None) -> Snapshot
         return _parse_snapshot(document, now)
     except SnapshotRefusedError:
         raise
-    except (PricingDataError, TypeError, ValueError, KeyError, ArithmeticError) as error:
+    except (
+        PricingDataError,
+        TypeError,
+        ValueError,
+        KeyError,
+        ArithmeticError,
+        RecursionError,
+    ) as error:
         raise SnapshotRefusedError(_GENERIC) from error
 
 
@@ -232,6 +248,6 @@ def load_snapshot(path: Path | str, *, now: datetime | None = None) -> SnapshotP
         document = json.loads(file.read_text(encoding="utf-8"))
     except SnapshotRefusedError:
         raise
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise SnapshotRefusedError("pricing snapshot is missing or unreadable") from error
     return parse_snapshot(document, now=now)

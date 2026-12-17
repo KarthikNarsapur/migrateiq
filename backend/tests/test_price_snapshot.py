@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,10 @@ def _write(tmp_path: Path, document: object) -> Path:
     return path
 
 
+def _realtime_fresh() -> dict[str, Any]:
+    return seal(unsealed(datetime.now(UTC) - timedelta(days=1)))
+
+
 class TestValidSnapshot:
     def test_loads_and_satisfies_the_provider_protocol(self, tmp_path: Path) -> None:
         provider = load_snapshot(_write(tmp_path, sealed()), now=NOW)
@@ -61,7 +65,8 @@ class TestValidSnapshot:
         assert provider.coverage_gaps() == (("x.test", "SYNTHETIC TEST GAP"),)
 
     def test_tco_from_a_valid_snapshot_is_presentable(self) -> None:
-        provider = parse_snapshot(sealed(), now=NOW)
+        provider = parse_snapshot(_realtime_fresh())
+        assert provider.presentable is True
         result = compute_tco("1000", size_servers([server(2, 4)], provider))
         assert result.pricing_source == "aws-price-list"
         assert result.customer_presentable is True
@@ -311,3 +316,41 @@ class TestLoadFile:
         before = copy.deepcopy(document)
         parse_snapshot(document, now=NOW)
         assert document == before
+
+
+class TestPresentableProperty:
+    def test_a_snapshot_that_expires_stops_being_presentable(self) -> None:
+        old = datetime.now(UTC) - MAX_SNAPSHOT_AGE + timedelta(seconds=1)
+        provider = parse_snapshot(seal(unsealed(old)))
+        assert provider.presentable is True
+        import time
+
+        time.sleep(1.2)
+        assert provider.presentable is False
+
+    def test_the_fixture_provider_is_never_presentable_and_cannot_say_otherwise(self) -> None:
+        provider = JsonPricingProvider.from_path(FIXTURE)
+        assert provider.presentable is False
+        with pytest.raises(AttributeError):
+            provider.presentable = True  # type: ignore[misc]
+        with pytest.raises(TypeError):
+
+            class Sneaky(JsonPricingProvider):
+                presentable = True
+
+
+class TestDeepNesting:
+    def test_deeply_nested_json_is_a_generic_refusal(self, tmp_path: Path) -> None:
+        path = tmp_path / "deep.json"
+        path.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+        with pytest.raises(SnapshotRefusedError):
+            load_snapshot(path, now=NOW)
+
+    def test_deeply_nested_document_is_a_generic_refusal(self) -> None:
+        deep: Any = []
+        for _ in range(50_000):
+            deep = [deep]
+        document = sealed()
+        document["coverage_gaps"] = deep
+        with pytest.raises(SnapshotRefusedError):
+            parse_snapshot(document, now=NOW)

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from migrateiq.core.price_snapshot import HASH_KEY, SnapshotRefusedError, parse_snapshot, seal
+from migrateiq.core.price_snapshot import HASH_KEY, parse_snapshot, seal
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_price_snapshot.py"
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
@@ -137,6 +137,66 @@ def test_script_holds_no_secret_or_account_id() -> None:
     assert "AKIA" not in text and "aws_secret" not in text.lower()
 
 
-def test_pure_import_needs_no_boto3(builder: Any) -> None:
-    with pytest.raises(SnapshotRefusedError):
-        parse_snapshot({}, now=NOW)
+def test_importing_the_script_does_not_import_boto3_or_touch_the_network() -> None:
+    import subprocess
+
+    code = (
+        "import importlib.util, sys;"
+        f"s=importlib.util.spec_from_file_location('b', {str(SCRIPT)!r});"
+        "m=importlib.util.module_from_spec(s); s.loader.exec_module(m);"
+        "print('boto3' in sys.modules)"
+    )
+    out = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PYTHONPATH": str(SCRIPT.parents[1] / "backend" / "src")},
+    )
+    assert out.stdout.strip() == "False"
+
+
+def test_conflicting_duplicate_prices_become_a_gap_not_a_guess(builder: Any) -> None:
+    document = build(
+        builder,
+        [
+            product("m6i.large", "Linux", "0.1"),
+            product("m6i.large", "Linux", "0.2"),
+            product("m6i.xlarge", "Linux", "0.2", vcpu="4"),
+            product("m6i.xlarge", "Linux", "0.2", vcpu="4"),  # identical duplicate is fine
+        ],
+    )
+    assert [t["name"] for t in document["instance_types"]] == ["m6i.xlarge"]
+    gaps = {g["item"]: g["reason"] for g in document["coverage_gaps"]}
+    assert gaps["m6i.large"] == "conflicting duplicate prices"
+
+
+def test_memory_with_thousands_separator_parses(builder: Any) -> None:
+    document = build(
+        builder, [product("x2idn.32xlarge", "Linux", "50", vcpu="128", memory="2,048 GiB")]
+    )
+    assert document["instance_types"][0]["memory_gb"] == 2048.0
+
+
+def test_main_writes_and_reverifies_the_file(
+    builder: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document = build(builder, [product("m6i.large", "Linux", "0.1")])
+    document["generated_at"] = "2020-01-01T00:00:00Z"  # makes the post-write load fail (stale)
+    monkeypatch.setattr(builder, "fetch_and_build", lambda profile: document)
+    out = tmp_path / "snap.json"
+    assert builder.main(["--output", str(out)]) == 1
+    assert not out.exists()
+
+
+def test_main_success_path(builder: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fresh = builder.build_document(
+        [product("m6i.large", "Linux", "0.1")],
+        [STORAGE],
+        price_list_version="v1",
+        now=datetime.now(UTC),
+    )
+    monkeypatch.setattr(builder, "fetch_and_build", lambda profile: fresh)
+    out = tmp_path / "snap.json"
+    assert builder.main(["--output", str(out)]) == 0
+    assert out.exists()

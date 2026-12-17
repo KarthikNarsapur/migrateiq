@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 from migrateiq.core.price_snapshot import (  # noqa: E402
     SCHEMA_VERSION,
     SnapshotRefusedError,
+    load_snapshot,
     parse_snapshot,
     seal,
 )
@@ -92,13 +93,14 @@ def build_document(
     """
     instances: dict[str, dict[str, Any]] = {}
     gaps: dict[str, str] = {}
+    conflicts: set[tuple[str, str]] = set()
     for product in products:
         attributes = product.get("product", {}).get("attributes", {})
         if not _is_plain_shared_ec2(attributes):
             continue
         name = attributes.get("instanceType", "")
         match = _NAME.fullmatch(name)
-        memory = _MEMORY.fullmatch(attributes.get("memory", ""))
+        memory = _MEMORY.fullmatch(attributes.get("memory", "").replace(",", ""))
         vcpu = attributes.get("vcpu", "")
         if not match or not memory or not vcpu.isdigit():
             gaps.setdefault(_safe(name), "unparseable product attributes")
@@ -125,7 +127,15 @@ def build_document(
                 "prices": {},
             },
         )
+        previous = entry["prices"].get(os_key)
+        if previous is not None and previous["on_demand_hourly"] != usd:
+            conflicts.add((name, os_key))
         entry["prices"][os_key] = {"on_demand_hourly": usd}
+
+    for name, _os_key in sorted(conflicts):
+        # Conflicting duplicate products: do not guess which one is right.
+        gaps[name] = "conflicting duplicate prices"
+        instances.pop(name, None)
 
     for name in sorted(instances):
         if "linux" not in instances[name]["prices"]:
@@ -243,6 +253,12 @@ def main(argv: list[str] | None = None) -> int:
         print("The snapshot failed its own verification; nothing was written.", file=sys.stderr)
         return 1
     args.output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    try:
+        load_snapshot(args.output)  # what was written must load exactly as production loads it
+    except SnapshotRefusedError:
+        args.output.unlink(missing_ok=True)
+        print("The written snapshot failed verification and was removed.", file=sys.stderr)
+        return 1
     shown = args.output.relative_to(ROOT) if args.output.is_relative_to(ROOT) else args.output
     print(f"Wrote {shown}")
     print(f"  instance types: {len(document['instance_types'])}")
