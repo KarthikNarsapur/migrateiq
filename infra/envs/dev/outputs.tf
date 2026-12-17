@@ -52,3 +52,8 @@ output "app_table_kms_key_arn" {
   description = "ARN of the customer managed key for the application DynamoDB table."
   value       = module.data.kms_key_arn
 }
+
+output "scan_protection_plan_id" {
+  description = "ID of the GuardDuty malware protection plan for the uploads bucket."
+  value       = module.scan.protection_plan_id
+}
