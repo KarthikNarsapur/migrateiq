@@ -718,6 +718,9 @@ def _read_vinfo(
         found: list[int] = []
         for alias in spec.aliases:
             normalised = _normalise_header(alias)
+            if header.count(normalised) > 1:
+                # Same as the CSV parser: an ambiguous header is rejected, never guessed.
+                return _file_error("duplicate_columns", cells_visited=visited)
             if normalised in header:
                 found.append(header.index(normalised))
         positions[name] = found
