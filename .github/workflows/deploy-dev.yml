@@ -1,0 +1,245 @@
+name: deploy-dev
+
+# Deploys main to the dev environment: builds the Lambda package, uploads it to
+# the artifact bucket, applies the dev stack with that exact object version and
+# publishes the frontend. It replaces terraform-apply.yml: applying the dev
+# stack without the lambda_artifact_* values would destroy the API module.
+#
+# pull_request_target is intentionally not used. The apply role trusts the main
+# branch subject only, so this job must not set `environment:` (a job with an
+# environment gets a different subject and cannot assume the role). Production
+# gets its own environment-scoped role and workflow.
+#
+# Third-party code (pip and npm dependencies) is installed and built BEFORE the
+# AWS role is assumed, so no build step runs with AWS credentials in its
+# environment. No stored AWS keys: OIDC only.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/src/**"
+      - "backend/requirements-runtime.txt"
+      - "scripts/package_lambda.py"
+      - "frontend/**"
+      - "infra/envs/dev/**"
+      - "infra/modules/**"
+      - ".github/workflows/deploy-dev.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+env:
+  TERRAFORM_VERSION: "1.15.5" # Must match required_version in infra/envs/dev/versions.tf
+  AWS_REGION: ap-south-1
+
+jobs:
+  deploy-dev:
+    name: deploy dev
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # Required to assume the apply role through OIDC.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # --- Build, with no AWS credentials ------------------------------------
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build Lambda package
+        run: |
+          set -euo pipefail
+          python scripts/package_lambda.py --output "$RUNNER_TEMP/lambda.zip" > "$RUNNER_TEMP/lambda.sha256"
+          {
+            echo "### Lambda package"
+            echo
+            echo "sha256: \`$(cat "$RUNNER_TEMP/lambda.sha256")\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Detect frontend
+        id: frontend
+        run: |
+          if [ -f frontend/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::frontend/package.json not found; skipping the frontend build and publish."
+          fi
+
+      - name: Set up Node
+        if: ${{ steps.frontend.outputs.present == 'true' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      # Lifecycle scripts are off: the build needs none, and a dependency's
+      # install script must not run on the runner that later publishes the site.
+      - name: Build frontend
+        if: ${{ steps.frontend.outputs.present == 'true' }}
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run build
+
+      # --- Deploy, with the apply role ---------------------------------------
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Assume apply role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform init
+        working-directory: infra/envs/dev
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_STATE_KMS_KEY_ARN: ${{ vars.TF_STATE_KMS_KEY_ARN }}
+        run: |
+          terraform init -input=false -lockfile=readonly \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="kms_key_id=${TF_STATE_KMS_KEY_ARN}"
+
+      - name: Terraform validate
+        working-directory: infra/envs/dev
+        run: terraform validate
+
+      # The artifact bucket must exist before the package can be uploaded, and
+      # the API module needs the uploaded object. So the bucket (and what it
+      # depends on) is applied first. This is idempotent and a no-op after the
+      # first run.
+      - name: Apply artifact bucket
+        working-directory: infra/envs/dev
+        run: |
+          set -euo pipefail
+          terraform plan -input=false -no-color -target=module.artifacts -out=artifacts.tfplan
+          terraform apply -input=false -no-color artifacts.tfplan
+
+      # The key holds the commit, so every deploy is a new object and the S3
+      # version ID pins exactly what Terraform deploys.
+      - name: Upload Lambda package
+        id: upload
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::${account_id}"
+          bucket="migrateiq-dev-artifacts-${account_id}-${AWS_REGION}"
+          key="lambda/${GIT_SHA}/lambda.zip"
+          version_id="$(aws s3api put-object \
+            --bucket "$bucket" \
+            --key "$key" \
+            --body "$RUNNER_TEMP/lambda.zip" \
+            --checksum-algorithm SHA256 \
+            --query VersionId --output text)"
+          if [ -z "$version_id" ] || [ "$version_id" = "None" ]; then
+            echo "::error::The artifact bucket did not return a version ID; versioning must be enabled."
+            exit 1
+          fi
+          echo "::add-mask::${version_id}"
+          {
+            echo "bucket=${bucket}"
+            echo "key=${key}"
+            echo "version=${version_id}"
+          } >> "$GITHUB_OUTPUT"
+
+      # The saved plan stays on the runner. It is not uploaded as an artifact
+      # because plan files can contain sensitive values.
+      - name: Terraform plan
+        working-directory: infra/envs/dev
+        env:
+          ARTIFACT_BUCKET: ${{ steps.upload.outputs.bucket }}
+          ARTIFACT_KEY: ${{ steps.upload.outputs.key }}
+          ARTIFACT_VERSION: ${{ steps.upload.outputs.version }}
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color -out=tfplan \
+            -var="lambda_artifact_bucket=${ARTIFACT_BUCKET}" \
+            -var="lambda_artifact_key=${ARTIFACT_KEY}" \
+            -var="lambda_artifact_version=${ARTIFACT_VERSION}" \
+            | tee "$RUNNER_TEMP/plan.txt"
+
+      - name: Write plan to job summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Terraform plan (dev)"
+            echo
+            if [ -f "$RUNNER_TEMP/plan.txt" ]; then
+              echo '```'
+              head -c 900000 "$RUNNER_TEMP/plan.txt"
+              echo
+              echo '```'
+            else
+              echo "The plan step did not produce output."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Applies exactly the plan created by the previous step.
+      - name: Terraform apply
+        working-directory: infra/envs/dev
+        run: |
+          set -o pipefail
+          terraform apply -input=false -no-color tfplan | tee "$RUNNER_TEMP/apply.txt"
+
+      - name: Write apply result to job summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Terraform apply (dev)"
+            echo
+            if [ -f "$RUNNER_TEMP/apply.txt" ]; then
+              echo '```'
+              head -c 900000 "$RUNNER_TEMP/apply.txt"
+              echo
+              echo '```'
+            else
+              echo "The apply step did not run or produced no output."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # --- Publish the frontend ----------------------------------------------
+
+      - name: Publish frontend
+        if: ${{ steps.frontend.outputs.present == 'true' }}
+        run: |
+          set -euo pipefail
+          if [ ! -d frontend/dist ]; then
+            echo "::notice::frontend/dist not found; skipping the frontend publish."
+            exit 0
+          fi
+          cd infra/envs/dev
+          web_bucket="$(terraform output -raw web_bucket_name)"
+          distribution_id="$(terraform output -raw web_distribution_id)"
+          cd ../../../frontend/dist
+          # Hashed build assets are immutable. Everything else is cached
+          # briefly, and index.html not at all. index.html goes last so that a
+          # visitor never gets a page that points at assets not yet uploaded.
+          if [ -d assets ]; then
+            aws s3 sync assets "s3://${web_bucket}/assets/" --delete \
+              --cache-control "public,max-age=31536000,immutable"
+          fi
+          aws s3 sync . "s3://${web_bucket}/" --delete \
+            --exclude "assets/*" --exclude "index.html" \
+            --cache-control "public,max-age=300"
+          aws s3 cp index.html "s3://${web_bucket}/index.html" \
+            --cache-control "no-cache" --content-type "text/html; charset=utf-8"
+          aws cloudfront create-invalidation \
+            --distribution-id "$distribution_id" --paths "/*" > /dev/null
+          echo "Published the frontend and requested a CloudFront invalidation." >> "$GITHUB_STEP_SUMMARY"

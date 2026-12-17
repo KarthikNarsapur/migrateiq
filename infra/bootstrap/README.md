@@ -147,6 +147,28 @@ Apply role:
     be tagged, so account scoped), CloudFront-scope WAF web ACLs named
     `migrateiq-dev-*` in us-east-1, and ACM certificates in us-east-1 (plain
     `StringEquals` tag conditions, so an untagged certificate is out of scope). No Route 53 permission: a person adds DNS validation records.
+  - `migrateiq-gha-apply-deploy` (the deploy workflow, `.github/workflows/deploy-dev.yml`):
+    `s3:PutObject` and `s3:GetObject`/`s3:GetObjectVersion` on `lambda/*` of the
+    `migrateiq-dev-artifacts-*` bucket (no delete there; reading is what lets
+    `CreateFunction` take code from S3), `s3:PutObject`/`DeleteObject`/
+    `AbortMultipartUpload` on objects of `migrateiq-dev-web-*` buckets, `kms:Decrypt`/
+    `GenerateDataKey`/`DescribeKey` on tagged dev keys only through S3,
+    `cloudfront:CreateInvalidation` on tagged distributions, Lambda event source
+    mappings (created only for `migrateiq-dev-*` functions, managed by tag),
+    reserved concurrency on `migrateiq-dev-*` functions, API Gateway on
+    `/usageplans` and `/usageplans/*`, `logs:AssociateKmsKey`/`DisassociateKmsKey` on dev
+    log groups, WAF logging configuration of dev web ACLs, and `wafv2:GetWebACLForResource`
+    (`*`, read only). `s3:ListBucket` for `aws s3 sync` was already in the storage policy.
+    Metric filters and alarms for T2-6 were already covered (`logs:PutMetricFilter`,
+    `DeleteMetricFilter`, `DescribeMetricFilters` on dev log groups; `cloudwatch:DescribeAlarms`
+    on dev alarms). Not granted, on purpose: `logs:CreateLogDelivery` and
+    `logs:PutResourcePolicy` (account-wide), which a CloudWatch Logs destination for WAF
+    logging needs. The permissions boundary is unchanged.
+  - The plan role gains `migrateiq-gha-plan-deploy-read`: Get and List of event source
+    mappings, function concurrency, usage plans, WAF logging configuration and
+    `GetWebACLForResource`. No object access. The apply role now has 9 of 10 managed
+    policies and the plan role 7 of 10; one more apply policy needs the next change to merge
+    two of them.
   - `iam:PassRole` now also allows `states.amazonaws.com`, still only for
     `migrateiq-dev-*` roles. The apply role has no iam action, apigateway action
     on the account setting, or other path to `migrateiq-apigw-cloudwatch`;

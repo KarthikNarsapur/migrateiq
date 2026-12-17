@@ -97,3 +97,13 @@ output "web_bucket_name" {
   description = "Name of the private web bucket the deploy workflow uploads to."
   value       = module.web.web_bucket_name
 }
+
+output "artifact_bucket_name" {
+  description = "Name of the Lambda artifact bucket. The deploy workflow uploads the package here."
+  value       = module.artifacts.bucket_name
+}
+
+output "artifact_kms_key_arn" {
+  description = "ARN of the customer managed key that encrypts the Lambda artifact bucket."
+  value       = module.artifacts.kms_key_arn
+}
