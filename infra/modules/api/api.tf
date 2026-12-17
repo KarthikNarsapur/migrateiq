@@ -1,0 +1,400 @@
+# REST API behind a Cognito ID-token authorizer.
+#
+# ID tokens only (rule 1): the authorizer is COGNITO_USER_POOLS and no method
+# sets authorization_scopes. With scopes API Gateway would require an ACCESS
+# token, which carries no custom:tenant_id claim. The handler still verifies the
+# claim itself (common.auth); the authorizer is the first gate, not the only one.
+#
+# Routes (the backend contract):
+#   POST /assessments/upload-url                   -> upload_url
+#   POST /assessments/{assessment_id}/start        -> assessment_start
+#   GET  /assessments/{assessment_id}              -> assessment_get
+#
+# Request validation here is a first filter. API Gateway validates a body only
+# when its Content-Type is application/json, so the handlers' own strict
+# schemas (rule 5) stay authoritative, and nothing relies on this layer alone.
+
+locals {
+  api_routes = {
+    upload_url = {
+      function       = "upload_url"
+      method         = "POST"
+      path           = "/assessments/upload-url"
+      resource_id    = aws_api_gateway_resource.upload_url.id
+      model          = aws_api_gateway_model.upload_request.name
+      path_parameter = false
+    }
+    assessment_start = {
+      function       = "assessment_start"
+      method         = "POST"
+      path           = "/assessments/*/start"
+      resource_id    = aws_api_gateway_resource.start.id
+      model          = aws_api_gateway_model.start_request.name
+      path_parameter = true
+    }
+    assessment_get = {
+      function       = "assessment_get"
+      method         = "GET"
+      path           = "/assessments/*"
+      resource_id    = aws_api_gateway_resource.assessment.id
+      model          = null
+      path_parameter = true
+    }
+  }
+
+  # Resources that answer a CORS preflight, with the methods they allow.
+  cors_resources = {
+    upload_url = {
+      resource_id = aws_api_gateway_resource.upload_url.id
+      methods     = "POST,OPTIONS"
+    }
+    start = {
+      resource_id = aws_api_gateway_resource.start.id
+      methods     = "POST,OPTIONS"
+    }
+    assessment = {
+      resource_id = aws_api_gateway_resource.assessment.id
+      methods     = "GET,OPTIONS"
+    }
+  }
+}
+
+resource "aws_api_gateway_rest_api" "this" {
+  name        = "${var.name_prefix}-api"
+  description = "MigrateIQ assessment API"
+
+  endpoint_configuration {
+    types = ["REGIONAL"]
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_api_gateway_authorizer" "cognito" {
+  name                             = "${var.name_prefix}-cognito"
+  rest_api_id                      = aws_api_gateway_rest_api.this.id
+  type                             = "COGNITO_USER_POOLS"
+  provider_arns                    = [var.user_pool_arn]
+  identity_source                  = "method.request.header.Authorization"
+  authorizer_result_ttl_in_seconds = 60
+}
+
+# --- Resources --------------------------------------------------------------
+
+resource "aws_api_gateway_resource" "assessments" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_rest_api.this.root_resource_id
+  path_part   = "assessments"
+}
+
+resource "aws_api_gateway_resource" "upload_url" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.assessments.id
+  path_part   = "upload-url"
+}
+
+resource "aws_api_gateway_resource" "assessment" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.assessments.id
+  path_part   = "{assessment_id}"
+}
+
+resource "aws_api_gateway_resource" "start" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.assessment.id
+  path_part   = "start"
+}
+
+# --- Request validation -----------------------------------------------------
+
+resource "aws_api_gateway_request_validator" "all" {
+  name                        = "${var.name_prefix}-body-and-parameters"
+  rest_api_id                 = aws_api_gateway_rest_api.this.id
+  validate_request_body       = true
+  validate_request_parameters = true
+}
+
+# Exact field sets, no unknown fields, bounded sizes. These mirror
+# backend/src/migrateiq/services/validation.py, which stays authoritative.
+resource "aws_api_gateway_model" "upload_request" {
+  rest_api_id  = aws_api_gateway_rest_api.this.id
+  name         = "UploadRequest"
+  description  = "Body of POST /assessments/upload-url"
+  content_type = "application/json"
+
+  schema = jsonencode({
+    "$schema"            = "http://json-schema.org/draft-04/schema#"
+    title                = "UploadRequest"
+    type                 = "object"
+    additionalProperties = false
+    required             = ["file_name", "size", "content_type"]
+    properties = {
+      file_name = {
+        type      = "string"
+        minLength = 1
+        maxLength = 255
+      }
+      size = {
+        type    = "integer"
+        minimum = 1
+        maximum = 10485760
+      }
+      content_type = {
+        type = "string"
+        enum = [
+          "text/csv",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ]
+      }
+    }
+  })
+}
+
+resource "aws_api_gateway_model" "start_request" {
+  rest_api_id  = aws_api_gateway_rest_api.this.id
+  name         = "StartRequest"
+  description  = "Body of POST /assessments/{assessment_id}/start"
+  content_type = "application/json"
+
+  schema = jsonencode({
+    "$schema"            = "http://json-schema.org/draft-04/schema#"
+    title                = "StartRequest"
+    type                 = "object"
+    additionalProperties = false
+    required             = ["current_monthly_cost"]
+    properties = {
+      current_monthly_cost = {
+        type      = "string"
+        minLength = 1
+        maxLength = 32
+      }
+    }
+  })
+}
+
+# --- Methods ----------------------------------------------------------------
+
+resource "aws_api_gateway_method" "api" {
+  for_each = local.api_routes
+
+  rest_api_id          = aws_api_gateway_rest_api.this.id
+  resource_id          = each.value.resource_id
+  http_method          = each.value.method
+  authorization        = "COGNITO_USER_POOLS"
+  authorizer_id        = aws_api_gateway_authorizer.cognito.id
+  request_validator_id = aws_api_gateway_request_validator.all.id
+  request_models       = each.value.model == null ? {} : { "application/json" = each.value.model }
+  request_parameters   = each.value.path_parameter ? { "method.request.path.assessment_id" = true } : {}
+}
+
+resource "aws_api_gateway_integration" "api" {
+  for_each = local.api_routes
+
+  rest_api_id             = aws_api_gateway_rest_api.this.id
+  resource_id             = each.value.resource_id
+  http_method             = aws_api_gateway_method.api[each.key].http_method
+  type                    = "AWS_PROXY"
+  integration_http_method = "POST"
+  uri                     = aws_lambda_function.function[each.value.function].invoke_arn
+}
+
+# --- CORS preflight ---------------------------------------------------------
+# A browser sends OPTIONS without credentials, so this is the one method with
+# no authorizer. It is a MOCK integration: no Lambda runs, no data is read, and
+# it is created only when an app origin is set.
+
+resource "aws_api_gateway_method" "options" {
+  #checkov:skip=CKV_AWS_59: A CORS preflight carries no credentials, so it cannot be authorized. It is a MOCK integration that returns headers only.
+  #checkov:skip=CKV2_AWS_53: A preflight has no body or parameters to validate.
+  for_each = var.allowed_origin == "" ? {} : local.cors_resources
+
+  rest_api_id   = aws_api_gateway_rest_api.this.id
+  resource_id   = each.value.resource_id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "options" {
+  for_each = aws_api_gateway_method.options
+
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  resource_id = each.value.resource_id
+  http_method = each.value.http_method
+  type        = "MOCK"
+
+  request_templates = {
+    "application/json" = jsonencode({ statusCode = 204 })
+  }
+}
+
+resource "aws_api_gateway_method_response" "options" {
+  for_each = aws_api_gateway_method.options
+
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  resource_id = each.value.resource_id
+  http_method = each.value.http_method
+  status_code = "204"
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Allow-Methods" = true
+    "method.response.header.Access-Control-Allow-Headers" = true
+    "method.response.header.Access-Control-Max-Age"       = true
+    "method.response.header.Vary"                         = true
+  }
+}
+
+resource "aws_api_gateway_integration_response" "options" {
+  for_each = aws_api_gateway_method.options
+
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  resource_id = each.value.resource_id
+  http_method = each.value.http_method
+  status_code = aws_api_gateway_method_response.options[each.key].status_code
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Origin"  = "'${var.allowed_origin}'"
+    "method.response.header.Access-Control-Allow-Methods" = "'${local.cors_resources[each.key].methods}'"
+    "method.response.header.Access-Control-Allow-Headers" = "'Authorization,Content-Type'"
+    "method.response.header.Access-Control-Max-Age"       = "'600'"
+    "method.response.header.Vary"                         = "'Origin'"
+  }
+
+  depends_on = [aws_api_gateway_integration.options]
+}
+
+# --- Errors from API Gateway itself ----------------------------------------
+# Rejected tokens, failed validation and throttling answer here, before any
+# Lambda runs. Generic body plus a correlation ID, never the default message
+# that can echo the reason (rule 7).
+
+resource "aws_api_gateway_gateway_response" "client_error" {
+  rest_api_id   = aws_api_gateway_rest_api.this.id
+  response_type = "DEFAULT_4XX"
+
+  response_templates = {
+    "application/json" = "{\"error\":\"request_rejected\",\"correlation_id\":\"$context.requestId\"}"
+  }
+
+  response_parameters = local.cors_enabled ? {
+    "gatewayresponse.header.Access-Control-Allow-Origin" = "'${var.allowed_origin}'"
+  } : {}
+}
+
+resource "aws_api_gateway_gateway_response" "server_error" {
+  rest_api_id   = aws_api_gateway_rest_api.this.id
+  response_type = "DEFAULT_5XX"
+
+  response_templates = {
+    "application/json" = "{\"error\":\"internal_error\",\"correlation_id\":\"$context.requestId\"}"
+  }
+
+  response_parameters = local.cors_enabled ? {
+    "gatewayresponse.header.Access-Control-Allow-Origin" = "'${var.allowed_origin}'"
+  } : {}
+}
+
+# --- Deployment and stage ---------------------------------------------------
+
+resource "aws_api_gateway_deployment" "this" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+
+  # A new deployment whenever any part of the API definition changes.
+  triggers = {
+    redeployment = sha1(jsonencode([
+      aws_api_gateway_authorizer.cognito.id,
+      aws_api_gateway_request_validator.all.id,
+      aws_api_gateway_model.upload_request.schema,
+      aws_api_gateway_model.start_request.schema,
+      [for method in aws_api_gateway_method.api : method.id],
+      [for integration in aws_api_gateway_integration.api : integration.uri],
+      [for method in aws_api_gateway_method.options : method.id],
+      [for response in aws_api_gateway_integration_response.options : response.response_parameters],
+      aws_api_gateway_gateway_response.client_error.response_templates,
+      aws_api_gateway_gateway_response.server_error.response_templates,
+    ]))
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_api_gateway_stage" "this" {
+  #checkov:skip=CKV_AWS_73: X-Ray is off; the roles grant no xray actions.
+  #checkov:skip=CKV_AWS_120: Caching is not used; responses are tenant specific.
+  #checkov:skip=CKV2_AWS_51: A client certificate only matters for a backend that checks it; the backend is Lambda.
+  #checkov:skip=CKV2_AWS_4: Execution logging is off on purpose (no bodies in logs); access logs and metrics are on.
+  rest_api_id   = aws_api_gateway_rest_api.this.id
+  deployment_id = aws_api_gateway_deployment.this.id
+  stage_name    = var.stage_name
+  description   = "Deployment of ${var.name_prefix}"
+
+  xray_tracing_enabled  = false
+  cache_cluster_enabled = false
+
+  # Metadata only: no request or response body, no query string, no token and
+  # no identity claims. The resource path is the template, not the actual path,
+  # so assessment IDs are not logged here.
+  access_log_settings {
+    destination_arn = aws_cloudwatch_log_group.api_access.arn
+    format = jsonencode({
+      requestId          = "$context.requestId"
+      requestTime        = "$context.requestTime"
+      httpMethod         = "$context.httpMethod"
+      resourcePath       = "$context.resourcePath"
+      status             = "$context.status"
+      protocol           = "$context.protocol"
+      responseLength     = "$context.responseLength"
+      sourceIp           = "$context.identity.sourceIp"
+      integrationLatency = "$context.integrationLatency"
+      responseLatency    = "$context.responseLatency"
+      errorType          = "$context.error.responseType"
+      wafResponseCode    = "$context.wafResponseCode"
+    })
+  }
+}
+
+# Execution logging is off and bodies are never logged. Metrics are on.
+resource "aws_api_gateway_method_settings" "all" {
+  #checkov:skip=CKV_AWS_225: Caching is not used; responses are tenant specific.
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  stage_name  = aws_api_gateway_stage.this.stage_name
+  method_path = "*/*"
+
+  settings {
+    metrics_enabled        = true
+    logging_level          = "OFF"
+    data_trace_enabled     = false
+    caching_enabled        = false
+    throttling_rate_limit  = var.api_throttle_rate_limit
+    throttling_burst_limit = var.api_throttle_burst_limit
+  }
+}
+
+# Off by default: the apply role has no apigateway permission on /usageplans
+# yet (bootstrap gap). Methods carry no API key, so the plan limits nothing
+# until per-tenant keys exist (docs/product-plan.md section 7).
+resource "aws_api_gateway_usage_plan" "this" {
+  count = var.create_usage_plan ? 1 : 0
+
+  name        = "${var.name_prefix}-api"
+  description = "Request limits for the ${var.name_prefix} API"
+
+  api_stages {
+    api_id = aws_api_gateway_rest_api.this.id
+    stage  = aws_api_gateway_stage.this.stage_name
+  }
+
+  throttle_settings {
+    rate_limit  = var.usage_plan_throttle_rate_limit
+    burst_limit = var.usage_plan_throttle_burst_limit
+  }
+
+  quota_settings {
+    limit  = var.usage_plan_quota_limit
+    period = "DAY"
+  }
+}
