@@ -11,12 +11,12 @@
     },
     "memory": {
       "required": true,
-      "aliases": ["Memory", "Memory MiB"],
+      "aliases": ["Memory", "Memory MiB", "Memory MB"],
       "divisor": 1024
     },
     "storage": {
       "required": true,
-      "aliases": ["Total disk capacity MiB", "Provisioned MiB"],
+      "aliases": ["Total disk capacity MiB", "Provisioned MiB", "Total disk capacity MB", "Provisioned MB"],
       "divisor": 1024
     },
     "os": {
