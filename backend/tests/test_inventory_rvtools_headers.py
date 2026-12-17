@@ -106,7 +106,7 @@ class TestBadHeaders:
         assert _code(result) == "duplicate_columns"
         assert result.servers == ()
 
-    def test_a_duplicate_of_the_two_era_labels_of_one_field_is_not_a_duplicate(self) -> None:
+    def test_two_aliases_of_one_field_are_a_fallback_not_a_duplicate(self) -> None:
         # Different aliases of one field are an accepted fallback chain, as before.
         headers = [*NEW_ERA, "Total disk capacity MiB"]
         assert _servers(headers, [[*_row(), 102400]])
