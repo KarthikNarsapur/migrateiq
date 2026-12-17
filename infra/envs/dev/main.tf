@@ -10,6 +10,11 @@ locals {
   # Built here, not read from the web module, because the storage module's log
   # bucket policy must name the bucket and the web module needs the log bucket.
   web_bucket_name = "${local.name_prefix}-web-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+
+  # Days an assessment is kept. Pending CloudThat confirmation (a business
+  # decision). One value feeds both the application (RETENTION_DAYS, DynamoDB
+  # TTL) and the results/ lifecycle backstop, so the two cannot drift.
+  retention_days = 30
 }
 
 module "auth" {
@@ -24,6 +29,8 @@ module "storage" {
   name_prefix = local.name_prefix
 
   scan_role_name = local.scan_role_name
+
+  results_retention_days = local.retention_days
 
   extra_log_source_bucket_arns = {
     web = "arn:${data.aws_partition.current.partition}:s3:::${local.web_bucket_name}"
@@ -81,6 +88,8 @@ module "api" {
   lambda_artifact_bucket  = var.lambda_artifact_bucket
   lambda_artifact_key     = var.lambda_artifact_key
   lambda_artifact_version = var.lambda_artifact_version
+
+  retention_days = local.retention_days
 
   # Left at the module defaults until bootstrap allows them: reserved
   # concurrency, KMS on log groups, the usage plan and the worker mapping.

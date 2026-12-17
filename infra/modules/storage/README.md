@@ -39,10 +39,55 @@ Consequences for the backend:
 Apply order: bootstrap (by hand, so the role exists), then this module, then the
 scan module that creates the GuardDuty protection plan.
 
+## Lifecycle
+
+Retention values are pending CloudThat confirmation (a business decision). The
+defaults match what the application uses today. Each data bucket has three
+rules: a prefix rule that normally removes data, a bucket-wide backstop that
+also expires noncurrent versions and aborts incomplete multipart uploads after
+1 day, and a rule that removes expired delete markers. Where two expiration
+rules overlap, S3 honours the shorter one. S3 lifecycle works in whole days and
+acts at the next midnight UTC, so an object always lives at least the stated
+number of days.
+
+| Bucket | Rule | Default | Variable |
+| --- | --- | --- | --- |
+| uploads | `incoming/` current objects | 7 days | `uploads_incoming_expiration_days` |
+| uploads | noncurrent versions | 1 day | `uploads_noncurrent_expiration_days` |
+| uploads | anything else (backstop) | 30 days | `uploads_expiration_days` |
+| reports | `results/` current objects | 30 + 7 = 37 days | `results_retention_days` + `results_expiry_margin_days` |
+| reports | noncurrent versions | 30 days | `reports_noncurrent_expiration_days` |
+| reports | anything else (backstop) | 90 days | `reports_expiration_days` |
+
+Uploads. The worker reads an upload only while its assessment is pending, which
+`PENDING_MAX_AGE_MINUTES` (60 by default) bounds, and nothing deletes the upload
+afterwards. Expiry therefore removes processed and abandoned uploads alike. Seven
+days is far above the pending window, so expiry cannot race the GuardDuty scan
+or the worker, and above the work queue's 4-day message retention, so no
+delivered message finds its upload gone; validation keeps it at 5 days or more.
+A noncurrent upload version exists only once expiry has run or a client has
+posted the same key again inside the 5-minute pre-signed window, and the worker
+reads a pinned version within the pending window, so one day is enough. A raw
+customer inventory now lives about 9 days at most instead of about 38.
+
+Results. The application keeps an assessment for `RETENTION_DAYS` through
+DynamoDB TTL (the api module's `retention_days`). The dev stack passes one
+`retention_days` local to both modules, so they cannot drift. Results expire
+`results_expiry_margin_days` (7) after that, because TTL can take a few days to
+delete an expired item. The normal order is: the item goes first and the
+assessment answers 404; the orphaned result then expires here. If the result
+goes first (TTL late beyond the margin, or a manual delete), `assessment_get`
+finds the item but not the object (`NoSuchKey`) and answers 410
+(`result_expired`). The backend does not yet write `expires_at` or read
+`RETENTION_DAYS`, so until it does no item expires and every result older than
+37 days takes the 410 path. Validation keeps the margin at 1 day or more and the sum
+within `reports_expiration_days`.
+
 ## Tests
 
 `terraform test` in this directory runs plan-only checks that need no AWS
-credentials. They cover `scan_role_name` validation and the key policy. They do
+credentials. They cover `scan_role_name` validation, the key policy and the
+data bucket lifecycle rules (`tests/lifecycle.tftest.hcl`). They do
 not cover the uploads bucket policy, because Terraform defers reading that
 policy document at plan time. Review the rendered plan, and run the checklist
 below after the first apply.

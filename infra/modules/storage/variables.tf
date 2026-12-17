@@ -8,20 +8,61 @@ variable "name_prefix" {
   }
 }
 
+# Retention values below are pending CloudThat confirmation (a business
+# decision). The defaults match what the application uses today.
+
+variable "uploads_incoming_expiration_days" {
+  description = "Days after which an upload under incoming/ expires, processed or abandoned. Pending CloudThat confirmation. The worker needs an upload only while its assessment is pending (PENDING_MAX_AGE_MINUTES, 60 by default), so any whole number of days is far above that; the lower bound of 5 also keeps uploads past the work queue's 4-day message retention."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.uploads_incoming_expiration_days >= 5 && var.uploads_incoming_expiration_days <= var.uploads_expiration_days
+    error_message = "uploads_incoming_expiration_days must be at least 5 and at most uploads_expiration_days."
+  }
+}
+
 variable "uploads_expiration_days" {
-  description = "Days after which uploaded files expire."
+  description = "Days after which any object in the uploads bucket expires. A backstop for objects outside incoming/, such as GuardDuty's validation object; uploads under incoming/ expire sooner through uploads_incoming_expiration_days."
   type        = number
   default     = 30
 }
 
 variable "uploads_noncurrent_expiration_days" {
-  description = "Days after which noncurrent versions of uploaded files expire."
+  description = "Days after which noncurrent versions of uploaded files expire. Pending CloudThat confirmation. A noncurrent upload version exists only after the lifecycle expires an upload or a client posts the same key again inside the 5-minute pre-signed window; the worker reads a pinned version within PENDING_MAX_AGE_MINUTES, so nothing needs one for longer than a day."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.uploads_noncurrent_expiration_days >= 1 && var.uploads_noncurrent_expiration_days <= 30
+    error_message = "uploads_noncurrent_expiration_days must be between 1 and 30."
+  }
+}
+
+variable "results_retention_days" {
+  description = "Days the application keeps an assessment. Pending CloudThat confirmation. Must equal the api module's retention_days (RETENTION_DAYS, DynamoDB TTL); the dev stack passes one value to both."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.results_retention_days >= 1 && var.results_retention_days <= 3650
+    error_message = "results_retention_days must be between 1 and 3650, the range the api module accepts."
+  }
+}
+
+variable "results_expiry_margin_days" {
+  description = "Days added to results_retention_days before results/ objects expire, so that DynamoDB TTL, which can take a few days to delete an expired item, normally removes the assessment first. The lifecycle rule then removes the orphaned result."
   type        = number
   default     = 7
+
+  validation {
+    condition     = var.results_expiry_margin_days >= 1 && var.results_retention_days + var.results_expiry_margin_days <= var.reports_expiration_days
+    error_message = "results_expiry_margin_days must be at least 1, and results_retention_days plus the margin must not exceed reports_expiration_days."
+  }
 }
 
 variable "reports_expiration_days" {
-  description = "Days after which generated reports expire."
+  description = "Days after which any object in the reports bucket expires. A backstop for objects outside results/; results expire sooner through results_retention_days plus results_expiry_margin_days."
   type        = number
   default     = 90
 }
