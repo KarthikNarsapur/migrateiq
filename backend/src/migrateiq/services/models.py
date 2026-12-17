@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
+from migrateiq.common.errors import InternalError
 from migrateiq.common.tenancy import TTL_ATTRIBUTE
 
 CSV_TYPE = "text/csv"
@@ -100,3 +101,24 @@ def past_ttl(item: dict[str, Any], now: datetime) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
         return False
     return value <= int(now.timestamp())
+
+
+COMPLETED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def past_retention(item: dict[str, Any], retention_days: int, now: datetime) -> bool:
+    """True when a completed assessment is older than the retention, counted from completion.
+
+    The S3 lifecycle removes results/ objects (the result and its reports) after the same
+    retention plus a margin, and about a day later the delete marker too. A read after that
+    answers AccessDenied (no ListBucket), which is indistinguishable from a real fault, so the
+    age decides before S3 is asked. An unreadable completion time fails closed.
+    """
+    completed = item.get("completed_at")
+    if not isinstance(completed, str):
+        raise InternalError("completed_at_invalid")
+    try:
+        then = datetime.strptime(completed, COMPLETED_AT_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        raise InternalError("completed_at_invalid") from None
+    return now >= then + timedelta(days=retention_days)

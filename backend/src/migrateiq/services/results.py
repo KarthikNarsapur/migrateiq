@@ -9,7 +9,6 @@ result object is not even read.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -34,6 +33,7 @@ from migrateiq.services.models import (
     AssessmentStatus,
     assessment_sk,
     has_prefix,
+    past_retention,
     past_ttl,
     result_prefix,
     utc_now,
@@ -41,25 +41,6 @@ from migrateiq.services.models import (
 from migrateiq.services.processing import Outcome, outcome_from_item
 
 _RESULT_GONE = {"NoSuchKey", "404"}
-_TIME = "%Y-%m-%dT%H:%M:%SZ"
-
-
-def _past_retention(item: dict[str, Any], settings: Settings, now: datetime) -> bool:
-    """True when the result is older than the configured retention, counted from completion.
-
-    The S3 lifecycle removes results/ objects after the same retention plus a margin, and about
-    a noncurrent-version period later the delete marker too. A read after that answers
-    AccessDenied (the role has no ListBucket), which is indistinguishable from a real fault, so
-    the age decides before S3 is asked.
-    """
-    completed = item.get("completed_at")
-    if not isinstance(completed, str):
-        raise InternalError("completed_at_invalid")
-    try:
-        then = datetime.strptime(completed, _TIME).replace(tzinfo=UTC)
-    except ValueError:
-        raise InternalError("completed_at_invalid") from None
-    return now >= then + timedelta(days=settings.retention_days)
 
 
 def _plain(value: Any) -> Any:
@@ -112,7 +93,7 @@ def get_assessment(
         )
         raise InternalError("foreign_result_key")
 
-    if _past_retention(item, settings, now):
+    if past_retention(item, settings.retention_days, now):
         logger.warning("result_expired", assessment_id=assessment_id, reason="retention")
         raise ResultExpiredError("result_expired")
 

@@ -115,14 +115,15 @@ module expires `results/` objects after the same retention plus a 7-day margin, 
 passes one retention value to both. `assessment_get` then answers, in this order:
 
 1. `expires_at` has passed (at or before now): **404**, exactly like an unknown assessment;
-   `assessment_start` does the same (`past_ttl` in `services/models.py`). DynamoDB deletes expired
-   items within a few days, not at once, so AWS recommends filtering them on read.
+   `assessment_start` and `report_url` do the same (`past_ttl` in `services/models.py`).
+   DynamoDB deletes expired items within a few days, not at once, so AWS recommends filtering
+   them on read.
 2. `COMPLETED` and `completed_at` plus the configured `RETENTION_DAYS` has passed: **410 Gone**,
    error code `result_expired`, logged as `result_expired` (a warning), without reading S3. This
    covers items with no `expires_at` (written before the attribute name was fixed) and a
    retention that was shortened. S3 is not asked because, once the lifecycle has also removed the
    delete marker, a read answers `AccessDenied` (the role has no `s3:ListBucket`), which stays a
-   500.
+   500. `report_url` applies the same check (`past_retention` in `services/models.py`).
 3. Inside retention but the object is missing (`NoSuchKey`): **410**, as before.
 
 A `COMPLETED` item without a readable `completed_at` is a generic 500 and S3 is not read.
@@ -217,9 +218,6 @@ boto3 in the layer and add it to the runtime lockfile.
 - **Items written under the old TTL name.** Dev items created before the fix carry `ttl`, not
   `expires_at`, so DynamoDB never deletes them (reads answer 410 once past retention). They need a
   one-off cleanup or a backfill of `expires_at`. That is a human decision because it deletes data.
-- **Report links past retention.** `report_url` (`services/reports.py`) does not yet apply
-  `past_ttl` or the retention check. Once the lifecycle has removed a report's delete marker its
-  `HeadObject` answers `AccessDenied`, a 500, instead of 404 or 410.
 - **Retention value.** `RETENTION_DAYS` (30) and the lifecycle numbers are pending CloudThat
   confirmation. Uploads under `incoming/` expire after 7 days (see `infra/modules/storage`).
 - **Rate limiting.** No per-tenant quota on creating assessments or calling start. Needs API
