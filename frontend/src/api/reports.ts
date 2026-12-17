@@ -1,21 +1,19 @@
 /**
- * Report download (T1-4). ISOLATED: the backend route is not on main yet.
- *
- * Assumed contract, from docs/product-plan.md T1-4 ("write the report under the tenant prefix and
- * return a short-lived pre-signed URL"):
+ * Report download (T1-4): backend/src/migrateiq/services/reports.py, docs/reports.md.
  *
  *   GET /assessments/{id}/report/{pdf|csv}
- *        -> 200 {"url": "https://<reports-bucket>.s3.<region>.amazonaws.com/reports/<tenant>/<id>/<name>.<pdf|csv>?X-Amz-...",
- *                "expires_in": <seconds, at most 900>}
- *        -> 404 unknown or another tenant's assessment, 410 expired,
- *           503 result not customer presentable (rule 13)
+ *        -> 200 {"assessment_id", "format", "url", "expires_in": 300}
+ *           url: pre-signed S3 GetObject on the reports bucket, key
+ *                results/<tenant>/<assessment_id>/<attempt uuid>.<format>, with signed response
+ *                overrides Content-Disposition: attachment, a fixed Content-Type, no-store
+ *        -> 404 unknown or another tenant's assessment
+ *        -> 409 not COMPLETED, or completed without that report (report_not_available)
+ *        -> 410 the report expired;  503 not customer presentable (rule 13)
  *
- * When T1-4 lands, check this file (in particular REPORT_PATH) against the real handler and adjust
- * only here. Until the route exists, API Gateway answers 403/404 and the UI shows a generic error.
- *
- * The link must point at exactly the configured reports bucket origin (VITE_REPORTS_ORIGIN), carry
- * no credentials, and name a key for this assessment and format. A top-level navigation is not
- * governed by the CSP's connect-src, so the bucket does not need to be listed there.
+ * The link must point at exactly the configured reports bucket origin (VITE_REPORTS_ORIGIN or
+ * config.json reportsOrigin), carry no credentials, name this assessment's key for this format,
+ * and be signed. A top-level navigation is not governed by the CSP's connect-src, so the bucket
+ * does not need to be listed there.
  */
 
 import type { AppConfig } from "../config";
@@ -25,10 +23,12 @@ import { apiRequest } from "./client";
 export type ReportFormat = "pdf" | "csv";
 
 const MAX_URL_LENGTH = 8192;
-const SEGMENT = "[A-Za-z0-9._-]{1,128}";
+// Tenant ids are [a-z0-9][a-z0-9-]* up to 64 characters (common/auth.py); attempts are UUIDs.
+const TENANT = "[a-z0-9][a-z0-9-]{0,63}";
+const ATTEMPT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
 function reportPath(assessmentId: string, format: ReportFormat): RegExp {
-  return new RegExp(`^/reports/${SEGMENT}/${assessmentId}/${SEGMENT}\\.${format}$`);
+  return new RegExp(`^/results/${TENANT}/${assessmentId}/${ATTEMPT}\\.${format}$`);
 }
 
 export function parseReportLink(
@@ -38,7 +38,9 @@ export function parseReportLink(
   format: ReportFormat,
 ): string {
   if (typeof body !== "object" || body === null) throw new UnexpectedResponseError("report");
-  const { url, expires_in: expiresIn } = body as Record<string, unknown>;
+  const { url, expires_in: expiresIn, assessment_id: echoedId, format: echoedFormat } =
+    body as Record<string, unknown>;
+  if (echoedId !== assessmentId || echoedFormat !== format) throw new UnexpectedResponseError("report");
   if (typeof url !== "string" || url.length > MAX_URL_LENGTH) throw new UnexpectedResponseError("report");
   if (typeof expiresIn !== "number" || !Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > 900) {
     throw new UnexpectedResponseError("report");
@@ -91,7 +93,8 @@ const defaultWindowDeps: DownloadWindowDeps = {
  * Download a report without the popup blocker eating it: the new window is opened synchronously
  * inside the click handler (a user gesture), its opener link is cut, and its location is set only
  * once the link has been fetched and checked. If the browser still refuses a window, the current
- * tab navigates instead; the pre-signed response is an attachment, so the app stays loaded.
+ * tab navigates instead; the signed response is Content-Disposition: attachment, so the page and
+ * its in-memory session stay loaded.
  */
 export async function downloadReport(
   fetchLink: () => Promise<string>,

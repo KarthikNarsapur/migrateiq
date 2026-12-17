@@ -13,7 +13,13 @@ export interface UserMessage {
   readonly correlationId: string | null;
 }
 
-export function describeError(error: unknown): UserMessage {
+export function describeError(error: unknown, context: "default" | "report" = "default"): UserMessage {
+  if (context === "report" && error instanceof ApiError && error.status === 409) {
+    return {
+      text: "The report for this assessment is not available. Run a new assessment to get one.",
+      correlationId: error.correlationId,
+    };
+  }
   if (error instanceof SessionExpiredError) {
     return { text: "Your session has ended. Sign in again to continue.", correlationId: null };
   }

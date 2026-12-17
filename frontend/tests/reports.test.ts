@@ -6,11 +6,19 @@ import { testConfig } from "./helpers";
 const config = testConfig();
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
 const OTHER = "11111111-2222-4333-8444-555555555555";
-const GOOD = `${config.reportsOrigin}/reports/tenant-a/${ID}/report.pdf?X-Amz-Expires=300&X-Amz-Signature=abc`;
+const ATTEMPT = "f2b6b0e4-1111-4222-8333-444455556666";
+const GOOD = `${config.reportsOrigin}/results/tenant-a/${ID}/${ATTEMPT}.pdf?response-content-disposition=attachment&X-Amz-Expires=300&X-Amz-Signature=abc`;
+const body = (url: string, extra: Record<string, unknown> = {}) => ({
+  assessment_id: ID,
+  format: "pdf",
+  url,
+  expires_in: 300,
+  ...extra,
+});
 
-describe("parseReportLink (isolated, contract pending T1-4)", () => {
+describe("parseReportLink (docs/reports.md contract)", () => {
   it("accepts a short-lived link to this assessment's report in the configured bucket", () => {
-    expect(parseReportLink({ url: GOOD, expires_in: 300 }, config, ID, "pdf")).toBe(GOOD);
+    expect(parseReportLink(body(GOOD), config, ID, "pdf")).toBe(GOOD);
   });
 
   it.each([
@@ -22,18 +30,27 @@ describe("parseReportLink (isolated, contract pending T1-4)", () => {
     ["credentials in the URL", GOOD.replace("https://", "https://user:pw@")],
     ["a port", GOOD.replace(".amazonaws.com/", ".amazonaws.com:8443/")],
     ["another assessment's key", GOOD.replace(ID, OTHER)],
-    ["the wrong format", GOOD.replace("report.pdf", "report.csv")],
-    ["a key outside reports/", GOOD.replace("/reports/", "/results/")],
+    ["the wrong format", GOOD.replace(".pdf?", ".csv?")],
+    ["a key outside results/", GOOD.replace("/results/", "/reports/")],
+    ["a non-UUID attempt", GOOD.replace(ATTEMPT, "report")],
+    ["an upper-case tenant", GOOD.replace("tenant-a", "Tenant-A")],
     ["a traversal", GOOD.replace("tenant-a", "..%2F..")],
     ["no signature", GOOD.replace("&X-Amz-Signature=abc", "")],
     ["a fragment", `${GOOD}#x`],
   ])("rejects %s", (_label, url) => {
-    expect(() => parseReportLink({ url, expires_in: 300 }, config, ID, "pdf")).toThrow(UnexpectedResponseError);
+    expect(() => parseReportLink(body(url), config, ID, "pdf")).toThrow(UnexpectedResponseError);
   });
 
-  it("rejects a long or missing expiry", () => {
-    expect(() => parseReportLink({ url: GOOD, expires_in: 86_400 }, config, ID, "pdf")).toThrow(UnexpectedResponseError);
-    expect(() => parseReportLink({ url: GOOD }, config, ID, "pdf")).toThrow(UnexpectedResponseError);
+  it("rejects a long or missing expiry and a mismatched echo of the id or format", () => {
+    for (const extra of [
+      { expires_in: 86_400 },
+      { expires_in: undefined },
+      { assessment_id: OTHER },
+      { format: "csv" },
+      { format: undefined },
+    ]) {
+      expect(() => parseReportLink(body(GOOD, extra), config, ID, "pdf")).toThrow(UnexpectedResponseError);
+    }
   });
 });
 
@@ -72,5 +89,15 @@ describe("downloadReport", () => {
     const assign = vi.fn();
     await downloadReport(async () => GOOD, { open: () => null, assign });
     expect(assign).toHaveBeenCalledWith(GOOD);
+  });
+});
+
+describe("report error messages", () => {
+  it("explains a 409 on a report and keeps the correlation ID", async () => {
+    const { describeError } = await import("../src/messages");
+    const { ApiError } = await import("../src/api/client");
+    const message = describeError(new ApiError(409, "abcd-1234-efgh"), "report");
+    expect(message.text).toMatch(/report for this assessment is not available/);
+    expect(message.correlationId).toBe("abcd-1234-efgh");
   });
 });

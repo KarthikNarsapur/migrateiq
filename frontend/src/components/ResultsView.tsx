@@ -87,7 +87,7 @@ export function ResultsView({
           Download CSV report
         </button>
       </div>
-      {error !== null && <ErrorNotice error={error} />}
+      {error !== null && <ErrorNotice error={error} context="report" />}
 
       <h3>Cost comparison</h3>
       <table>
