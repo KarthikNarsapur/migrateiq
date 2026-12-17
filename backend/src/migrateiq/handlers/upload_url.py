@@ -12,6 +12,7 @@ from migrateiq.common.settings import Settings, load_settings
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.services.uploads import create_upload
 from migrateiq.services.validation import validate_upload_request
+from migrateiq.services.work_queue import WorkQueue
 
 logger = get_logger("migrateiq-upload-url")
 
@@ -29,7 +30,13 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             aws.dynamodb_table(settings), tenant, logger=logger, correlation_id=correlation_id
         )
         result = create_upload(
-            tenant=tenant, request=request, repo=repo, s3=aws.s3_client(settings), settings=settings
+            tenant=tenant,
+            request=request,
+            repo=repo,
+            s3=aws.s3_client(settings),
+            settings=settings,
+            queue=WorkQueue(aws.sqs_client(settings), settings) if settings.queue_url else None,
+            logger=logger,
         )
         logger.info("upload_url_issued", assessment_id=result["assessment_id"])
         return json_response(200, result, settings, correlation_id=correlation_id)

@@ -1,0 +1,213 @@
+"""Start an assessment on the API side: validate, check the scan result, queue, answer.
+
+Nothing here reads the uploaded bytes or parses anything: the object is only tagged-checked, and
+the heavy work is left to the worker (services/processing.py). That keeps the API call short
+however large the workbook is.
+
+1. The stored assessment must exist for this tenant and be UPLOAD_PENDING (or already QUEUED or
+   finished, in which case the stored state is returned and no work is queued twice).
+2. A pricing provider must be available. If none is, the answer is a 503 and nothing is queued,
+   because the work could not produce a presentable result (CLAUDE.md rule 13).
+3. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
+   any value but the exact clean one is rejected. The worker re-checks this on the exact
+   version before it reads a byte.
+4. The conditional transition UPLOAD_PENDING -> QUEUED stores the cost the client sent. Whoever
+   loses the race reports what is stored. Only the winner sends the message, and if the send
+   fails the transition is undone so the client can simply call again.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from botocore.exceptions import ClientError
+
+from migrateiq.common.auth import TenantContext
+from migrateiq.common.deadline import Deadline
+from migrateiq.common.errors import (
+    InternalError,
+    NotFoundError,
+    ServiceUnavailableError,
+    TenantIsolationError,
+)
+from migrateiq.common.settings import Settings
+from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
+from migrateiq.core.pricing import PricingProvider
+from migrateiq.services.models import (
+    CSV_TYPE,
+    GUARDDUTY_TAG,
+    REQUEUE_AFTER_SECONDS,
+    SCAN_CLEAN,
+    TERMINAL,
+    XLSX_TYPE,
+    AssessmentStatus,
+    assessment_sk,
+    upload_prefix,
+)
+from migrateiq.services.processing import (
+    Outcome,
+    outcome_from_item,
+    require_fresh_prices,
+    settle,
+)
+from migrateiq.services.validation import StartRequest
+from migrateiq.services.work_queue import WorkQueue
+
+_NOT_THERE = {"NoSuchKey", "NoSuchVersion", "404"}
+_TIME = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _error_code(error: ClientError) -> str:
+    return str(error.response.get("Error", {}).get("Code", ""))
+
+
+def _seconds_since(stamp: object) -> float | None:
+    if not isinstance(stamp, str):
+        return None
+    try:
+        then = datetime.strptime(stamp, _TIME).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    return (datetime.now(UTC) - then).total_seconds()
+
+
+def start_assessment(
+    *,
+    tenant: TenantContext,
+    assessment_id: str,
+    request: StartRequest,
+    repo: TenantRepository,
+    s3: Any,
+    queue: WorkQueue,
+    settings: Settings,
+    deadline: Deadline,
+    logger: Any,
+    correlation_id: str,
+    provider_factory: Callable[[], PricingProvider],
+) -> Outcome:
+    sk = assessment_sk(assessment_id)
+    item = repo.get_item(sk)
+    if item is None:
+        raise NotFoundError("assessment_not_found")
+    status = item.get(STATUS_ATTRIBUTE)
+    if status in TERMINAL:
+        return outcome_from_item(item)
+    if status == AssessmentStatus.QUEUED:
+        return _already_queued(tenant, assessment_id, item, repo, queue, logger)
+    if status != AssessmentStatus.UPLOAD_PENDING:
+        raise InternalError("unknown_assessment_status")
+
+    key = item.get("upload_key")
+    prefix = upload_prefix(tenant.tenant_id, assessment_id)
+    if not isinstance(key, str) or not key.startswith(prefix) or len(key) <= len(prefix):
+        logger.error(
+            VIOLATION_EVENT,
+            tenant_id=tenant.tenant_id,
+            correlation_id=correlation_id,
+            operation="start_assessment",
+        )
+        raise TenantIsolationError("foreign_object_key")
+    if item.get("content_type") not in (CSV_TYPE, XLSX_TYPE):
+        raise InternalError("unknown_content_type")
+
+    # Rule 13: with no real price source nothing is queued. The provider itself is not used here.
+    require_fresh_prices(provider_factory())
+    deadline.check()
+    try:
+        tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
+    except ClientError as error:
+        if _error_code(error) in _NOT_THERE:
+            return Outcome(202, {"status": "PENDING"})
+        raise
+    deadline.check()
+
+    tags = {tag["Key"]: tag["Value"] for tag in tagging.get("TagSet", [])}
+    scan = tags.get(GUARDDUTY_TAG)
+    if scan is None:
+        return Outcome(202, {"status": "PENDING"})
+    if scan != SCAN_CLEAN:
+        logger.warning("assessment_rejected", reason="scan_not_clean")
+        return settle(
+            repo,
+            sk,
+            AssessmentStatus.REJECTED,
+            {"rejected_reason": "scan_not_clean"},
+            settings,
+            expected=AssessmentStatus.UPLOAD_PENDING,
+        )
+
+    queued_at = datetime.now(UTC).strftime(_TIME)
+    won = repo.transition_status(
+        sk,
+        expected=AssessmentStatus.UPLOAD_PENDING.value,
+        new=AssessmentStatus.QUEUED.value,
+        attributes={
+            "current_monthly_cost": str(request.current_monthly_cost),
+            "queued_at": queued_at,
+            "requeued_at": queued_at,
+        },
+    )
+    if won:
+        try:
+            queue.send_process(tenant, assessment_id)
+        except Exception as error:
+            # Undo, so the item is not stuck waiting for a message that was never sent. If even
+            # the undo fails the expiry check ends it.
+            repo.transition_status(
+                sk,
+                expected=AssessmentStatus.QUEUED.value,
+                new=AssessmentStatus.UPLOAD_PENDING.value,
+            )
+            logger.error("queue_send_failed", error_type=type(error).__name__)
+            raise ServiceUnavailableError("queue_unavailable") from None
+        logger.info("assessment_queued")
+    stored = repo.get_item(sk)
+    if stored is None:
+        raise InternalError("assessment_vanished")
+    return outcome_from_item(stored)
+
+
+def _already_queued(
+    tenant: TenantContext,
+    assessment_id: str,
+    item: dict[str, Any],
+    repo: TenantRepository,
+    queue: WorkQueue,
+    logger: Any,
+) -> Outcome:
+    """A repeat call. If the message is overdue it is re-sent, once per window.
+
+    The re-send is won with a conditional update of `requeued_at` (old value to now), so of any
+    number of concurrent or repeated calls exactly one sends, and the next one waits a window.
+    """
+    # `queued_at` is the original queue time and only expiry reads it. The re-send window moves
+    # `requeued_at`, so polling cannot keep an assessment alive past its expiry age.
+    old = item.get("requeued_at")
+    age = _seconds_since(old)
+    if (age is None or age >= REQUEUE_AFTER_SECONDS) and old is not None:
+        sk = assessment_sk(assessment_id)
+        now = datetime.now(UTC).strftime(_TIME)
+        won = now != old and repo.replace_attribute_if(
+            sk,
+            status=AssessmentStatus.QUEUED.value,
+            attribute="requeued_at",
+            expected=old,
+            new=now,
+        )
+        if won:
+            try:
+                queue.send_process(tenant, assessment_id)
+                logger.info("assessment_requeued")
+            except Exception as error:
+                repo.replace_attribute_if(
+                    sk,
+                    status=AssessmentStatus.QUEUED.value,
+                    attribute="requeued_at",
+                    expected=now,
+                    new=old,
+                )
+                logger.error("queue_send_failed", error_type=type(error).__name__)
+                raise ServiceUnavailableError("queue_unavailable") from None
+    return outcome_from_item(item)

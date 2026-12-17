@@ -1,4 +1,8 @@
-"""Start an assessment: check the scan result, read the scanned version, size it and store it.
+"""The worker side of an assessment: read the scanned version, size it and store the result.
+
+The API only validates and queues (services/starting.py); this module does the heavy work for
+one QUEUED assessment. A crash anywhere leaves the item QUEUED, so the queue's redelivery runs
+it again: nothing here is committed until the final conditional transition.
 
 The S3 flow is deliberately narrow, because the uploads bucket denies reads of any object that
 does not carry a clean scan tag (and so denies HeadObject too):
@@ -12,7 +16,8 @@ does not carry a clean scan tag (and so denies HeadObject too):
    at most limit + 1 bytes are read.
 
 Results are stored as a new S3 object per attempt, and the conditional status transition decides
-which attempt counts, so retries are idempotent and can carry a different cost.
+which attempt counts, so redelivery and concurrent deliveries are idempotent: the loser reports
+whatever the winner stored.
 """
 
 from __future__ import annotations
@@ -29,26 +34,23 @@ from botocore.exceptions import ClientError
 
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.deadline import Deadline
-from migrateiq.common.errors import (
-    InternalError,
-    NotFoundError,
-    ServiceUnavailableError,
-    TenantIsolationError,
-)
+from migrateiq.common.errors import InternalError, ServiceUnavailableError, TenantIsolationError
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
 from migrateiq.core import inventory
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import PricingProvider
 from migrateiq.core.sizing import ServerSizing, SizingReport, size_servers
-from migrateiq.core.tco import TcoResult, compute_tco
+from migrateiq.core.tco import InvalidCostError, TcoResult, compute_tco, parse_monthly_cost
 from migrateiq.services.models import (
     CSV_TYPE,
+    GENERIC_FAILURE,
     GENERIC_REJECTION,
     GUARDDUTY_TAG,
     MAX_ERROR_CODES,
     MAX_RESULT_BYTES,
     SCAN_CLEAN,
+    SECONDS_PER_DAY,
     TERMINAL,
     XLSX_TYPE,
     AssessmentStatus,
@@ -57,7 +59,7 @@ from migrateiq.services.models import (
     result_prefix,
     upload_prefix,
 )
-from migrateiq.services.validation import StartRequest, size_limit
+from migrateiq.services.validation import size_limit
 
 _NOT_THERE = {"NoSuchKey", "NoSuchVersion", "404"}
 _CENT = Decimal("0.01")
@@ -70,7 +72,7 @@ class Outcome:
     body: dict[str, Any]
 
 
-def _require_fresh_prices(provider: PricingProvider) -> None:
+def require_fresh_prices(provider: PricingProvider) -> None:
     """A snapshot that expired while the request ran must not price anything."""
     check = getattr(provider, "assert_fresh", None)
     if callable(check):
@@ -84,11 +86,23 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def retention_attributes(settings: Settings) -> dict[str, Any]:
+    """The DynamoDB TTL (epoch seconds) and the retention it came from, counted from now."""
+    return {
+        "ttl": int(datetime.now(UTC).timestamp()) + settings.retention_days * SECONDS_PER_DAY,
+        "retention_days": settings.retention_days,
+    }
+
+
 def outcome_from_item(item: dict[str, Any]) -> Outcome:
     """What a caller may be told about an assessment's state. Never cost figures."""
     status = item.get(STATUS_ATTRIBUTE)
     if status == AssessmentStatus.UPLOAD_PENDING:
         return Outcome(202, dict(_PENDING))
+    if status == AssessmentStatus.QUEUED:
+        return Outcome(202, {"status": "QUEUED", "assessment_id": assessment_id_of(item["sk"])})
+    if status in (AssessmentStatus.FAILED, AssessmentStatus.EXPIRED):
+        return Outcome(200, {"status": str(status), "message": GENERIC_FAILURE})
     if status == AssessmentStatus.COMPLETED:
         return Outcome(200, {"status": "COMPLETED", "assessment_id": assessment_id_of(item["sk"])})
     if status == AssessmentStatus.REJECTED:
@@ -114,15 +128,21 @@ def _error_code(error: ClientError) -> str:
     return str(error.response.get("Error", {}).get("Code", ""))
 
 
-def _settle(
-    repo: TenantRepository, sk: str, new: AssessmentStatus, attributes: dict[str, Any]
+def settle(
+    repo: TenantRepository,
+    sk: str,
+    new: AssessmentStatus,
+    attributes: dict[str, Any],
+    settings: Settings,
+    *,
+    expected: AssessmentStatus = AssessmentStatus.QUEUED,
 ) -> Outcome:
     """Try the conditional transition, then report whatever is stored, whoever won."""
     repo.transition_status(
         sk,
-        expected=AssessmentStatus.UPLOAD_PENDING.value,
+        expected=expected.value,
         new=new.value,
-        attributes={**attributes, "completed_at": _now()},
+        attributes={**attributes, "completed_at": _now(), **retention_attributes(settings)},
     )
     stored = repo.get_item(sk)
     if stored is None:
@@ -195,11 +215,24 @@ def _error_codes(result: inventory.ParseResult) -> list[str]:
     ]
 
 
-def start_assessment(
+def _violation_and_fail(
+    *, tenant: TenantContext, repo: TenantRepository, sk: str, settings: Settings, logger: Any,
+    correlation_id: str,
+) -> Outcome:  # fmt: skip
+    """A stored upload key outside this tenant's prefix: alarm, never read it, never retry."""
+    logger.error(
+        VIOLATION_EVENT,
+        tenant_id=tenant.tenant_id,
+        correlation_id=correlation_id,
+        operation="process_assessment",
+    )
+    return settle(repo, sk, AssessmentStatus.FAILED, {"failed_reason": "foreign_key"}, settings)
+
+
+def process_assessment(
     *,
     tenant: TenantContext,
     assessment_id: str,
-    request: StartRequest,
     repo: TenantRepository,
     s3: Any,
     settings: Settings,
@@ -207,54 +240,71 @@ def start_assessment(
     logger: Any,
     correlation_id: str,
     provider_factory: Callable[[], PricingProvider],
-) -> Outcome:
+) -> Outcome | None:
+    """Run one queued assessment. None means there was nothing to do (missing or not queued)."""
     sk = assessment_sk(assessment_id)
     item = repo.get_item(sk)
     if item is None:
-        raise NotFoundError("assessment_not_found")
-    if item.get(STATUS_ATTRIBUTE) in TERMINAL:
-        return outcome_from_item(item)
-    if item.get(STATUS_ATTRIBUTE) != AssessmentStatus.UPLOAD_PENDING:
-        raise InternalError("unknown_assessment_status")
+        logger.warning("assessment_missing")
+        return None
+    status = item.get(STATUS_ATTRIBUTE)
+    if status in TERMINAL:
+        return outcome_from_item(item)  # a duplicate or lost delivery: report what is stored
+    if status != AssessmentStatus.QUEUED:
+        # Back in UPLOAD_PENDING (the starter could not send, or the upload was replaced).
+        logger.warning("assessment_not_queued")
+        return None
 
     key = item.get("upload_key")
     prefix = upload_prefix(tenant.tenant_id, assessment_id)
     content_type = item.get("content_type")
     if not isinstance(key, str) or not key.startswith(prefix) or len(key) <= len(prefix):
-        _violation(logger, tenant, correlation_id, "start_assessment")
+        return _violation_and_fail(
+            tenant=tenant, repo=repo, sk=sk, settings=settings, logger=logger,
+            correlation_id=correlation_id,
+        )  # fmt: skip
     if content_type not in (CSV_TYPE, XLSX_TYPE):
-        raise InternalError("unknown_content_type")
+        logger.error("assessment_failed", reason="unknown_content_type")
+        return settle(
+            repo, sk, AssessmentStatus.FAILED, {"failed_reason": "content_type"}, settings
+        )
+    try:
+        current_monthly_cost = parse_monthly_cost(item.get("current_monthly_cost"))
+    except InvalidCostError:
+        logger.error("assessment_failed", reason="stored_cost")
+        return settle(repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_cost"}, settings)
 
     deadline.check()
+    # Rule 13 is enforced at the first use of prices: no provider means a 503 and a retry.
+    provider = provider_factory()
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
     except ClientError as error:
         if _error_code(error) in _NOT_THERE:
-            return Outcome(202, dict(_PENDING))
+            return _back_to_pending(repo, sk, logger)
         raise
     deadline.check()
 
     tags = {tag["Key"]: tag["Value"] for tag in tagging.get("TagSet", [])}
     scan = tags.get(GUARDDUTY_TAG)
     if scan is None:
-        return Outcome(202, dict(_PENDING))
+        return _back_to_pending(repo, sk, logger)
     if scan != SCAN_CLEAN:
         logger.warning("assessment_rejected", reason="scan_not_clean")
-        return _settle(repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "scan_not_clean"})
+        return settle(
+            repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "scan_not_clean"}, settings
+        )
 
     version_id = tagging.get("VersionId")
     if not isinstance(version_id, str) or version_id in ("", "null"):
         logger.error("object_version_unavailable")
         raise InternalError("object_version_unavailable")
 
-    provider = provider_factory()
-    deadline.check()
-
     try:
         response = s3.get_object(Bucket=settings.upload_bucket, Key=key, VersionId=version_id)
     except ClientError as error:
         if _error_code(error) in _NOT_THERE:
-            return Outcome(202, dict(_PENDING))
+            return _back_to_pending(repo, sk, logger)
         raise
     body = response["Body"]
     try:
@@ -268,15 +318,18 @@ def start_assessment(
             or response.get("ContentType") != content_type
         ):
             logger.warning("assessment_rejected", reason="object_metadata")
-            return _settle(
-                repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "object_metadata"}
-            )
+            return settle(
+                repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "object_metadata"},
+                settings,
+            )  # fmt: skip
         data = body.read(limit + 1)
     finally:
         body.close()
     if len(data) > limit:
         logger.warning("assessment_rejected", reason="object_size")
-        return _settle(repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "object_size"})
+        return settle(
+            repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "object_size"}, settings
+        )
     deadline.check()
 
     parse = inventory.parse_csv if content_type == CSV_TYPE else inventory.parse_rvtools_xlsx
@@ -286,11 +339,13 @@ def start_assessment(
     deadline.check()
     if parsed.file_error is not None or parsed.errors:
         logger.warning("assessment_invalid", error_count=len(parsed.errors))
-        return _settle(repo, sk, AssessmentStatus.INVALID, {"error_codes": _error_codes(parsed)})
+        return settle(
+            repo, sk, AssessmentStatus.INVALID, {"error_codes": _error_codes(parsed)}, settings
+        )
 
-    _require_fresh_prices(provider)
+    require_fresh_prices(provider)
     report: SizingReport = size_servers(parsed.servers, provider)
-    tco = compute_tco(request.current_monthly_cost, report)
+    tco = compute_tco(current_monthly_cost, report)
     document = {
         "assessment_id": assessment_id,
         "tco": _tco_document(tco),
@@ -302,9 +357,10 @@ def start_assessment(
     payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_RESULT_BYTES:
         logger.warning("assessment_invalid", error_count=1)
-        return _settle(
-            repo, sk, AssessmentStatus.INVALID, {"error_codes": ["file:result_too_large"]}
-        )
+        return settle(
+            repo, sk, AssessmentStatus.INVALID, {"error_codes": ["file:result_too_large"]},
+            settings,
+        )  # fmt: skip
 
     deadline.check()
     result_key = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}.json"
@@ -316,7 +372,7 @@ def start_assessment(
         ServerSideEncryption="aws:kms",
         SSEKMSKeyId=settings.data_kms_key_arn,
     )
-    outcome = _settle(
+    outcome = settle(
         repo,
         sk,
         AssessmentStatus.COMPLETED,
@@ -326,6 +382,20 @@ def start_assessment(
             "customer_presentable": tco.customer_presentable,
             "pricing_source": tco.pricing_source,
         },
+        settings,
     )
     logger.info("assessment_completed", servers=tco.servers_total)
     return outcome
+
+
+def _back_to_pending(repo: TenantRepository, sk: str, logger: Any) -> Outcome | None:
+    """The scan result is not there (yet) for what the client uploaded: ask the client to start
+    again later instead of holding a queue slot. The message is then consumed, not retried."""
+    repo.transition_status(
+        sk,
+        expected=AssessmentStatus.QUEUED.value,
+        new=AssessmentStatus.UPLOAD_PENDING.value,
+        attributes={"requeued_at": _now()},
+    )
+    logger.info("assessment_back_to_pending")
+    return None
