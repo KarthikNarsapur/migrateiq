@@ -39,7 +39,7 @@ data "aws_iam_policy_document" "apply_edge" {
   statement {
     sid       = "CreateTaggedDistribution"
     effect    = "Allow"
-    actions   = ["cloudfront:CreateDistribution", "cloudfront:TagResource"]
+    actions   = ["cloudfront:CreateDistribution"]
     resources = [local.cloudfront_distribution_arn]
     condition {
       test     = "StringEquals"
@@ -50,6 +50,35 @@ data "aws_iam_policy_document" "apply_edge" {
       test     = "StringEquals"
       variable = "aws:RequestTag/Environment"
       values   = ["dev"]
+    }
+  }
+
+  # Tag-on-create only. The Null condition requires that the distribution has
+  # no Project tag yet, so a distribution that already carries another
+  # project's tag cannot be re-tagged into scope of ManageTaggedDistributions.
+  # Residual risk, accepted for dev (see the README): an existing distribution
+  # with no Project tag at all satisfies the same condition, because IAM cannot
+  # tell creation from tagging an untagged distribution. Unverified whether
+  # CloudFront evaluates aws:ResourceTag for TagResource.
+  statement {
+    sid       = "TagNewDistribution"
+    effect    = "Allow"
+    actions   = ["cloudfront:TagResource"]
+    resources = [local.cloudfront_distribution_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Environment"
+      values   = ["dev"]
+    }
+    condition {
+      test     = "Null"
+      variable = "aws:ResourceTag/Project"
+      values   = ["true"]
     }
   }
 

@@ -212,9 +212,25 @@ def test_no_resource_tag_condition_is_satisfied_by_a_missing_tag() -> None:
     for s in _allows():
         if s.document not in NEW_DOCUMENTS:
             continue
-        for m in re.finditer(r'test\s*=\s*"(\w+)"\s*variable\s*=\s*"([^"]+)"', s.raw):
-            if m.group(2).startswith("aws:ResourceTag/"):
-                assert "IfExists" not in m.group(1), f"{s.document}/{s.sid}: {m.group(0)}"
+        for cond in re.finditer(r"condition \{(.*?)\n    \}", s.raw, re.DOTALL):
+            body = cond.group(1)
+            test = re.search(r'test\s*=\s*"(\w+)"', body)
+            var = re.search(r'variable\s*=\s*"([^"]+)"', body)
+            if test and var and var.group(1).startswith("aws:ResourceTag/"):
+                assert "IfExists" not in test.group(1), f"{s.document}/{s.sid}: {body}"
+
+
+def test_cloudfront_tag_resource_only_applies_to_untagged_distributions() -> None:
+    for s in _allows():
+        if "cloudfront:TagResource" not in s.actions:
+            continue
+        if "aws:RequestTag/Project" in s.raw:
+            assert re.search(r'"Null"\s*variable\s*=\s*"aws:ResourceTag/Project"', s.raw), (
+                f"{s.document}/{s.sid}: tagging needs a Null check on the resource Project tag"
+            )
+            assert not {"cloudfront:UpdateDistribution", "cloudfront:DeleteDistribution"} & set(
+                s.actions
+            )
 
 
 def test_every_create_statement_requires_the_project_request_tag() -> None:

@@ -190,6 +190,13 @@ and each item must be narrowed or re-justified before it is reused there.
   Checkov covers public policies. `sns:Subscribe` is limited to the email
   protocol, but that does not limit the endpoint; the subscription stays pending
   until a person confirms it.
+- **CloudFront tag-on-create can adopt an untagged distribution.**
+  `TagNewDistribution` allows `cloudfront:TagResource` with the Project and
+  Environment request tags and requires the distribution to have no Project tag
+  (`Null`), so a distribution tagged for another project cannot be re-tagged into
+  scope. IAM cannot tell creation from tagging, so an existing distribution with no
+  Project tag at all could be tagged and then managed. Dev account only; whether
+  CloudFront evaluates the condition for `TagResource` is unverified.
 - **Account-wide, untaggable CloudFront resources.** Origin access controls,
   response headers policies and cache policies cannot be tagged, so
   `ManageAccessControlsAndPolicies` covers every one in the account. The apply role
