@@ -96,8 +96,11 @@ module "alarms" {
 
   # The API module is count-gated; these alarms exist only while it does.
   api_enabled    = length(module.api) > 0
-  api_stage_name = coalesce(one(module.api[*].api_stage_name), "unused")
-  function_names = coalesce(one(module.api[*].function_names), {})
+  api_stage_name = try(module.api[0].api_stage_name, "unused")
+  function_names = try(module.api[0].function_names, {})
+
+  api_access_log_group_name = try(module.api[0].access_log_group_name, "")
+  function_log_group_names  = try(module.api[0].function_log_group_names, {})
 }
 
 module "web" {

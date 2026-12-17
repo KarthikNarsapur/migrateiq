@@ -50,7 +50,6 @@ def test_key_policy_has_no_wildcard_principal_and_no_kms_star() -> None:
     assert not re.search(r'type\s*=\s*"AWS"\s*\n\s*identifiers\s*=\s*\["\*"\]', policy)
     assert not re.search(r'"kms:\*"', policy)
     assert "cloudwatch.amazonaws.com" in policy
-    assert "events.amazonaws.com" in policy
     assert "aws:SourceAccount" in policy
 
 
@@ -58,7 +57,7 @@ def test_topic_policy_has_tls_deny_and_source_conditions() -> None:
     policy = _block(_module_code(), 'data "aws_iam_policy_document" "topic"')
     assert "aws:SecureTransport" in policy
     assert re.search(r'effect\s*=\s*"Deny"', policy)
-    assert policy.count("aws:SourceAccount") >= 2
+    assert policy.count("aws:SourceAccount") >= 1
     assert "aws:SourceArn" in policy
     assert not re.search(r'identifiers\s*=\s*\["\*"\]', policy.split('effect = "Deny"')[0])
     assert re.search(r"resource\s+\"aws_sns_topic_policy\"", _module_code())
@@ -86,8 +85,51 @@ def test_no_email_literal_anywhere_in_infra() -> None:
 
 def test_metric_filter_matches_the_backend_event_exactly() -> None:
     code = _module_code()
-    assert re.search(rf'\$\.message\s*=\s*\\?"{VIOLATION_EVENT}\\?"', code)
-    assert "aws_cloudwatch_log_metric_filter" in code
+    block = _block(code, 'resource "aws_cloudwatch_log_metric_filter" "tenant_isolation"')
+    pattern = re.search(r"^\s*pattern\s*=.*$", block, re.MULTILINE)
+    assert pattern is not None
+    assert re.search(rf'\$\.message\s*=\s*\\"{VIOLATION_EVENT}\\"', pattern.group(0))
+
+
+def test_filters_take_log_group_names_from_api_module_outputs() -> None:
+    code = _module_code()
+    assert re.search(
+        r"log_group_name\s*=\s*var\.api_access_log_group_name",
+        _block(code, 'resource "aws_cloudwatch_log_metric_filter" "api_throttled"'),
+    )
+    assert re.search(
+        r"log_group_name\s*=\s*var\.function_log_group_names\[each\.key\]",
+        _block(code, 'resource "aws_cloudwatch_log_metric_filter" "tenant_isolation"'),
+    )
+    out = _code(INFRA / "modules" / "api" / "outputs.tf")
+    assert "aws_cloudwatch_log_group.api_access.name" in out
+    assert "aws_cloudwatch_log_group.function" in out
+    main = _code(INFRA / "envs" / "dev" / "main.tf")
+    assert "module.api[0].access_log_group_name" in main
+    assert "module.api[0].function_log_group_names" in main
+    assert "depends_on = [module.api" not in main
+
+
+def test_waf_rate_limit_alarm_uses_the_rule_metric_name() -> None:
+    waf = _code(INFRA / "modules" / "api" / "waf.tf")
+    assert 'metric_name                = "${var.name_prefix}-api-rate-limit"' in waf
+    block = _block(_module_code(), 'resource "aws_cloudwatch_metric_alarm" "waf_rate_limit"')
+    assert "AWS/WAFV2" in block and "BlockedRequests" in block
+    assert '"${var.name_prefix}-api-rate-limit"' in block
+    assert re.search(r"for_each\s*=\s*local\.api_on", block)
+    assert "WAF rate limit" not in _block(
+        _module_code(), 'resource "aws_cloudwatch_metric_alarm" "api_throttled"'
+    )
+
+
+def test_no_eventbridge_grants() -> None:
+    assert "events.amazonaws.com" not in _module_code()
+
+
+def test_tls_deny_covers_all_sns_actions() -> None:
+    policy = _block(_module_code(), 'data "aws_iam_policy_document" "topic"')
+    deny = policy[policy.index("DenyInsecureTransport") :]
+    assert re.search(r'actions\s*=\s*\["sns:\*"\]', deny)
 
 
 def test_every_alarm_notifies_the_topic_and_missing_data_is_not_breaching() -> None:

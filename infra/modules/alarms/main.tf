@@ -1,7 +1,7 @@
 # Alarm notifications: a KMS-encrypted SNS topic and the alarms that publish to it.
 #
 # - The topic uses a customer managed key (rule 8). Its key policy lets only
-#   the CloudWatch and EventBridge service principals use it, and only for
+#   the CloudWatch service principal use it, and only for
 #   requests made on behalf of this account (aws:SourceAccount).
 # - The email subscription exists only when alarm_email is non-empty. The
 #   address is personal data and is never committed; see docs/alarms.md.
@@ -30,9 +30,8 @@ locals {
   filters            = var.api_enabled && var.enable_log_metric_filters ? { on = true } : {}
   filtered_functions = var.api_enabled && var.enable_log_metric_filters ? var.function_names : {}
 
-  api_name        = "${var.name_prefix}-api"
-  api_access_logs = "${var.name_prefix}-api-access"
-  dlq_name        = "${var.name_prefix}-assessments-dlq"
+  api_name = "${var.name_prefix}-api"
+  dlq_name = "${var.name_prefix}-assessments-dlq"
 }
 
 # --- Key and topic ---------------------------------------------------------
@@ -99,14 +98,17 @@ data "aws_iam_policy_document" "key" {
     }
   }
 
-  # CloudWatch alarms and EventBridge rules publish to an encrypted topic: the
-  # service principal needs to generate a data key and decrypt it.
+  # CloudWatch alarms publish to an encrypted topic: the service principal
+  # needs to generate a data key and decrypt it. The aws:SourceAccount
+  # condition for cloudwatch is unverified: prove it in T2-8 by forcing an
+  # alarm to ALARM. If alarm history shows a KMS failure, drop the condition;
+  # never widen the principal.
   statement {
     sid    = "AlarmServicesPublishToEncryptedTopic"
     effect = "Allow"
     principals {
       type        = "Service"
-      identifiers = ["cloudwatch.amazonaws.com", "events.amazonaws.com"]
+      identifiers = ["cloudwatch.amazonaws.com"]
     }
     actions = [
       "kms:Decrypt",
@@ -145,7 +147,7 @@ data "aws_iam_policy_document" "topic" {
   #checkov:skip=CKV_AWS_283: The publish statement names two service principals and is limited by aws:SourceAccount and aws:SourceArn; there is no wildcard principal.
 
   statement {
-    sid    = "AlarmsAndRulesPublish"
+    sid    = "AlarmsPublish"
     effect = "Allow"
     principals {
       type        = "Service"
@@ -166,34 +168,13 @@ data "aws_iam_policy_document" "topic" {
   }
 
   statement {
-    sid    = "RulesPublish"
-    effect = "Allow"
-    principals {
-      type        = "Service"
-      identifiers = ["events.amazonaws.com"]
-    }
-    actions   = ["sns:Publish"]
-    resources = [aws_sns_topic.alarms.arn]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:SourceAccount"
-      values   = [local.account_id]
-    }
-    condition {
-      test     = "ArnLike"
-      variable = "aws:SourceArn"
-      values   = ["arn:${local.partition}:events:${local.region}:${local.account_id}:rule/${var.name_prefix}-*"]
-    }
-  }
-
-  statement {
     sid    = "DenyInsecureTransport"
     effect = "Deny"
     principals {
       type        = "*"
       identifiers = ["*"]
     }
-    actions   = ["sns:Publish", "sns:Subscribe"]
+    actions   = ["sns:*"]
     resources = [aws_sns_topic.alarms.arn]
     condition {
       test     = "Bool"
@@ -250,7 +231,7 @@ resource "aws_cloudwatch_log_metric_filter" "api_throttled" {
   for_each = local.filters
 
   name           = "${var.name_prefix}-api-throttled"
-  log_group_name = local.api_access_logs
+  log_group_name = var.api_access_log_group_name
   pattern        = "{ $.status = \"429\" }"
 
   metric_transformation {
@@ -265,7 +246,7 @@ resource "aws_cloudwatch_metric_alarm" "api_throttled" {
   for_each = local.filters
 
   alarm_name          = "${var.name_prefix}-api-throttled"
-  alarm_description   = "API Gateway answered 429 (throttled). Also counts WAF rate limit responses logged as 429. Silence does not prove health."
+  alarm_description   = "API Gateway answered 429 (throttled). Silence does not prove health."
   namespace           = local.metric_namespace
   metric_name         = "ApiThrottled"
   statistic           = "Sum"
@@ -279,6 +260,33 @@ resource "aws_cloudwatch_metric_alarm" "api_throttled" {
   ok_actions    = local.alarm_actions
 
   depends_on = [aws_cloudwatch_log_metric_filter.api_throttled]
+}
+
+# The WAF rate-based rule blocks with the default action (403), not 429, so
+# the access log filter above does not see it. BlockedRequests for the rule
+# does. The rule metric name comes from infra/modules/api/waf.tf.
+resource "aws_cloudwatch_metric_alarm" "waf_rate_limit" {
+  for_each = local.api_on
+
+  alarm_name          = "${var.name_prefix}-api-waf-rate-limit"
+  alarm_description   = "The WAF per-IP rate limit blocked requests. Silence does not prove health."
+  namespace           = "AWS/WAFV2"
+  metric_name         = "BlockedRequests"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    WebACL = local.api_name
+    Rule   = "${var.name_prefix}-api-rate-limit"
+    Region = local.region
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
 }
 
 # --- Work queue --------------------------------------------------------------
@@ -360,7 +368,7 @@ resource "aws_cloudwatch_log_metric_filter" "tenant_isolation" {
   for_each = local.filtered_functions
 
   name           = "${var.name_prefix}-${replace(each.key, "_", "-")}-tenant-isolation"
-  log_group_name = "/aws/lambda/${each.value}"
+  log_group_name = var.function_log_group_names[each.key]
   pattern        = "{ $.message = \"tenant_isolation_violation\" }"
 
   metric_transformation {

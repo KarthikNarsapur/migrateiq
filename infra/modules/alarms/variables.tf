@@ -37,6 +37,18 @@ variable "function_names" {
   default     = {}
 }
 
+variable "api_access_log_group_name" {
+  description = "Name of the API access log group, from the api module output. Passing the output makes Terraform create the group before the metric filter."
+  type        = string
+  default     = ""
+}
+
+variable "function_log_group_names" {
+  description = "Function log group names by function key, from the api module output."
+  type        = map(string)
+  default     = {}
+}
+
 variable "enable_log_metric_filters" {
   description = "Create the CloudWatch Logs metric filters (tenant isolation violations, API 429 responses) and their alarms. They need logs:PutMetricFilter and logs:DescribeMetricFilters on the dev log groups in the apply role."
   type        = bool

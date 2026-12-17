@@ -52,3 +52,13 @@ output "function_role_arns" {
   description = "Execution role ARN by function key."
   value       = { for key, role in aws_iam_role.function : key => role.arn }
 }
+
+output "access_log_group_name" {
+  description = "Name of the API access log group, so metric filters depend on the group."
+  value       = aws_cloudwatch_log_group.api_access.name
+}
+
+output "function_log_group_names" {
+  description = "Function log group names by function key, so metric filters depend on the groups."
+  value       = { for k, g in aws_cloudwatch_log_group.function : k => g.name }
+}
