@@ -1,4 +1,4 @@
-# The four functions. Code comes from S3 (the packaging workflow, T2-4, builds
+# The five functions. Code comes from S3 (the packaging workflow, T2-4, builds
 # the zip and uploads it); environment variables carry configuration only.
 #
 # Not set, and why:
@@ -79,7 +79,7 @@ resource "aws_lambda_function" "function" {
   depends_on = [aws_iam_role_policy.function]
 }
 
-# API Gateway may invoke the three API functions, from this API only.
+# API Gateway may invoke the four API functions, from this API only.
 resource "aws_lambda_permission" "api" {
   for_each = local.api_routes
 

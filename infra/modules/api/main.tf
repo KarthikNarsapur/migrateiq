@@ -36,8 +36,7 @@ locals {
   reports_results_objects_arn = "arn:${local.partition}:s3:::${var.reports_bucket_name}/results/*"
 
   # One entry per function. Keys are the handler module names in
-  # backend/src/migrateiq/handlers. The worker handler (assessment_worker) is
-  # written by T1-3.
+  # backend/src/migrateiq/handlers.
   functions = {
     upload_url = {
       handler     = "migrateiq.handlers.upload_url.handler"
@@ -55,6 +54,14 @@ locals {
     }
     assessment_get = {
       handler     = "migrateiq.handlers.assessment_get.handler"
+      memory_size = 1769
+      timeout     = 10
+      api         = true
+      queue       = false
+    }
+    # Signs a short-lived download link for a report the worker already wrote.
+    report_url = {
+      handler     = "migrateiq.handlers.report_url.handler"
       memory_size = 1769
       timeout     = 10
       api         = true
