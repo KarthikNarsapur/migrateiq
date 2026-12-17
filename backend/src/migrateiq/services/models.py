@@ -12,6 +12,11 @@ UPLOAD_EXPIRY_SECONDS = 300
 GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"
 SCAN_CLEAN = "NO_THREATS_FOUND"
 GENERIC_REJECTION = "The file could not be accepted."
+GENERIC_FAILURE = "The assessment could not be completed. Upload the file again to retry."
+# A start call for an assessment that is still QUEUED re-sends its message only after this long,
+# so a crash between the status change and the send is healed by the client's next poll.
+REQUEUE_AFTER_SECONDS = 300
+SECONDS_PER_DAY = 86_400
 MAX_RESULT_BYTES = 4_800_000
 MAX_ERROR_CODES = 50
 
@@ -20,12 +25,23 @@ _ASSESSMENT_PREFIX = "ASSESSMENT#"
 
 class AssessmentStatus(StrEnum):
     UPLOAD_PENDING = "UPLOAD_PENDING"
+    QUEUED = "QUEUED"
     COMPLETED = "COMPLETED"
     REJECTED = "REJECTED"
     INVALID = "INVALID"
+    FAILED = "FAILED"
+    EXPIRED = "EXPIRED"
 
 
-TERMINAL = (AssessmentStatus.COMPLETED, AssessmentStatus.REJECTED, AssessmentStatus.INVALID)
+TERMINAL = (
+    AssessmentStatus.COMPLETED,
+    AssessmentStatus.REJECTED,
+    AssessmentStatus.INVALID,
+    AssessmentStatus.FAILED,
+    AssessmentStatus.EXPIRED,
+)
+# Statuses that still wait for something and so can expire.
+EXPIRABLE = (AssessmentStatus.UPLOAD_PENDING, AssessmentStatus.QUEUED)
 
 
 def assessment_sk(assessment_id: str) -> str:

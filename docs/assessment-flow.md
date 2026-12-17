@@ -8,7 +8,8 @@ open. The code is in `backend/src/migrateiq/handlers/`, `services/`, `core/` and
 | Handler | Route | Purpose |
 |---------|-------|---------|
 | `upload_url` | `POST /assessments/upload-url` | Create an assessment and return a 5 minute pre-signed POST form. |
-| `assessment_start` | `POST /assessments/{assessment_id}/start` | Check the scan result, read the scanned version, size it and store the result. |
+| `assessment_start` | `POST /assessments/{assessment_id}/start` | Validate, check the scan tag, queue the work and return 202 (see Asynchronous processing). |
+| `assessment_worker` | SQS event source mapping | Read the scanned version, size it and store the result. |
 | `assessment_get` | `GET /assessments/{assessment_id}` | Return the status and, when allowed, the result. |
 
 All three take the tenant only from the Cognito **ID token** claim `custom:tenant_id` through
@@ -207,3 +208,44 @@ boto3 in the layer and add it to the runtime lockfile.
 - **Alarms.** `tenant_isolation_violation`, `object_version_unavailable` and
   `assessment_rejected` are logged events with no metric filter yet.
 - No Tracer or Metrics from Powertools; logging only.
+
+## Asynchronous processing (T1-3)
+
+`assessment_start` no longer parses. It validates the body, requires a pricing provider (503
+otherwise, so nothing that could not be presented is queued), reads the scan tag with
+`GetObjectTagging` (no tag: 202 `PENDING`, not queued; any value but the exact clean one:
+`REJECTED`), moves the item `UPLOAD_PENDING -> QUEUED` with the cost and sends one message, then
+answers 202 `{"status":"QUEUED","assessment_id":...}`. If the send fails the transition is undone
+and the answer is 503. A repeat call on a `QUEUED` item returns the stored state and re-sends the
+message only if it is older than 5 minutes (the first call died between the update and the send).
+
+`assessment_worker` handles the message: it builds `TENANT#<tenant>` keys from the validated
+tenant, re-reads the item (status `QUEUED`, upload key under that tenant's prefix, stored cost),
+repeats the scan-tag-first, version-pinned read, parses, sizes, stores the result and makes the
+conditional transition `QUEUED -> COMPLETED`. Redelivery is safe: a crash leaves the item
+`QUEUED`, a lost race reports what the winner stored, and results are one object per attempt.
+
+Statuses: `UPLOAD_PENDING`, `QUEUED`, then one of `COMPLETED`, `REJECTED`, `INVALID`, `FAILED`
+(poison message, ended on its last delivery) or `EXPIRED` (waited longer than
+`PENDING_MAX_AGE_MINUTES`). The worker puts a `QUEUED` item back to `UPLOAD_PENDING` when the
+scan tag for the object is missing at that point, and consumes the message.
+
+Message (JSON, at most 1,024 bytes, exact fields, no duplicates):
+`{"v":1,"kind":"process"|"expire","tenant_id":"<validated tenant>","assessment_id":"<uuid>"}`.
+Malformed messages are logged with a fixed reason and dropped. `expire` messages are sent by
+`upload_url` (delay up to 15 minutes) and re-send themselves until the assessment is old enough
+or finished; no cross-tenant listing is needed.
+
+Settings: `QUEUE_URL`, `RETENTION_DAYS` (default 30, a business decision still open),
+`PENDING_MAX_AGE_MINUTES` (default 60) and `QUEUE_MAX_RECEIVES` (default 3, must equal the
+queue's redrive `maxReceiveCount`). Items carry `ttl` (epoch seconds) and `retention_days`; the
+table needs TTL enabled on `ttl`.
+
+IAM for T2-3: `assessment_start` and `upload_url` need `sqs:SendMessage` on the queue ARN (and
+`kms:GenerateDataKey` and `kms:Decrypt` on the queue key); `assessment_start` no longer needs
+`s3:GetObjectVersion` or `s3:PutObject`. `assessment_worker` needs `sqs:ReceiveMessage`,
+`sqs:DeleteMessage`, `sqs:GetQueueAttributes`, `sqs:ChangeMessageVisibility` on the queue,
+`sqs:SendMessage` on the same queue (expiry re-sends), `kms:Decrypt` and
+`kms:GenerateDataKey` on the queue key, the old `assessment_start` S3, DynamoDB and KMS grants,
+and `functionResponseTypes = ["ReportBatchItemFailures"]` with batch size 1, a visibility timeout
+of at least 6 times the function timeout, and a dead-letter queue with `maxReceiveCount` 3.

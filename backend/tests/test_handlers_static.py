@@ -39,6 +39,11 @@ FORBIDDEN_REQUEST_LITERALS = {
     "claims",
 }
 FORBIDDEN_DIRECT_IMPORTS = {"boto3", "botocore"}
+# Handlers for non-API events (an SQS event source mapping) have no authorizer claims. They are
+# listed by name, not by pattern, so a new handler cannot opt out by accident. Every one of them
+# must read its records and tenant only through common.queue_message, which validates the tenant
+# with the same rules as the JWT claim; all the other handler rules above still apply to them.
+QUEUE_HANDLERS = {"assessment_worker.py"}
 
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
@@ -139,19 +144,37 @@ def test_the_expected_handlers_exist_and_expose_a_handler_function() -> None:
         "upload_url.py",
         "assessment_start.py",
         "assessment_get.py",
+        "assessment_worker.py",
     }
-    for name in ("upload_url", "assessment_start", "assessment_get"):
+    for name in ("upload_url", "assessment_start", "assessment_get", "assessment_worker"):
         tree = ast.parse((SRC / "handlers" / f"{name}.py").read_text(encoding="utf-8"))
         functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
         assert "handler" in functions
         assert [a.arg for a in functions["handler"].args.args] == ["event", "context"]
 
 
-@pytest.mark.parametrize("path", HANDLERS, ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "path", [p for p in HANDLERS if p.name not in QUEUE_HANDLERS], ids=lambda p: p.name
+)
 def test_every_handler_takes_the_tenant_from_common_auth(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     assert "from migrateiq.common.auth import get_tenant_context" in text
     assert "get_tenant_context(event)" in text
+
+
+@pytest.mark.parametrize(
+    "path", [p for p in HANDLERS if p.name in QUEUE_HANDLERS], ids=lambda p: p.name
+)
+def test_queue_handlers_take_the_tenant_only_from_the_validated_message(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert "from migrateiq.common.queue_message import" in text
+    assert "decode_message(" in text and "sqs_records(event)" in text
+    assert "get_tenant_context" not in text  # there are no authorizer claims on this path
+    assert "json" not in text  # the body is parsed by the schema validator, never by the handler
+
+
+def test_the_queue_handler_list_names_only_files_that_exist() -> None:
+    assert {p.name for p in HANDLERS} >= QUEUE_HANDLERS
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +208,21 @@ VIOLATING_HANDLER_SNIPPETS = {
 @pytest.mark.parametrize("name", list(VIOLATING_HANDLER_SNIPPETS))
 def test_the_checker_catches_handler_violations(name: str) -> None:
     assert find_violations(VIOLATING_HANDLER_SNIPPETS[name], kind="handler"), name
+
+
+VIOLATING_QUEUE_HANDLER_SNIPPETS = {
+    "tenant from the record body": "import json\n"
+    + _handler('return json.loads(event["Records"][0]["body"])["tenant_id"]'),
+    "tenant literal in a record": _handler('return record["tenant_id"]'),
+    "event indexed": _handler('return event["Records"]'),
+    "boto3 client": "import boto3\n" + _handler("return boto3.client('sqs')"),
+}
+
+
+@pytest.mark.parametrize("name", list(VIOLATING_QUEUE_HANDLER_SNIPPETS))
+def test_the_checker_catches_queue_handler_violations(name: str) -> None:
+    """Queue handlers get the same literal, event and import rules as API handlers."""
+    assert find_violations(VIOLATING_QUEUE_HANDLER_SNIPPETS[name], kind="handler"), name
 
 
 def test_the_checker_uses_exact_literals_not_substrings() -> None:

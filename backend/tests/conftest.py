@@ -14,7 +14,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from api_helpers import ENVIRONMENT, REPORTS_BUCKET, UPLOAD_BUCKET, S3Calls
+from api_helpers import ENVIRONMENT, QUEUE_NAME, REPORTS_BUCKET, UPLOAD_BUCKET, S3Calls
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.logging import get_logger
 from migrateiq.common.tenancy import PK_ATTRIBUTE, SK_ATTRIBUTE
@@ -131,11 +131,21 @@ def api_env(table: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
     for name, value in ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
     aws.clear_caches()
+    sqs = boto3.client("sqs", region_name="ap-south-1")
+    queue_url = sqs.create_queue(QueueName=QUEUE_NAME)["QueueUrl"]
+    monkeypatch.setenv("QUEUE_URL", queue_url)
     settings = load_settings()
     s3 = aws.s3_client(settings)
     location = {"LocationConstraint": "ap-south-1"}
     s3.create_bucket(Bucket=UPLOAD_BUCKET, CreateBucketConfiguration=location)
     s3.put_bucket_versioning(Bucket=UPLOAD_BUCKET, VersioningConfiguration={"Status": "Enabled"})
     s3.create_bucket(Bucket=REPORTS_BUCKET, CreateBucketConfiguration=location)
-    yield SimpleNamespace(settings=settings, s3=s3, table=table, calls=S3Calls(s3))
+    yield SimpleNamespace(
+        settings=settings,
+        s3=s3,
+        table=table,
+        calls=S3Calls(s3),
+        sqs=sqs,
+        queue_url=queue_url,
+    )
     aws.clear_caches()

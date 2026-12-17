@@ -1,4 +1,4 @@
-"""POST /assessments/{assessment_id}/start: process a scanned upload, within a time budget."""
+"""POST /assessments/{assessment_id}/start: validate and queue a scanned upload, then return."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ from migrateiq.common.logging import bind_request_context, get_logger
 from migrateiq.common.settings import Settings, load_settings
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.services.pricing_source import get_pricing_provider
-from migrateiq.services.processing import start_assessment
+from migrateiq.services.starting import start_assessment
 from migrateiq.services.validation import validate_start_request
+from migrateiq.services.work_queue import WorkQueue
 
 logger = get_logger("migrateiq-assessment-start")
 
@@ -38,6 +39,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             request=request,
             repo=repo,
             s3=aws.s3_client(settings),
+            queue=WorkQueue(aws.sqs_client(settings), settings),
             settings=settings,
             deadline=deadline,
             logger=logger,

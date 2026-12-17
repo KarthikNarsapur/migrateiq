@@ -15,7 +15,9 @@ from migrateiq.services.models import (
     assessment_sk,
     upload_prefix,
 )
+from migrateiq.services.processing import retention_attributes
 from migrateiq.services.validation import UploadRequest
+from migrateiq.services.work_queue import MAX_DELAY_SECONDS, WorkQueue
 
 
 def create_upload(
@@ -25,6 +27,8 @@ def create_upload(
     repo: TenantRepository,
     s3: Any,
     settings: Settings,
+    queue: WorkQueue | None = None,
+    logger: Any = None,
 ) -> dict[str, Any]:
     assessment_id = str(uuid.uuid4())
     key = f"{upload_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}"
@@ -58,8 +62,18 @@ def create_upload(
             "declared_size": request.size,
             "upload_key": key,
             "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            **retention_attributes(settings),
         },
     )
+    if queue is not None:
+        # The expiry check ends the assessment if it never finishes. Losing it is not an error
+        # for the client: the item's TTL still removes it.
+        try:
+            first_check = min(settings.pending_max_age_minutes * 60, MAX_DELAY_SECONDS)
+            queue.send_expiry_check(tenant, assessment_id, first_check)
+        except Exception:
+            if logger is not None:
+                logger.exception("expiry_check_not_queued")
     return {
         "assessment_id": assessment_id,
         "upload": {"url": post["url"], "fields": post["fields"]},
