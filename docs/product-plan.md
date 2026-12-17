@@ -44,8 +44,10 @@ Done and applied: bootstrap stack (OIDC roles, permissions boundary, state bucke
 data modules in dev, the uploads bucket scan policy, the scan role, the API Gateway CloudWatch role.
 Done and merged in code: parser, sizing, TCO core, the three handlers (`upload_url`, `assessment_start`,
 `assessment_get`), services, hash-pinned runtime requirements.
-Not built: pricing provider, async processing, reports, frontend, scan plan, API module, packaging
-and deploy, web hosting, alarms, lifecycle rules, FTR evidence.
+Since merged in code: pricing provider (T1-1), RVTools headers (T1-2), async processing (T1-3),
+reports (T1-4, `docs/reports.md`), scan module (T2-1), bootstrap widening (T2-2), API module (T2-3),
+web hosting (T2-5), alarms (T2-6). Not built: frontend, packaging and deploy, lifecycle rules, the
+end-to-end runbook, FTR evidence.
 
 ## 4. Work items
 

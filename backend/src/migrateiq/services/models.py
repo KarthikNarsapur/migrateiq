@@ -20,6 +20,12 @@ SECONDS_PER_DAY = 86_400
 MAX_RESULT_BYTES = 4_800_000
 MAX_ERROR_CODES = 50
 
+# Report download links (CLAUDE.md rule 9): the shortest practical expiry, one object key.
+REPORT_URL_EXPIRY_SECONDS = 300
+# The item attributes that hold each report's object key, by format.
+REPORT_KEY_ATTRIBUTES = {"pdf": "report_pdf_key", "csv": "report_csv_key"}
+REPORT_FORMATS = frozenset(REPORT_KEY_ATTRIBUTES)
+
 _ASSESSMENT_PREFIX = "ASSESSMENT#"
 
 
@@ -62,3 +68,12 @@ def result_prefix(tenant_id: str, assessment_id: str) -> str:
 
 def has_prefix(key: object, prefix: str) -> bool:
     return isinstance(key, str) and key.startswith(prefix) and len(key) > len(prefix)
+
+
+def report_file_name(assessment_id: str, report_format: str) -> str:
+    """The download name. Built from the validated UUID and a fixed format, never user text."""
+    return f"migrateiq-assessment-{assessment_id}.{report_format}"
+
+
+def attachment(assessment_id: str, report_format: str) -> str:
+    return f'attachment; filename="{report_file_name(assessment_id, report_format)}"'

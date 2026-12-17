@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -39,7 +39,14 @@ from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
 from migrateiq.core import inventory
 from migrateiq.core.price_snapshot import SnapshotRefusedError
-from migrateiq.core.pricing import PricingProvider
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, PricingProvider
+from migrateiq.core.report import (
+    CSV_CONTENT_TYPE,
+    PDF_CONTENT_TYPE,
+    ReportDataError,
+    Reports,
+    build_reports,
+)
 from migrateiq.core.sizing import ServerSizing, SizingReport, size_servers
 from migrateiq.core.tco import InvalidCostError, TcoResult, compute_tco, parse_monthly_cost
 from migrateiq.services.models import (
@@ -49,6 +56,7 @@ from migrateiq.services.models import (
     GUARDDUTY_TAG,
     MAX_ERROR_CODES,
     MAX_RESULT_BYTES,
+    REPORT_KEY_ATTRIBUTES,
     SCAN_CLEAN,
     SECONDS_PER_DAY,
     TERMINAL,
@@ -56,6 +64,7 @@ from migrateiq.services.models import (
     AssessmentStatus,
     assessment_id_of,
     assessment_sk,
+    attachment,
     result_prefix,
     upload_prefix,
 )
@@ -187,6 +196,23 @@ def _server_document(server: inventory.Server, sizing: ServerSizing) -> dict[str
         if on_demand is None
         else _money((savings if savings is not None else on_demand) + sizing.storage_monthly),
         "storage_monthly": _money(sizing.storage_monthly),
+    }
+
+
+def result_document(
+    assessment_id: str,
+    servers: Sequence[inventory.Server],
+    report: SizingReport,
+    tco: TcoResult,
+) -> dict[str, Any]:
+    """The stored result: what assessment_get returns and what the reports are built from."""
+    return {
+        "assessment_id": assessment_id,
+        "tco": _tco_document(tco),
+        "servers": [
+            _server_document(server, sizing)
+            for server, sizing in zip(servers, report.results, strict=True)
+        ],
     }
 
 
@@ -346,14 +372,7 @@ def process_assessment(
     require_fresh_prices(provider)
     report: SizingReport = size_servers(parsed.servers, provider)
     tco = compute_tco(current_monthly_cost, report)
-    document = {
-        "assessment_id": assessment_id,
-        "tco": _tco_document(tco),
-        "servers": [
-            _server_document(server, sizing)
-            for server, sizing in zip(parsed.servers, report.results, strict=True)
-        ],
-    }
+    document = result_document(assessment_id, parsed.servers, report, tco)
     payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_RESULT_BYTES:
         logger.warning("assessment_invalid", error_count=1)
@@ -362,22 +381,47 @@ def process_assessment(
             settings,
         )  # fmt: skip
 
+    # Reports only for a result a customer may see (rule 13); core.report refuses anything else
+    # as well. They are built before anything is written, so a failure stores nothing.
+    rendered: Reports | None = None
+    if tco.customer_presentable is True and tco.pricing_source == AWS_PRICE_LIST_SOURCE:
+        try:
+            rendered = build_reports(
+                document, generated_at=datetime.now(UTC), on_progress=deadline.check
+            )
+        except ReportDataError as error:
+            # Deterministic for this result: a retry would fail the same way, so end it now
+            # instead of spending the queue's deliveries. The reason is a fixed slug.
+            logger.error("report_build_failed", reason=str(error))
+            return settle(
+                repo, sk, AssessmentStatus.FAILED, {"failed_reason": "report_data"}, settings
+            )
+
     deadline.check()
-    result_key = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}.json"
-    s3.put_object(
-        Bucket=settings.reports_bucket,
-        Key=result_key,
-        Body=payload,
-        ContentType="application/json",
-        ServerSideEncryption="aws:kms",
-        SSEKMSKeyId=settings.data_kms_key_arn,
-    )
+    # One random name per attempt for the result and its reports: the conditional transition
+    # decides which attempt's objects count.
+    stem = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}"
+    result_key = f"{stem}.json"
+    _store(s3, settings, result_key, payload, "application/json")
+    report_keys: dict[str, str] = {}
+    if rendered is not None:
+        for report_format, body, content_type in (
+            ("pdf", rendered.pdf, PDF_CONTENT_TYPE),
+            ("csv", rendered.csv, CSV_CONTENT_TYPE),
+        ):
+            key = f"{stem}.{report_format}"
+            _store(
+                s3, settings, key, body, content_type,
+                disposition=attachment(assessment_id, report_format),
+            )  # fmt: skip
+            report_keys[REPORT_KEY_ATTRIBUTES[report_format]] = key
     outcome = settle(
         repo,
         sk,
         AssessmentStatus.COMPLETED,
         {
             "result_key": result_key,
+            **report_keys,
             "summary": _summary(tco),
             "customer_presentable": tco.customer_presentable,
             "pricing_source": tco.pricing_source,
@@ -386,6 +430,27 @@ def process_assessment(
     )
     logger.info("assessment_completed", servers=tco.servers_total)
     return outcome
+
+
+def _store(
+    s3: Any,
+    settings: Settings,
+    key: str,
+    body: bytes,
+    content_type: str,
+    *,
+    disposition: str | None = None,
+) -> None:
+    extra = {} if disposition is None else {"ContentDisposition": disposition}
+    s3.put_object(
+        Bucket=settings.reports_bucket,
+        Key=key,
+        Body=body,
+        ContentType=content_type,
+        ServerSideEncryption="aws:kms",
+        SSEKMSKeyId=settings.data_kms_key_arn,
+        **extra,
+    )
 
 
 def _back_to_pending(repo: TenantRepository, sk: str, logger: Any) -> Outcome | None:

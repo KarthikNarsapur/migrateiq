@@ -11,8 +11,9 @@ open. The code is in `backend/src/migrateiq/handlers/`, `services/`, `core/` and
 | `assessment_start` | `POST /assessments/{assessment_id}/start` | Validate, check the scan tag, queue the work and return 202 (see Asynchronous processing). |
 | `assessment_worker` | SQS event source mapping | Read the scanned version, size it and store the result. |
 | `assessment_get` | `GET /assessments/{assessment_id}` | Return the status and, when allowed, the result. |
+| `report_url` | `GET /assessments/{assessment_id}/report/{pdf\|csv}` | Return a 5 minute pre-signed GET for the PDF or CSV report (see `docs/reports.md`). |
 
-All three take the tenant only from the Cognito **ID token** claim `custom:tenant_id` through
+All the API handlers take the tenant only from the Cognito **ID token** claim `custom:tenant_id` through
 `common.auth`. Access tokens do not carry custom attributes, so the API Gateway authorizer must be
 a Cognito user pool authorizer used with ID tokens, and the frontend must send the ID token.
 
@@ -89,7 +90,9 @@ is **not** exercised by any test.
 ## Results and orphaned objects
 
 Each attempt that reaches the write stores a new object
-`results/<tenant>/<assessment_id>/<uuid4>.json` in the reports bucket (SSE-KMS). The key is random
+`results/<tenant>/<assessment_id>/<uuid4>.json` in the reports bucket (SSE-KMS), and, for a
+customer-presentable result only, the PDF and CSV reports next to it as `<uuid4>.pdf` and
+`<uuid4>.csv` (`docs/reports.md`). The key is random
 because a retry can carry a different cost. The DynamoDB item stores the key, and the conditional
 transition decides which one counts.
 
@@ -142,6 +145,7 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 | `upload_url` | `PutItem` | `s3:PutObject` on `incoming/*` (the signer's authority for the form) | none | `GenerateDataKey`, `Decrypt` |
 | `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. No `s3:GetObject`. (The boundary also allows `s3:GetObjectVersionTagging` there; the function does not need it.) | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
 | `assessment_get` | `GetItem` | none | `s3:GetObject` on `results/*` | `Decrypt` |
+| `report_url` | `GetItem` | none | `s3:GetObject` on `results/*` (signs the download, `HeadObject`) | `Decrypt` |
 
 **The clean-tag deny must cover `s3:GetObjectVersion` as well as `s3:GetObject`.** A version-pinned
 read is authorised as `s3:GetObjectVersion`, so a deny written only for `s3:GetObject` would not
