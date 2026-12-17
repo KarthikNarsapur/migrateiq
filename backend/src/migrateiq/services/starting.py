@@ -138,13 +138,15 @@ def start_assessment(
             expected=AssessmentStatus.UPLOAD_PENDING,
         )
 
+    queued_at = datetime.now(UTC).strftime(_TIME)
     won = repo.transition_status(
         sk,
         expected=AssessmentStatus.UPLOAD_PENDING.value,
         new=AssessmentStatus.QUEUED.value,
         attributes={
             "current_monthly_cost": str(request.current_monthly_cost),
-            "queued_at": datetime.now(UTC).strftime(_TIME),
+            "queued_at": queued_at,
+            "requeued_at": queued_at,
         },
     )
     if won:
@@ -177,18 +179,20 @@ def _already_queued(
 ) -> Outcome:
     """A repeat call. If the message is overdue it is re-sent, once per window.
 
-    The re-send is won with a conditional update of `queued_at` (old value to now), so of any
+    The re-send is won with a conditional update of `requeued_at` (old value to now), so of any
     number of concurrent or repeated calls exactly one sends, and the next one waits a window.
     """
-    age = _seconds_since(item.get("queued_at"))
-    old = item.get("queued_at")
+    # `queued_at` is the original queue time and only expiry reads it. The re-send window moves
+    # `requeued_at`, so polling cannot keep an assessment alive past its expiry age.
+    old = item.get("requeued_at")
+    age = _seconds_since(old)
     if (age is None or age >= REQUEUE_AFTER_SECONDS) and old is not None:
         sk = assessment_sk(assessment_id)
         now = datetime.now(UTC).strftime(_TIME)
         won = now != old and repo.replace_attribute_if(
             sk,
             status=AssessmentStatus.QUEUED.value,
-            attribute="queued_at",
+            attribute="requeued_at",
             expected=old,
             new=now,
         )
@@ -200,7 +204,7 @@ def _already_queued(
                 repo.replace_attribute_if(
                     sk,
                     status=AssessmentStatus.QUEUED.value,
-                    attribute="queued_at",
+                    attribute="requeued_at",
                     expected=now,
                     new=old,
                 )

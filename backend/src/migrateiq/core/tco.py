@@ -14,7 +14,6 @@ import re
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.core.sizing import ServerSizing, SizingReport, SizingStatus
 
 MAX_MONTHLY_COST = Decimal(100_000_000)
@@ -151,5 +150,5 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         low_confidence_share_pct=share,
         is_complete=unsized == 0,
         pricing_source=report.pricing_source,
-        customer_presentable=report.presentable and report.pricing_source == AWS_PRICE_LIST_SOURCE,
+        customer_presentable=report.presentable,
     )

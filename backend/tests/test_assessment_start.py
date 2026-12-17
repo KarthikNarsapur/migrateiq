@@ -91,6 +91,7 @@ class TestQueuesAndReturns:
         item = item_of(api_env, "tenant-a", assessment)
         assert item["status"] == "QUEUED"
         assert item["current_monthly_cost"] == "2500.50"
+        assert item["requeued_at"] == item["queued_at"]
         assert queued_messages(api_env) == [
             {
                 "v": 1,
@@ -196,7 +197,14 @@ class TestQueuesAndReturns:
         for _ in range(6):
             assert response_body(start("tenant-a", stuck.assessment_id))["status"] == "QUEUED"
         assert len(queued_messages(api_env)) == 1
-        assert item_of(api_env, "tenant-a", stuck)["queued_at"] != "2026-01-01T00:00:00Z"
+        assert item_of(api_env, "tenant-a", stuck)["requeued_at"] != "2026-01-01T00:00:00Z"
+
+    def test_re_sends_never_move_the_original_queue_time(self, api_env: Any, provider: Any) -> None:
+        stuck = seed_queued(api_env, "tenant-a", extra={"queued_at": "2026-01-01T00:00:00Z"})
+        start("tenant-a", stuck.assessment_id)
+        item = item_of(api_env, "tenant-a", stuck)
+        assert item["queued_at"] == "2026-01-01T00:00:00Z"
+        assert item["requeued_at"] != "2026-01-01T00:00:00Z"
 
     def test_a_call_that_loses_the_resend_race_sends_nothing(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
@@ -224,7 +232,7 @@ class TestQueuesAndReturns:
         real_client = assessment_start.aws.sqs_client
         monkeypatch.setattr(assessment_start.aws, "sqs_client", lambda _s: BrokenQueue())
         assert start("tenant-a", stuck.assessment_id)["statusCode"] == 503
-        assert item_of(api_env, "tenant-a", stuck)["queued_at"] == "2026-01-01T00:00:00Z"
+        assert item_of(api_env, "tenant-a", stuck)["requeued_at"] == "2026-01-01T00:00:00Z"
         monkeypatch.setattr(assessment_start.aws, "sqs_client", real_client)
         start("tenant-a", stuck.assessment_id)
         assert len(queued_messages(api_env)) == 1

@@ -107,6 +107,7 @@ def seed_queued(env: Any, tenant: str, *, cost: str = "1000.00", **kwargs: Any) 
         "queued_at": "2026-12-16T00:00:01Z",
         **kwargs.pop("extra", {}),
     }
+    extra.setdefault("requeued_at", extra["queued_at"])
     return seed_assessment(env, tenant, status="QUEUED", extra=extra, **kwargs)
 
 

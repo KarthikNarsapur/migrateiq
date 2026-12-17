@@ -34,6 +34,11 @@ DEFAULT_QUERY_LIMIT = 50
 MAX_QUERY_LIMIT = 100
 VIOLATION_EVENT = "tenant_isolation_violation"
 
+# The only attributes replace_attribute_if may change. Extend it only by editing this file: the
+# method compares and sets a value without a status change, so it must not reach anything that
+# decides access, location, retention or state.
+REPLACEABLE_ATTRIBUTES = frozenset({"requeued_at"})
+
 _RESERVED_ATTRIBUTES = frozenset({PK_ATTRIBUTE.lower(), SK_ATTRIBUTE.lower()})
 # Names a transition may set: lower snake case. Status values: upper snake case.
 _ATTRIBUTE_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
@@ -257,6 +262,8 @@ class TenantRepository:
         """
         self._validate_sk(sk)
         self._validate_status(status)
+        if attribute not in REPLACEABLE_ATTRIBUTES:
+            raise ValidationError("attribute_not_replaceable")
         self._validate_transition_attributes({attribute: new})
         try:
             response = self._table.update_item(

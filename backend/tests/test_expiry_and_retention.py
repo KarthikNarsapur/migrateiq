@@ -97,6 +97,26 @@ class TestExpiryCheck:
         run_worker("tenant-a", item.assessment_id, kind="expire")
         assert item_of(api_env, "tenant-a", item)["status"] == "EXPIRED"
 
+    def test_polling_every_five_minutes_cannot_keep_a_queued_item_alive(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: None)
+        item = seed_queued(api_env, "tenant-a", extra={"queued_at": _ago(hours=3)})
+        event = api_event(
+            tenant="tenant-a",
+            path={"assessment_id": item.assessment_id},
+            body={"current_monthly_cost": "1"},
+        )
+        for _ in range(3):  # each poll may re-send, and each re-send moves requeued_at only
+            assessment_start.handler(event, FakeContext())
+            api_env.table.update_item(
+                Key={"pk": "TENANT#tenant-a", "sk": item.sk},
+                UpdateExpression="SET requeued_at = :t",
+                ExpressionAttributeValues={":t": _ago(minutes=6)},
+            )
+        run_worker("tenant-a", item.assessment_id, kind="expire")
+        assert item_of(api_env, "tenant-a", item)["status"] == "EXPIRED"
+
     def test_the_age_limit_is_a_setting(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
