@@ -21,6 +21,8 @@ GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"
 CSV_TYPE = "text/csv"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+QUEUE_NAME = "migrateiq-test-work"
+
 ENVIRONMENT = {
     "TABLE_NAME": TABLE,
     "UPLOAD_BUCKET": UPLOAD_BUCKET,
@@ -98,6 +100,17 @@ def seed_assessment(
     return SimpleNamespace(assessment_id=assessment_id, key=key, sk=f"ASSESSMENT#{assessment_id}")
 
 
+def seed_queued(env: Any, tenant: str, *, cost: str = "1000.00", **kwargs: Any) -> SimpleNamespace:
+    """An assessment the API has already queued (status QUEUED, cost stored on the item)."""
+    extra = {
+        "current_monthly_cost": cost,
+        "queued_at": "2026-12-16T00:00:01Z",
+        **kwargs.pop("extra", {}),
+    }
+    extra.setdefault("requeued_at", extra["queued_at"])
+    return seed_assessment(env, tenant, status="QUEUED", extra=extra, **kwargs)
+
+
 def put_object(
     env: Any,
     key: str,
@@ -164,3 +177,54 @@ class SpyBody:
 def after_call(client: Any, operation: str, hook: Callable[[dict[str, Any]], None]) -> None:
     """Run `hook(parsed_response)` after every call to the S3 operation."""
     client.meta.events.register(f"after-call.s3.{operation}", lambda parsed, **_: hook(parsed))
+
+
+def sqs_record(
+    body: Any, *, message_id: str | None = None, receive_count: int = 1
+) -> dict[str, Any]:
+    """One SQS event source mapping record. `body` is sent as is when it is a string."""
+    return {
+        "messageId": message_id or str(uuid.uuid4()),
+        "body": body if isinstance(body, str) else json.dumps(body),
+        "attributes": {"ApproximateReceiveCount": str(receive_count)},
+    }
+
+
+def process_body(tenant: str, assessment_id: str, kind: str = "process") -> dict[str, Any]:
+    return {"v": 1, "kind": kind, "tenant_id": tenant, "assessment_id": assessment_id}
+
+
+def worker_event(*records: dict[str, Any]) -> dict[str, Any]:
+    return {"Records": list(records)}
+
+
+def run_worker(
+    tenant: str,
+    assessment_id: str,
+    *,
+    kind: str = "process",
+    receive_count: int = 1,
+    context: Any = None,
+) -> dict[str, Any]:
+    """Deliver one message to the worker handler, the way the SQS event source would."""
+    from migrateiq.handlers import assessment_worker
+
+    event = worker_event(
+        sqs_record(process_body(tenant, assessment_id, kind), receive_count=receive_count)
+    )
+    return assessment_worker.handler(event, context or FakeContext(300_000))
+
+
+def queued_messages(env: Any) -> list[dict[str, Any]]:
+    """The visible messages on the test queue, decoded, without consuming them."""
+    response = env.sqs.receive_message(
+        QueueUrl=env.queue_url, MaxNumberOfMessages=10, VisibilityTimeout=0
+    )
+    return [json.loads(m["Body"]) for m in response.get("Messages", [])]
+
+
+def delayed_message_count(env: Any) -> int:
+    attributes = env.sqs.get_queue_attributes(
+        QueueUrl=env.queue_url, AttributeNames=["ApproximateNumberOfMessagesDelayed"]
+    )["Attributes"]
+    return int(attributes["ApproximateNumberOfMessagesDelayed"])
