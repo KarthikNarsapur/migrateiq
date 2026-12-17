@@ -20,3 +20,33 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "allowed_origin" {
+  description = "The one origin allowed by CORS for the API, for example https://app.example.com. Empty means CORS is off."
+  type        = string
+  default     = ""
+}
+
+variable "lambda_artifact_bucket" {
+  description = "S3 bucket that holds the Lambda package. Empty means the API module is not created yet; the packaging workflow (T2-4) sets it."
+  type        = string
+  default     = ""
+}
+
+variable "lambda_artifact_key" {
+  description = "Object key of the Lambda package zip."
+  type        = string
+  default     = ""
+}
+
+variable "lambda_artifact_version" {
+  description = "S3 object version ID of the Lambda package. Null uses the latest version."
+  type        = string
+  default     = null
+}
+
+variable "alarm_email" {
+  description = "Address that receives alarm notifications. Empty creates no subscription. Personal data: supply it at apply time (TF_VAR_alarm_email), never commit it. A person confirms the subscription from the email SNS sends."
+  type        = string
+  default     = ""
+}

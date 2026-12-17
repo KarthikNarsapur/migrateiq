@@ -53,3 +53,9 @@ variable "scan_role_name" {
     error_message = "scan_role_name must be a plain IAM role name of 1 to 64 characters, without a path."
   }
 }
+
+variable "extra_log_source_bucket_arns" {
+  description = "Other buckets that may write access logs here, as a map of log prefix to bucket ARN, for example { web = \"arn:aws:s3:::name\" }. The bucket is built by another module, so its ARN is passed as a computed string and the bucket need not exist yet."
+  type        = map(string)
+  default     = {}
+}

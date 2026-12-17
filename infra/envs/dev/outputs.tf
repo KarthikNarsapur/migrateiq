@@ -57,3 +57,43 @@ output "scan_protection_plan_id" {
   description = "ID of the GuardDuty malware protection plan for the uploads bucket."
   value       = module.scan.protection_plan_id
 }
+
+output "api_invoke_url" {
+  description = "Invoke URL of the API stage, or null while the API module is not created."
+  value       = one(module.api[*].api_invoke_url)
+}
+
+output "queue_url" {
+  description = "URL of the assessment work queue, or null while the API module is not created."
+  value       = one(module.api[*].queue_url)
+}
+
+output "usage_plan_id" {
+  description = "ID of the API usage plan, or null when it is not created."
+  value       = one(module.api[*].usage_plan_id)
+}
+
+output "api_function_names" {
+  description = "Lambda function names by key, or null while the API module is not created."
+  value       = one(module.api[*].function_names)
+}
+
+output "web_distribution_id" {
+  description = "ID of the CloudFront distribution that serves the app."
+  value       = module.web.distribution_id
+}
+
+output "web_distribution_domain_name" {
+  description = "Default cloudfront.net domain of the app."
+  value       = module.web.distribution_domain_name
+}
+
+output "web_app_origin" {
+  description = "Origin the app is served from. Use it as the API CORS allowed origin."
+  value       = module.web.app_origin
+}
+
+output "web_bucket_name" {
+  description = "Name of the private web bucket the deploy workflow uploads to."
+  value       = module.web.web_bucket_name
+}

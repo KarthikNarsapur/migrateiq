@@ -25,3 +25,19 @@ provider "aws" {
     })
   }
 }
+
+# CloudFront-scope WAF web ACLs and CloudFront certificates exist only in
+# us-east-1. The apply role's edge policy is written for that region. The same
+# default tags are required there.
+provider "aws" {
+  alias  = "us_east_1"
+  region = "us-east-1"
+
+  default_tags {
+    tags = merge(var.tags, {
+      Project     = var.project_prefix
+      Environment = "dev"
+      ManagedBy   = "terraform"
+    })
+  }
+}
