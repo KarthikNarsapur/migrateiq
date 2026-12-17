@@ -1,5 +1,18 @@
 {
   "permissions": {
+    "allow": [
+      "Bash(scripts/ship.sh)",
+      "Bash(./scripts/ship.sh)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git switch:*)",
+      "Bash(git fetch:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh run list:*)",
+      "Bash(gh api:*)"
+    ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
@@ -16,10 +29,18 @@
       "Bash(aws:*)",
       "Bash(git push:*)",
       "Bash(curl:*)",
-      "Bash(wget:*)"
+      "Bash(wget:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh pr create:*)",
+      "Bash(gh repo:*)",
+      "Bash(gh auth:*)",
+      "Bash(gh secret:*)",
+      "Bash(gh variable:*)",
+      "Bash(gh workflow:*)",
+      "Bash(git remote:*)",
+      "Bash(git config:*)"
     ],
     "ask": [
-      "Bash(git commit:*)",
       "Bash(npm install:*)",
       "Bash(pip install:*)"
     ]
