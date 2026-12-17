@@ -50,3 +50,15 @@ variable "alarm_email" {
   type        = string
   default     = ""
 }
+
+variable "cognito_domain_prefix" {
+  description = "Prefix of the Cognito managed login domain for the web app. Empty (the default) creates no domain and leaves the app client SRP-only. Needs cognito-idp:*UserPoolDomain in the apply role first."
+  type        = string
+  default     = ""
+}
+
+variable "enable_upload_cors" {
+  description = "Whether to put a CORS rule on the uploads bucket that lets the app origin POST pre-signed uploads. Needs s3:PutBucketCORS in the apply role first."
+  type        = bool
+  default     = false
+}

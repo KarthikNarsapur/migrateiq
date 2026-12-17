@@ -97,3 +97,23 @@ output "web_bucket_name" {
   description = "Name of the private web bucket the deploy workflow uploads to."
   value       = module.web.web_bucket_name
 }
+
+output "managed_login_origin" {
+  description = "Origin of the Cognito managed login, or an empty string while no domain is created."
+  value       = module.auth.managed_login_origin
+}
+
+# Build-time configuration for the frontend (frontend/.env.example). None of
+# these is a secret. Null entries mean the piece does not exist yet.
+output "frontend_build_env" {
+  description = "VITE_* values for building the frontend against this environment."
+  value = {
+    VITE_API_BASE_URL         = one(module.api[*].api_invoke_url)
+    VITE_COGNITO_DOMAIN       = local.cognito_origin == "" ? null : local.cognito_origin
+    VITE_COGNITO_CLIENT_ID    = module.auth.user_pool_client_id
+    VITE_COGNITO_USER_POOL_ID = module.auth.user_pool_id
+    VITE_AWS_REGION           = var.aws_region
+    VITE_REDIRECT_URI         = "${module.web.app_origin}/auth/callback"
+    VITE_UPLOAD_ORIGIN        = local.upload_origin
+  }
+}

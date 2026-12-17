@@ -1,0 +1,57 @@
+import { loadConfig, type AppConfig } from "../src/config";
+
+export const VALID_ENV = {
+  VITE_API_BASE_URL: "https://abc123defg.execute-api.ap-south-1.amazonaws.com/dev",
+  VITE_COGNITO_DOMAIN: "https://example-dev.auth.ap-south-1.amazoncognito.com",
+  VITE_COGNITO_CLIENT_ID: "exampleclientid0000000000",
+  VITE_COGNITO_USER_POOL_ID: "ap-south-1_EXAMPLE00",
+  VITE_AWS_REGION: "ap-south-1",
+  VITE_REDIRECT_URI: "https://d1234example.cloudfront.net/auth/callback",
+  VITE_UPLOAD_ORIGIN: "https://example-uploads.s3.ap-south-1.amazonaws.com",
+} as const;
+
+export function testConfig(): AppConfig {
+  return loadConfig(VALID_ENV);
+}
+
+function b64url(value: unknown): string {
+  return Buffer.from(JSON.stringify(value)).toString("base64url");
+}
+
+/** An unsigned token with the given claims. Signatures are verified by API Gateway, not here. */
+export function makeIdToken(claims: Record<string, unknown>, header: Record<string, unknown> = {}): string {
+  return `${b64url({ alg: "RS256", kid: "test", ...header })}.${b64url(claims)}.c2lnbmF0dXJl`;
+}
+
+export function idClaims(config: AppConfig, nonce: string, nowSeconds: number, extra: Record<string, unknown> = {}) {
+  return {
+    iss: config.issuer,
+    aud: config.clientId,
+    token_use: "id",
+    nonce,
+    iat: nowSeconds,
+    exp: nowSeconds + 1800,
+    email: "user@example.com",
+    ...extra,
+  };
+}
+
+export class MemoryStorage {
+  readonly items = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.items.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.items.set(key, value);
+  }
+  removeItem(key: string): void {
+    this.items.delete(key);
+  }
+}
+
+export function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(body === undefined ? null : JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}

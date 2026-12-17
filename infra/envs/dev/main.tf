@@ -10,12 +10,29 @@ locals {
   # Built here, not read from the web module, because the storage module's log
   # bucket policy must name the bucket and the web module needs the log bucket.
   web_bucket_name = "${local.name_prefix}-web-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+
+  # Browser-facing origins for the web app's CSP connect-src (T1-5). Built from
+  # variables and the API module, never from module.auth or module.web, so the
+  # web module does not depend on modules that depend on it.
+  managed_login_enabled = var.cognito_domain_prefix != ""
+  cognito_origin        = local.managed_login_enabled ? "https://${var.cognito_domain_prefix}.auth.${var.aws_region}.amazoncognito.com" : ""
+  api_origin            = try(regex("^https://[a-z0-9.-]+", module.api[0].api_invoke_url), "")
+  upload_origin         = "https://${module.storage.upload_bucket_name}.s3.${var.aws_region}.amazonaws.com"
 }
 
 module "auth" {
   source = "../../modules/auth"
 
   name_prefix = local.name_prefix
+
+  # Managed login for the web app (T1-5): authorization code flow with PKCE.
+  # Off until cognito_domain_prefix is set, because the apply role cannot yet
+  # create a user pool domain (bootstrap change needed, see frontend/README.md).
+  # The URLs come from the web module; the web module takes nothing from this
+  # module (cognito_origin is built from the variable below), so no cycle.
+  domain_prefix = var.cognito_domain_prefix
+  callback_urls = local.managed_login_enabled ? ["${module.web.app_origin}/auth/callback"] : []
+  logout_urls   = local.managed_login_enabled ? ["${module.web.app_origin}/"] : []
 }
 
 module "storage" {
@@ -115,14 +132,35 @@ module "web" {
   bucket_name     = local.web_bucket_name
   log_bucket_name = module.storage.log_bucket_name
 
-  # Browser PUTs of pre-signed uploads go to the uploads bucket's regional endpoint.
-  upload_origin = "https://${module.storage.upload_bucket_name}.s3.${var.aws_region}.amazonaws.com"
+  # The browser posts pre-signed uploads to the uploads bucket's regional
+  # endpoint, calls the API, and exchanges the sign-in code at the Cognito
+  # managed login domain. Each is added to connect-src only when it exists.
+  upload_origin  = local.upload_origin
+  api_origin     = local.api_origin
+  cognito_origin = local.cognito_origin
 
   # aws_s3_bucket_logging.web needs the log bucket policy, which is in the
   # storage module and is not reachable through log_bucket_name alone.
   depends_on = [module.storage]
 
-  # api_origin and cognito_origin are set when the API exists (T2-3) and the
-  # frontend needs them (T1-5). custom_domain and acm_certificate_arn stay
-  # empty: the MVP uses the default cloudfront.net domain.
+  # custom_domain and acm_certificate_arn stay empty: the MVP uses the default
+  # cloudfront.net domain.
+}
+
+# CORS on the uploads bucket so the app can post the pre-signed form and read
+# S3's answer. Only the app origin, only POST, no credentials. Declared here
+# rather than in the storage module because it needs the web module's origin
+# and the web module already depends on the storage module.
+# Off until enable_upload_cors is set: the apply role needs s3:PutBucketCORS
+# on the uploads bucket, which the bootstrap stack does not grant yet.
+resource "aws_s3_bucket_cors_configuration" "uploads" {
+  count = var.enable_upload_cors ? 1 : 0
+
+  bucket = module.storage.upload_bucket_name
+
+  cors_rule {
+    allowed_methods = ["POST"]
+    allowed_origins = [module.web.app_origin]
+    max_age_seconds = 600
+  }
 }

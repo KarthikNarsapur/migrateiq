@@ -62,3 +62,36 @@ variable "password_history_size" {
     error_message = "password_history_size must be between 0 and 24."
   }
 }
+
+variable "domain_prefix" {
+  description = "Prefix of the Cognito managed login domain (<prefix>.auth.<region>.amazoncognito.com). Empty creates no domain."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.domain_prefix == "" || (can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.domain_prefix)) && !can(regex("aws|amazon|cognito", var.domain_prefix)))
+    error_message = "domain_prefix must be empty or 1-63 lowercase letters, digits and hyphens, and must not contain aws, amazon or cognito."
+  }
+}
+
+variable "callback_urls" {
+  description = "Exact redirect URIs the web app may receive the authorization code on. Empty leaves OAuth off (SRP only)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for u in var.callback_urls : can(regex("^(https://[a-z0-9.-]+(:[0-9]+)?|http://localhost(:[0-9]+)?)/[A-Za-z0-9/_-]*$", u))])
+    error_message = "callback_urls must be exact https URLs (http only for localhost) with no wildcard, query or fragment."
+  }
+}
+
+variable "logout_urls" {
+  description = "Exact URLs Cognito may send the browser to after sign-out."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for u in var.logout_urls : can(regex("^(https://[a-z0-9.-]+(:[0-9]+)?|http://localhost(:[0-9]+)?)/[A-Za-z0-9/_-]*$", u))])
+    error_message = "logout_urls must be exact https URLs (http only for localhost) with no wildcard, query or fragment."
+  }
+}

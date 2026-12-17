@@ -1,0 +1,208 @@
+import { createHash } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  PENDING_KEY,
+  SignInError,
+  beginSignIn,
+  completeSignIn,
+  safeReturnPath,
+  signOut,
+  type AuthDeps,
+} from "../src/auth/oauth";
+import { IdTokenError } from "../src/auth/idToken";
+import { clearSession, getSession } from "../src/auth/tokenStore";
+import { MemoryStorage, idClaims, jsonResponse, makeIdToken, testConfig } from "./helpers";
+
+const config = testConfig();
+const NOW_MS = 1_800_000_000_000;
+const NOW = NOW_MS / 1000;
+
+function deps(overrides: Partial<AuthDeps> = {}): AuthDeps & { storage: MemoryStorage; navigated: string[] } {
+  const navigated: string[] = [];
+  return {
+    fetch: vi.fn<typeof fetch>(),
+    storage: new MemoryStorage(),
+    navigate: (url: string) => navigated.push(url),
+    now: () => NOW_MS,
+    navigated,
+    ...overrides,
+  } as AuthDeps & { storage: MemoryStorage; navigated: string[] };
+}
+
+async function begin(d: ReturnType<typeof deps>, returnTo = "/") {
+  await beginSignIn(config, returnTo, d);
+  const authorize = new URL(d.navigated[0] ?? "");
+  const pending = JSON.parse(d.storage.getItem(PENDING_KEY) ?? "{}") as Record<string, string>;
+  return { authorize, pending };
+}
+
+function callback(params: Record<string, string>): string {
+  return `${config.redirectUri}?${new URLSearchParams(params).toString()}`;
+}
+
+afterEach(() => clearSession());
+
+describe("beginSignIn", () => {
+  it("sends the browser to the managed login with code flow, PKCE S256, state and nonce", async () => {
+    const d = deps();
+    const { authorize, pending } = await begin(d);
+    expect(authorize.origin).toBe(config.cognitoDomain);
+    expect(authorize.pathname).toBe("/oauth2/authorize");
+    const q = authorize.searchParams;
+    expect(q.get("response_type")).toBe("code");
+    expect(q.get("client_id")).toBe(config.clientId);
+    expect(q.get("redirect_uri")).toBe(config.redirectUri);
+    expect(q.get("scope")).toBe("openid email");
+    expect(q.get("code_challenge_method")).toBe("S256");
+    expect(q.get("state")).toBe(pending.state);
+    expect(q.get("nonce")).toBe(pending.nonce);
+    expect(q.get("code_challenge")).toBe(
+      createHash("sha256").update(pending.verifier ?? "").digest("base64url"),
+    );
+    // The verifier itself never goes to the authorize endpoint.
+    expect(authorize.toString()).not.toContain(pending.verifier);
+    expect(pending.state).not.toBe(pending.nonce);
+  });
+
+  it("only remembers a known app path to return to", async () => {
+    expect(safeReturnPath("/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10")).toBe(
+      "/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10",
+    );
+    for (const bad of ["//evil.example.com", "https://evil.example.com/", "/auth/callback", "/x"]) {
+      expect(safeReturnPath(bad)).toBe("/");
+    }
+    const d = deps();
+    const { pending } = await begin(d, "//evil.example.com");
+    expect(pending.returnTo).toBe("/");
+  });
+});
+
+describe("completeSignIn", () => {
+  async function ready(tokenClaims?: (nonce: string) => Record<string, unknown>) {
+    const d = deps();
+    const { pending } = await begin(d, "/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10");
+    const nonce = pending.nonce ?? "";
+    const claims = tokenClaims ? tokenClaims(nonce) : idClaims(config, nonce, NOW);
+    const idToken = makeIdToken(claims);
+    vi.mocked(d.fetch).mockResolvedValue(
+      jsonResponse(200, {
+        id_token: idToken,
+        access_token: "access-token-value",
+        refresh_token: "refresh-token-value",
+        expires_in: 1800,
+        token_type: "Bearer",
+      }),
+    );
+    return { d, pending, idToken };
+  }
+
+  it("exchanges the code with the verifier and keeps only the ID token, in memory", async () => {
+    const { d, pending, idToken } = await ready();
+    const next = await completeSignIn(config, callback({ code: "auth-code-123", state: pending.state ?? "" }), d);
+    expect(next).toBe("/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10");
+
+    const [url, init] = vi.mocked(d.fetch).mock.calls[0] ?? [];
+    expect(url).toBe(`${config.cognitoDomain}/oauth2/token`);
+    expect(init?.method).toBe("POST");
+    expect(init?.credentials).toBe("omit");
+    const body = new URLSearchParams(String(init?.body));
+    expect(body.get("grant_type")).toBe("authorization_code");
+    expect(body.get("code")).toBe("auth-code-123");
+    expect(body.get("code_verifier")).toBe(pending.verifier);
+    expect(body.get("redirect_uri")).toBe(config.redirectUri);
+    expect(body.get("client_id")).toBe(config.clientId);
+    expect(body.has("client_secret")).toBe(false);
+
+    const session = getSession(NOW);
+    expect(session?.idToken).toBe(idToken);
+    expect(JSON.stringify(session)).not.toContain("access-token-value");
+    expect(JSON.stringify(session)).not.toContain("refresh-token-value");
+    // The one-time values are gone after use.
+    expect(d.storage.items.size).toBe(0);
+  });
+
+  it("rejects a callback whose state does not match, without calling the token endpoint", async () => {
+    const { d } = await ready();
+    await expect(
+      completeSignIn(config, callback({ code: "auth-code-123", state: "A".repeat(43) }), d),
+    ).rejects.toThrow(new SignInError("state_mismatch"));
+    expect(d.fetch).not.toHaveBeenCalled();
+    expect(getSession(NOW)).toBeNull();
+    expect(d.storage.items.size).toBe(0);
+  });
+
+  it("rejects a callback with no state or no pending sign-in (login CSRF)", async () => {
+    const { d } = await ready();
+    await expect(completeSignIn(config, callback({ code: "auth-code-123" }), d)).rejects.toThrow(SignInError);
+    // The pending values were consumed by the first attempt: a replay finds nothing.
+    await expect(
+      completeSignIn(config, callback({ code: "auth-code-123", state: "A".repeat(43) }), d),
+    ).rejects.toThrow(new SignInError("no_pending_sign_in"));
+    expect(d.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a pending sign-in older than ten minutes", async () => {
+    const { d, pending } = await ready();
+    const late = { ...d, now: () => NOW_MS + 11 * 60 * 1000 };
+    await expect(
+      completeSignIn(config, callback({ code: "c", state: pending.state ?? "" }), late),
+    ).rejects.toThrow(new SignInError("sign_in_too_old"));
+  });
+
+  it("rejects an ID token whose nonce does not match", async () => {
+    const { d, pending } = await ready(() => idClaims(config, "B".repeat(43), NOW));
+    await expect(
+      completeSignIn(config, callback({ code: "c", state: pending.state ?? "" }), d),
+    ).rejects.toThrow(new IdTokenError("nonce"));
+    expect(getSession(NOW)).toBeNull();
+  });
+
+  it.each([
+    ["iss", { iss: "https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_OTHER" }],
+    ["aud", { aud: "someotherclient" }],
+    ["token_use", { token_use: "access" }],
+    ["exp", { exp: NOW - 1 }],
+  ])("rejects an ID token with a wrong %s", async (reason, extra) => {
+    const { d, pending } = await ready((nonce) => idClaims(config, nonce, NOW, extra));
+    await expect(
+      completeSignIn(config, callback({ code: "c", state: pending.state ?? "" }), d),
+    ).rejects.toThrow(new IdTokenError(reason));
+    expect(getSession(NOW)).toBeNull();
+  });
+
+  it("treats an error from the authorize endpoint as a failed sign-in", async () => {
+    const { d, pending } = await ready();
+    await expect(
+      completeSignIn(config, callback({ error: "access_denied", state: pending.state ?? "" }), d),
+    ).rejects.toThrow(new SignInError("authorization_denied"));
+    expect(d.fetch).not.toHaveBeenCalled();
+  });
+
+  it("fails when the token endpoint refuses the code", async () => {
+    const { d, pending } = await ready();
+    vi.mocked(d.fetch).mockResolvedValue(jsonResponse(400, { error: "invalid_grant" }));
+    await expect(
+      completeSignIn(config, callback({ code: "c", state: pending.state ?? "" }), d),
+    ).rejects.toThrow(new SignInError("token_exchange_failed"));
+  });
+});
+
+describe("signOut", () => {
+  it("drops the session and ends the managed login session", async () => {
+    const d = deps();
+    const { pending } = await begin(d);
+    vi.mocked(d.fetch).mockResolvedValue(
+      jsonResponse(200, { id_token: makeIdToken(idClaims(config, pending.nonce ?? "", NOW)) }),
+    );
+    await completeSignIn(config, callback({ code: "c", state: pending.state ?? "" }), d);
+    expect(getSession(NOW)).not.toBeNull();
+
+    signOut(config, d);
+    expect(getSession(NOW)).toBeNull();
+    const logout = new URL(d.navigated.at(-1) ?? "");
+    expect(logout.origin).toBe(config.cognitoDomain);
+    expect(logout.pathname).toBe("/logout");
+    expect(logout.searchParams.get("client_id")).toBe(config.clientId);
+    expect(logout.searchParams.get("logout_uri")).toBe(config.logoutUri);
+  });
+});
