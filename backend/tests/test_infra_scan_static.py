@@ -54,7 +54,8 @@ def test_scan_module_creates_the_protection_plan_but_no_iam_role() -> None:
 
 def test_scan_module_scans_only_the_incoming_prefix() -> None:
     code = _code(SCAN / "main.tf")
-    assert 'object_prefixes = ["incoming/"]' in code
+    assert re.search(r'object_prefixes\s*=\s*\["incoming/"\]', code)
+    assert re.search(r'status\s*=\s*"ENABLED"', code)
 
 
 def test_scan_module_names_use_the_name_prefix() -> None:
@@ -66,9 +67,12 @@ def test_scan_module_names_use_the_name_prefix() -> None:
 
 def test_dev_env_wires_scan_module_without_literal_account_or_key_ids() -> None:
     code = _code(INFRA / "envs" / "dev" / "main.tf")
-    assert 'source = "../../modules/scan"' in code
+    assert re.search(r'source\s*=\s*"\.\./\.\./modules/scan"', code)
+    assert re.search(r"required_tags\s*=", code)
+    assert re.search(r"scan_role_arn\s*=", code)
     assert not re.search(r"\b[0-9]{12}\b", code)
     for path in SCAN.glob("*.tf"):
         scan_code = _code(path)
-        assert not re.search(r"\b[0-9]{12}\b", scan_code.replace("{12}", "")), path
-        assert "arn:aws:kms" not in scan_code
+        assert not re.search(r"\b[0-9]{12}\b", scan_code), path
+        assert ":kms:" not in scan_code, path
+        assert "aws_sns_" not in scan_code, path

@@ -3,7 +3,7 @@ variable "name_prefix" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,15}-dev$", var.name_prefix))
+    condition     = can(regex("^[a-z][a-z0-9-]{1,24}-dev$", var.name_prefix))
     error_message = "name_prefix must be lowercase and end in -dev."
   }
 }

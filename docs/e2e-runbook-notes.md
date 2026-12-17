@@ -28,8 +28,8 @@ otherwise.
   `get_object_tagging`, not HEAD.
 - (i) For `THREATS_FOUND`, upload the standard EICAR test file through the real
   upload flow. Do not commit that file or its text to the repository. Your
-  laptop's antivirus may flag or delete it; create it in memory or use an
-  environment where that is acceptable.
+  laptop's antivirus may flag or delete it when you create or download it; use
+  an environment where that is acceptable or create it in memory.
 - (j) After bootstrap is applied, run `aws iam get-role --role-name <name>` for
   the scan role and confirm the name equals `scan_role_name` in the storage
   module and the trust policy names
@@ -54,9 +54,20 @@ Verify (not checked against documentation):
   Compare with the upload size limit in `upload-url`.
 - verify: the scan result event shape (`detail-type`, `s3ObjectDetails.bucketName`,
   `scanResultDetails.scanResultStatus` and its values) used in the event rules.
-- verify: `AWS/Events` `TriggeredRules` is emitted for a rule with no target,
-  which the alarms rely on. If not, add a target (needs `events:PutTargets` in
-  bootstrap) or alarm on a different metric.
+- verify (pass/fail step): `AWS/Events` `TriggeredRules` is emitted for a rule
+  with no target, which the alarms rely on. Send a test event matching the
+  failed rule and confirm `migrateiq-dev-scan-failed` reaches ALARM. If it does
+  not, add a target (needs `events:PutTargets` and `events:ListTargetsByRule` in
+  bootstrap) or alarm on a different metric. The alarms treat missing data as
+  not breaching, so a silent alarm is NOT evidence of a clean bucket.
+- first check after apply: item (b), the plan status is ACTIVE. If the first
+  apply fails with AccessDenied on tagging, suspect the `aws:ResourceTag`
+  condition of `TagMalwareProtectionPlan` on a plan that does not exist yet.
+- note for T2-6: the SNS topic policy must allow `cloudwatch.amazonaws.com` to
+  publish before `alarm_topic_arn` is set.
+- bootstrap is not needed now for this module: `events:ListTargetsByRule`,
+  `events:PutTargets` and `events:RemoveTargets` are needed only when a rule
+  target is added.
 - verify: tag-on-create of the plan with the `TagMalwareProtectionPlan`
   statement in `infra/bootstrap/apply_scan.tf` (see its comment).
 - verify: the GuardDuty detector must already exist in the region for a plan to

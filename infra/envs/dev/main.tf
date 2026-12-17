@@ -43,7 +43,8 @@ module "scan" {
 
   # alarm_topic_arn is set when the SNS topic exists (T2-6).
 
-  # The scan role's trust and policy exist before the plan can go ACTIVE, and
-  # the uploads bucket policy must already exempt the scan role.
-  depends_on = [module.storage]
+  # Ordering: the module already depends on module.storage through
+  # upload_bucket_name, so the uploads bucket policy exists before the plan.
+  # Bootstrap (the scan role) must be applied by hand first; Terraform cannot
+  # express that, the runbook states it.
 }
