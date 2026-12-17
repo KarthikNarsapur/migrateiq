@@ -9,6 +9,7 @@
 #   POST /assessments/upload-url                   -> upload_url
 #   POST /assessments/{assessment_id}/start        -> assessment_start
 #   GET  /assessments/{assessment_id}              -> assessment_get
+#   GET  /assessments/{assessment_id}/report/{report_format} -> report_url
 #
 # Request validation here is a first filter. API Gateway validates a body only
 # when its Content-Type is application/json, so the handlers' own strict
@@ -17,28 +18,36 @@
 locals {
   api_routes = {
     upload_url = {
-      function       = "upload_url"
-      method         = "POST"
-      path           = "/assessments/upload-url"
-      resource_id    = aws_api_gateway_resource.upload_url.id
-      model          = aws_api_gateway_model.upload_request.name
-      path_parameter = false
+      function        = "upload_url"
+      method          = "POST"
+      path            = "/assessments/upload-url"
+      resource_id     = aws_api_gateway_resource.upload_url.id
+      model           = aws_api_gateway_model.upload_request.name
+      path_parameters = []
     }
     assessment_start = {
-      function       = "assessment_start"
-      method         = "POST"
-      path           = "/assessments/*/start"
-      resource_id    = aws_api_gateway_resource.start.id
-      model          = aws_api_gateway_model.start_request.name
-      path_parameter = true
+      function        = "assessment_start"
+      method          = "POST"
+      path            = "/assessments/*/start"
+      resource_id     = aws_api_gateway_resource.start.id
+      model           = aws_api_gateway_model.start_request.name
+      path_parameters = ["assessment_id"]
     }
     assessment_get = {
-      function       = "assessment_get"
-      method         = "GET"
-      path           = "/assessments/*"
-      resource_id    = aws_api_gateway_resource.assessment.id
-      model          = null
-      path_parameter = true
+      function        = "assessment_get"
+      method          = "GET"
+      path            = "/assessments/*"
+      resource_id     = aws_api_gateway_resource.assessment.id
+      model           = null
+      path_parameters = ["assessment_id"]
+    }
+    report_url = {
+      function        = "report_url"
+      method          = "GET"
+      path            = "/assessments/*/report/*"
+      resource_id     = aws_api_gateway_resource.report_format.id
+      model           = null
+      path_parameters = ["assessment_id", "report_format"]
     }
   }
 
@@ -54,6 +63,10 @@ locals {
     }
     assessment = {
       resource_id = aws_api_gateway_resource.assessment.id
+      methods     = "GET,OPTIONS"
+    }
+    report_format = {
+      resource_id = aws_api_gateway_resource.report_format.id
       methods     = "GET,OPTIONS"
     }
   }
@@ -105,6 +118,19 @@ resource "aws_api_gateway_resource" "start" {
   rest_api_id = aws_api_gateway_rest_api.this.id
   parent_id   = aws_api_gateway_resource.assessment.id
   path_part   = "start"
+}
+
+resource "aws_api_gateway_resource" "report" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.assessment.id
+  path_part   = "report"
+}
+
+# The handler accepts exactly "pdf" or "csv" (common.http.path_choice).
+resource "aws_api_gateway_resource" "report_format" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.report.id
+  path_part   = "{report_format}"
 }
 
 # --- Request validation -----------------------------------------------------
@@ -186,7 +212,7 @@ resource "aws_api_gateway_method" "api" {
   authorizer_id        = aws_api_gateway_authorizer.cognito.id
   request_validator_id = aws_api_gateway_request_validator.all.id
   request_models       = each.value.model == null ? {} : { "application/json" = each.value.model }
-  request_parameters   = each.value.path_parameter ? { "method.request.path.assessment_id" = true } : {}
+  request_parameters   = { for name in each.value.path_parameters : "method.request.path.${name}" => true }
 }
 
 resource "aws_api_gateway_integration" "api" {
@@ -318,7 +344,7 @@ resource "aws_api_gateway_deployment" "this" {
   # every such resource type appears here.
   triggers = {
     redeployment = sha1(jsonencode([
-      [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start] : [r.parent_id, r.path_part]],
+      [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start, aws_api_gateway_resource.report, aws_api_gateway_resource.report_format] : [r.parent_id, r.path_part]],
       [for m in aws_api_gateway_method.api : [m.resource_id, m.http_method, m.authorization, m.authorizer_id, m.request_validator_id, m.request_models, m.request_parameters]],
       [for i in aws_api_gateway_integration.api : [i.resource_id, i.http_method, i.type, i.integration_http_method, i.uri]],
       [aws_api_gateway_authorizer.cognito.type, aws_api_gateway_authorizer.cognito.provider_arns, aws_api_gateway_authorizer.cognito.identity_source, aws_api_gateway_authorizer.cognito.authorizer_result_ttl_in_seconds],

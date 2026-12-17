@@ -20,6 +20,7 @@ from migrateiq.common.http import (
     MAX_BODY_BYTES,
     json_response,
     parse_json_body,
+    path_choice,
     path_parameter,
 )
 from migrateiq.common.settings import Settings, load_settings
@@ -146,6 +147,27 @@ class TestPathParameter:
             path_parameter(api_event(path=None), "assessment_id")
         with pytest.raises(ValidationError):
             path_parameter(api_event(path={}), "assessment_id")
+
+
+class TestPathChoice:
+    CHOICES = frozenset({"pdf", "csv"})
+
+    @pytest.mark.parametrize("value", ["pdf", "csv"])
+    def test_an_allowed_value(self, value: str) -> None:
+        event = api_event(path={"report_format": value})
+        assert path_choice(event, "report_format", self.CHOICES) == value
+
+    @pytest.mark.parametrize(
+        "value", ["", "PDF", "pdf ", " csv", "pdf\n", "xlsx", "pdf/x", "../pdf", 1, None, ["pdf"]]
+    )
+    def test_anything_else_is_refused(self, value: Any) -> None:
+        with pytest.raises(ValidationError):
+            path_choice(api_event(path={"report_format": value}), "report_format", self.CHOICES)
+
+    def test_missing_path_parameters(self) -> None:
+        for path in (None, {}, {"assessment_id": "pdf"}):
+            with pytest.raises(ValidationError):
+                path_choice(api_event(path=path), "report_format", self.CHOICES)
 
 
 class TestResponses:
