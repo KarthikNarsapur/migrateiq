@@ -152,11 +152,12 @@ data "aws_iam_policy_document" "apply_workflow" {
     }
   }
 
-  # SNS checks the caller's access to the topic key when a topic is created or
-  # updated with a customer managed key. Limited to tagged dev keys and to
-  # requests that SNS makes in this region. The condition keys are unverified.
+  # SNS and SQS check the caller's access to the key when a topic or queue is
+  # created or updated with a customer managed key (queues use one, rule 8).
+  # Limited to tagged dev keys and to requests that SNS or SQS make in this
+  # region. The condition keys are unverified.
   statement {
-    sid    = "UseDevKeysThroughSns"
+    sid    = "UseDevKeysThroughSnsAndSqs"
     effect = "Allow"
     actions = [
       "kms:Decrypt",
@@ -176,7 +177,7 @@ data "aws_iam_policy_document" "apply_workflow" {
     condition {
       test     = "StringEquals"
       variable = "kms:ViaService"
-      values   = ["sns.${local.region}.amazonaws.com"]
+      values   = ["sns.${local.region}.amazonaws.com", "sqs.${local.region}.amazonaws.com"]
     }
   }
 }

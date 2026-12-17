@@ -165,8 +165,9 @@ data "aws_iam_policy_document" "apply_edge" {
     }
   }
 
-  # IfExists on the resource tag so that tag-on-create works while a
-  # certificate carrying other tags cannot be taken into scope by tagging it.
+  # Plain StringEquals on the resource tags: an untagged or differently tagged
+  # certificate is out of scope. Tag-on-create is covered by the request tags
+  # on RequestTaggedCertificate above.
   statement {
     sid    = "ManageTaggedCertificates"
     effect = "Allow"
@@ -179,12 +180,12 @@ data "aws_iam_policy_document" "apply_edge" {
     ]
     resources = [local.edge_certificate_arn]
     condition {
-      test     = "StringEqualsIfExists"
+      test     = "StringEquals"
       variable = "aws:ResourceTag/Project"
       values   = [var.project_prefix]
     }
     condition {
-      test     = "StringEqualsIfExists"
+      test     = "StringEquals"
       variable = "aws:ResourceTag/Environment"
       values   = ["dev"]
     }
@@ -258,9 +259,14 @@ data "aws_iam_policy_document" "plan_edge_read" {
     ]
     resources = [local.edge_certificate_arn]
     condition {
-      test     = "StringEqualsIfExists"
+      test     = "StringEquals"
       variable = "aws:ResourceTag/Project"
       values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Environment"
+      values   = ["dev"]
     }
   }
 }

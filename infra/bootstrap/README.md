@@ -145,8 +145,8 @@ Apply role:
   - `migrateiq-gha-apply-edge`: CloudFront distributions (scoped by tag; IDs are
     random), origin access controls, response headers and cache policies (cannot
     be tagged, so account scoped), CloudFront-scope WAF web ACLs named
-    `migrateiq-dev-*` in us-east-1, and ACM certificates in us-east-1 (tag
-    conditions). No Route 53 permission: a person adds DNS validation records.
+    `migrateiq-dev-*` in us-east-1, and ACM certificates in us-east-1 (plain
+    `StringEquals` tag conditions, so an untagged certificate is out of scope). No Route 53 permission: a person adds DNS validation records.
   - `iam:PassRole` now also allows `states.amazonaws.com`, still only for
     `migrateiq-dev-*` roles. The apply role has no iam action, apigateway action
     on the account setting, or other path to `migrateiq-apigw-cloudwatch`;
@@ -161,7 +161,7 @@ Apply role:
   `s3:GetObjectVersion` and `s3:GetObjectVersionTagging` on `incoming/*` of the dev
   uploads bucket and runtime queue access (`sqs:SendMessage`, `ReceiveMessage`,
   `DeleteMessage`, `ChangeMessageVisibility`, `GetQueueAttributes`, `GetQueueUrl`)
-  on `migrateiq-*` queues; it is otherwise unchanged by the auth, storage, data and
+  on `migrateiq-dev-*` queues; it is otherwise unchanged by the auth, storage, data and
   api modules. The scan role adds two
   boundary statements that apply to that role only.
 - It can pass only `migrateiq-dev-*` roles, and only to `lambda.amazonaws.com`,
@@ -184,6 +184,16 @@ and each item must be narrowed or re-justified before it is reused there.
   read and write every log group in the account and region, because API Gateway
   generates the stage log group names and the role carries no boundary. Only API
   Gateway can assume it.
+- **Policy content cannot be constrained by IAM.** `sns:SetTopicAttributes` and
+  `sqs:SetQueueAttributes` can rewrite the topic or queue resource policy, and IAM
+  cannot limit what that policy says. Modules must set the policy explicitly, and
+  Checkov covers public policies. `sns:Subscribe` is limited to the email
+  protocol, but that does not limit the endpoint; the subscription stays pending
+  until a person confirms it.
+- **Account-wide, untaggable CloudFront resources.** Origin access controls,
+  response headers policies and cache policies cannot be tagged, so
+  `ManageAccessControlsAndPolicies` covers every one in the account. The apply role
+  can therefore modify another project's policies in the same account. Dev only.
 - **`"*"` on `CreateMalwareProtectionPlan`.** AWS lists no resource type for it.
   `CreateTaggedMalwareProtectionPlan` limits it with `aws:RequestTag/Project` and
   `aws:RequestTag/Environment`.

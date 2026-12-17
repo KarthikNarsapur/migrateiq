@@ -759,7 +759,7 @@ data "aws_iam_policy_document" "apply_observability" {
     sid       = "DescribeLogGroups"
     effect    = "Allow"
     actions   = ["logs:DescribeLogGroups"]
-    resources = ["*"]
+    resources = ["*"] # No resource type is listed for it (summary, unverified). Read only.
   }
 
   # PutMetricAlarm, TagResource, UntagResource and ListTagsForResource rows

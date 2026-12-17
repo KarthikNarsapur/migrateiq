@@ -169,15 +169,80 @@ def test_the_scanner_finds_the_policies() -> None:
 
 def test_no_allow_statement_uses_a_wildcard_action() -> None:
     for s in _allows():
+        if s.document == "state_key":
+            continue  # Key policy for human state administrators; not a pipeline role.
         for action in s.actions:
-            assert action != "*" and not action.endswith(":*"), f"{s.document}/{s.sid}: {action}"
+            assert "*" not in action, f"{s.document}/{s.sid}: wildcard action {action}"
 
 
-def test_every_star_resource_is_explained_by_a_comment() -> None:
+def _star_resource_lines(raw: str) -> list[tuple[str, str]]:
+    """(line, line above) for each line of the statement that holds a "*" resource string."""
+    lines = raw.splitlines()
+    in_resources, found = False, []
+    for i, line in enumerate(lines):
+        code = _strip_comment(line)
+        if re.match(r"\s{4}resources\s*=", code):
+            in_resources = True
+        if in_resources and re.search(r'"\*"', code):
+            found.append((line, lines[i - 1] if i else ""))
+        if in_resources and "]" in code:
+            in_resources = False
+    return found
+
+
+def test_every_star_resource_is_explained_on_or_directly_above_its_line() -> None:
     for s in _allows():
-        if "*" in s.resources:
-            commented = "#" in s.raw or s.preceding or "checkov:skip" in s.raw
-            assert commented, f"{s.document}/{s.sid} allows resource * without a comment"
+        if "*" not in s.resources:
+            continue
+        lines = _star_resource_lines(s.raw)
+        assert lines, f"{s.document}/{s.sid}: scanner could not find the * resource line"
+        for line, above in lines:
+            explained = "#" in line[line.index('"*"') :] or above.strip().startswith("#")
+            assert explained, f"{s.document}/{s.sid}: resource * has no comment on or above it"
+
+
+NEW_DOCUMENTS = {"apply_workflow", "apply_edge", "plan_workflow_read", "plan_edge_read"}
+TAGGED_CREATE_SERVICES = {"sqs", "states", "sns", "wafv2", "cloudfront", "acm"}
+UNTAGGABLE_CLOUDFRONT = re.compile(
+    r"cloudfront:Create(CachePolicy|OriginAccessControl|ResponseHeadersPolicy)"
+)
+
+
+def test_no_resource_tag_condition_is_satisfied_by_a_missing_tag() -> None:
+    for s in _allows():
+        if s.document not in NEW_DOCUMENTS:
+            continue
+        for m in re.finditer(r'test\s*=\s*"(\w+)"\s*variable\s*=\s*"([^"]+)"', s.raw):
+            if m.group(2).startswith("aws:ResourceTag/"):
+                assert "IfExists" not in m.group(1), f"{s.document}/{s.sid}: {m.group(0)}"
+
+
+def test_every_create_statement_requires_the_project_request_tag() -> None:
+    for s in _allows():
+        for action in s.actions:
+            service, _, name = action.partition(":")
+            creates = name.startswith("Create") or action == "acm:RequestCertificate"
+            if service not in TAGGED_CREATE_SERVICES or not creates:
+                continue
+            if UNTAGGABLE_CLOUDFRONT.fullmatch(action):
+                continue
+            if s.resources and all("managedruleset" in r for r in s.resources):
+                continue  # Referencing AWS's own rule groups, not creating our resource.
+            assert "aws:RequestTag/Project" in s.raw, f"{s.document}/{s.sid}: {action}"
+            assert "aws:RequestTag/Environment" in s.raw, f"{s.document}/{s.sid}: {action}"
+
+
+def test_sns_and_sqs_key_use_is_limited_to_those_services_in_this_region() -> None:
+    (stmt,) = [s for s in _allows() if s.sid == "UseDevKeysThroughSnsAndSqs"]
+    assert re.search(r'"kms:ViaService"', stmt.raw)
+    via = re.search(r'kms:ViaService"\s*values\s*=\s*\[([^\]]*)\]', stmt.raw)
+    assert via, "kms:ViaService condition missing"
+    assert re.search(r'test\s*=\s*"StringEquals"\s*variable\s*=\s*"kms:ViaService"', stmt.raw)
+    assert sorted(re.findall(r'"([^"]+)"', via.group(1))) == [
+        "sns.${local.region}.amazonaws.com",
+        "sqs.${local.region}.amazonaws.com",
+    ]
+    assert "aws:ResourceTag/Project" in stmt.raw
 
 
 def test_project_services_are_scoped_to_the_project_prefix() -> None:

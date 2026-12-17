@@ -83,7 +83,7 @@ data "aws_iam_policy_document" "boundary" {
       "sqs:GetQueueAttributes",
       "sqs:GetQueueUrl",
     ]
-    resources = ["${local.arn_base}:sqs:${local.region}:${local.account_id}:${var.project_prefix}-*"]
+    resources = ["${local.arn_base}:sqs:${local.region}:${local.account_id}:${var.project_prefix}-dev-*"]
   }
 
   statement {
