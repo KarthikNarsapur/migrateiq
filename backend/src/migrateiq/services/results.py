@@ -9,6 +9,7 @@ result object is not even read.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -22,7 +23,12 @@ from migrateiq.common.errors import (
     ServiceUnavailableError,
 )
 from migrateiq.common.settings import Settings
-from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
+from migrateiq.common.tenancy import (
+    STATUS_ATTRIBUTE,
+    TTL_ATTRIBUTE,
+    VIOLATION_EVENT,
+    TenantRepository,
+)
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.services.models import (
     MAX_RESULT_BYTES,
@@ -34,6 +40,35 @@ from migrateiq.services.models import (
 from migrateiq.services.processing import Outcome, outcome_from_item
 
 _RESULT_GONE = {"NoSuchKey", "404"}
+_TIME = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _past_ttl(item: dict[str, Any], now: datetime) -> bool:
+    """True when the item's TTL has passed. DynamoDB deletes expired items within a few days, not
+    at once, so AWS recommends filtering them on read. A missing or non-numeric value is never
+    expired by DynamoDB either, so it does not count here; retention below still applies."""
+    value = item.get(TTL_ATTRIBUTE)
+    if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+        return False
+    return value <= int(now.timestamp())
+
+
+def _past_retention(item: dict[str, Any], settings: Settings, now: datetime) -> bool:
+    """True when the result is older than the configured retention, counted from completion.
+
+    The S3 lifecycle removes results/ objects after the same retention plus a margin, and about
+    a noncurrent-version period later the delete marker too. A read after that answers
+    AccessDenied (the role has no ListBucket), which is indistinguishable from a real fault, so
+    the age decides before S3 is asked.
+    """
+    completed = item.get("completed_at")
+    if not isinstance(completed, str):
+        raise InternalError("completed_at_invalid")
+    try:
+        then = datetime.strptime(completed, _TIME).replace(tzinfo=UTC)
+    except ValueError:
+        raise InternalError("completed_at_invalid") from None
+    return now >= then + timedelta(days=settings.retention_days)
 
 
 def _plain(value: Any) -> Any:
@@ -61,9 +96,12 @@ def get_assessment(
     logger: Any,
     correlation_id: str,
 ) -> Outcome:
+    now = datetime.now(UTC)
     item = repo.get_item(assessment_sk(assessment_id))
     if item is None:
         raise NotFoundError("assessment_not_found")
+    if _past_ttl(item, now):
+        raise NotFoundError("assessment_past_ttl")
 
     status = item.get(STATUS_ATTRIBUTE)
     if status != AssessmentStatus.COMPLETED:
@@ -83,12 +121,16 @@ def get_assessment(
         )
         raise InternalError("foreign_result_key")
 
+    if _past_retention(item, settings, now):
+        logger.warning("result_expired", assessment_id=assessment_id, reason="retention")
+        raise ResultExpiredError("result_expired")
+
     try:
         stored = s3.get_object(Bucket=settings.reports_bucket, Key=key)
     except ClientError as error:
-        # The key is the right shape for this assessment and the object is simply gone: the
-        # lifecycle expired it. Anything else (access denied, throttling, a missing bucket) is
-        # a fault and stays a generic 500.
+        # The key is the right shape for this assessment and the object is simply gone, inside
+        # retention (removed by hand, or retention was lengthened after S3 expired it). Anything
+        # else (access denied, throttling, a missing bucket) is a fault and stays a generic 500.
         if str(error.response.get("Error", {}).get("Code", "")) in _RESULT_GONE:
             logger.warning("result_expired", assessment_id=assessment_id)
             raise ResultExpiredError("result_expired") from None

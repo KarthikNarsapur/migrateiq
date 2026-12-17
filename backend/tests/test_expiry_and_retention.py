@@ -48,7 +48,7 @@ class TestExpiryCheck:
         }
         item = item_of(api_env, "tenant-a", stale)
         assert item["status"] == "EXPIRED"
-        assert "ttl" in item
+        assert int(item["expires_at"]) > time.time()
         assert delayed_message_count(api_env) == 0
 
     def test_a_young_assessment_is_left_and_the_check_reschedules_itself(
@@ -167,7 +167,7 @@ class TestUploadCreation:
         )
         assert item is not None
         assert item["retention_days"] == 30
-        assert abs(int(item["ttl"]) - (time.time() + 30 * 86400)) < 120
+        assert abs(int(item["expires_at"]) - (time.time() + 30 * 86400)) < 120
 
     def test_an_expiry_check_is_queued_for_that_assessment_only(self, api_env: Any) -> None:
         self._create()

@@ -70,17 +70,30 @@ posted the same key again inside the 5-minute pre-signed window, and the worker
 reads a pinned version within the pending window, so one day is enough. A raw
 customer inventory now lives about 9 days at most instead of about 38.
 
-Results. The application keeps an assessment for `RETENTION_DAYS` through
-DynamoDB TTL (the api module's `retention_days`). The dev stack passes one
-`retention_days` local to both modules, so they cannot drift. Results expire
-`results_expiry_margin_days` (7) after that, because TTL can take a few days to
-delete an expired item. The normal order is: the item goes first and the
-assessment answers 404; the orphaned result then expires here. If the result
-goes first (TTL late beyond the margin, or a manual delete), `assessment_get`
-finds the item but not the object (`NoSuchKey`) and answers 410
-(`result_expired`). The backend does not yet write `expires_at` or read
-`RETENTION_DAYS`, so until it does no item expires and every result older than
-37 days takes the 410 path. Validation keeps the margin at 1 day or more and the sum
+Results. Every assessment item carries `expires_at`, the table's DynamoDB TTL
+attribute (epoch seconds), set to `completed_at` plus `RETENTION_DAYS` (the api
+module's `retention_days`). Before this change the backend wrote the TTL under
+`ttl`, which the table ignores, so no item ever expired; the attribute is now a
+constant tied to the table by `backend/tests/test_table_schema.py`. Items
+written under the old name never expire on their own; the retention check below
+still answers for them. The dev stack passes one `retention_days` local to the
+storage and api modules, so they cannot drift. For a result completed at day 0,
+with the defaults:
+
+1. Day 30: `expires_at` and retention pass. `assessment_get` answers 404 for an
+   item past `expires_at` (DynamoDB deletes within a few days, so it is filtered
+   on read), and 410 `result_expired` for a `COMPLETED` item past `completed_at`
+   plus `RETENTION_DAYS` that has no usable `expires_at`. Neither reads S3.
+2. Within a few days: DynamoDB TTL deletes the item.
+3. Day 37 (retention plus `results_expiry_margin_days`): this rule expires the
+   now-orphaned result. The 7-day margin lets TTL remove the item first.
+4. About a noncurrent-version period later, the old version and then the
+   expired delete marker are removed. A read after that answers `AccessDenied`
+   (no `s3:ListBucket`), which is why the application decides by age and never
+   maps `AccessDenied` to 410.
+
+Inside retention, a missing object (`NoSuchKey`, for example a manual delete)
+still answers 410. Validation keeps the margin at 1 day or more and the sum
 within `reports_expiration_days`.
 
 ## Tests
