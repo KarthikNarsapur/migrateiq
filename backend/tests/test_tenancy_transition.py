@@ -341,3 +341,40 @@ class TestGuardRemovalIsDetected:
         assert_transition_isolation(
             TenantRepository(table, tenant_a), TenantRepository(table, tenant_b), table
         )
+
+
+class TestReplaceAttributeIf:
+    def test_changes_only_when_status_and_value_match(self, repo: TenantRepository) -> None:
+        repo.transition_status(SK, expected="UPLOAD_PENDING", new="QUEUED",
+                               attributes={"queued_at": "t0"})  # fmt: skip
+        args = {"status": "QUEUED", "attribute": "queued_at"}
+        assert repo.replace_attribute_if(SK, **args, expected="t0", new="t1") is True
+        assert repo.replace_attribute_if(SK, **args, expected="t0", new="t2") is False
+        assert repo.replace_attribute_if(SK, status="COMPLETED", attribute="queued_at",
+                                         expected="t1", new="t3") is False  # fmt: skip
+        stored = repo.get_item(SK)
+        assert stored is not None
+        assert stored["queued_at"] == "t1" and stored[STATUS_ATTRIBUTE] == "QUEUED"
+
+    def test_never_creates_an_item_and_never_crosses_tenants(
+        self, table: Any, repo: TenantRepository, tenant_b: TenantContext
+    ) -> None:
+        other = TenantRepository(table, tenant_b)
+        assert other.replace_attribute_if(
+            SK, status="UPLOAD_PENDING", attribute="file_name", expected="servers.csv", new="x"
+        ) is False  # fmt: skip
+        assert other.replace_attribute_if(
+            "ASSESSMENT#none", status="QUEUED", attribute="a", expected="x", new="y"
+        ) is False  # fmt: skip
+        assert table.scan()["Count"] == 1
+        mine = repo.get_item(SK)
+        assert mine is not None and mine["file_name"] == "servers.csv"
+
+    @pytest.mark.parametrize("attribute", ["pk", "sk", "status", "Bad-Name", ""])
+    def test_refuses_key_status_and_odd_attribute_names(
+        self, repo: TenantRepository, attribute: str
+    ) -> None:
+        with pytest.raises(ValidationError):
+            repo.replace_attribute_if(
+                SK, status="UPLOAD_PENDING", attribute=attribute, expected="a", new="b"
+            )

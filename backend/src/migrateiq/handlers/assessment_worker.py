@@ -14,7 +14,7 @@ from typing import Any
 
 from migrateiq.common import aws
 from migrateiq.common.deadline import Deadline
-from migrateiq.common.errors import AppError
+from migrateiq.common.errors import AppError, ServiceUnavailableError
 from migrateiq.common.logging import bind_request_context, get_logger
 from migrateiq.common.queue_message import (
     IncomingRecord,
@@ -32,6 +32,11 @@ from migrateiq.services.worker import give_up, handle_message
 logger = get_logger("migrateiq-assessment-worker")
 
 WORKER_BUDGET_SECONDS = 240.0
+PRICING_UNAVAILABLE = "pricing_provider_not_available"
+
+
+def _is_transient_pricing(error: Exception) -> bool:
+    return isinstance(error, ServiceUnavailableError) and error.reason == PRICING_UNAVAILABLE
 
 
 def _process(record: IncomingRecord, settings: Settings, correlation_id: str, context: Any) -> bool:
@@ -62,17 +67,21 @@ def _process(record: IncomingRecord, settings: Settings, correlation_id: str, co
         )
         return True
     except Exception as error:  # noqa: BLE001 - classified below, never raised to Lambda
+        # Only the type is logged for a crash: parser and csv errors can carry cell content.
         if isinstance(error, AppError):
             logger.warning("message_failed", error_code=error.code, error_reason=error.reason)
         else:
-            logger.exception("message_crashed")
+            logger.error("message_crashed", error_type=type(error).__name__)
+        if _is_transient_pricing(error):
+            # Not the message's fault: redeliver without spending its attempts or failing it.
+            return False
     if record.receive_count < settings.queue_max_receives:
         return False
     try:
         give_up(message=message, repo=repo, settings=settings, logger=logger)
         return True
-    except Exception:  # noqa: BLE001 - leave it to the redrive policy
-        logger.exception("give_up_failed")
+    except Exception as error:  # noqa: BLE001 - leave it to the redrive policy
+        logger.error("give_up_failed", error_type=type(error).__name__)
         return False
 
 

@@ -46,7 +46,12 @@ from migrateiq.services.models import (
     assessment_sk,
     upload_prefix,
 )
-from migrateiq.services.processing import Outcome, outcome_from_item, settle
+from migrateiq.services.processing import (
+    Outcome,
+    outcome_from_item,
+    require_fresh_prices,
+    settle,
+)
 from migrateiq.services.validation import StartRequest
 from migrateiq.services.work_queue import WorkQueue
 
@@ -90,7 +95,7 @@ def start_assessment(
     if status in TERMINAL:
         return outcome_from_item(item)
     if status == AssessmentStatus.QUEUED:
-        return _already_queued(tenant, assessment_id, item, queue, logger)
+        return _already_queued(tenant, assessment_id, item, repo, queue, logger)
     if status != AssessmentStatus.UPLOAD_PENDING:
         raise InternalError("unknown_assessment_status")
 
@@ -108,7 +113,7 @@ def start_assessment(
         raise InternalError("unknown_content_type")
 
     # Rule 13: with no real price source nothing is queued. The provider itself is not used here.
-    provider_factory()
+    require_fresh_prices(provider_factory())
     deadline.check()
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
@@ -145,7 +150,7 @@ def start_assessment(
     if won:
         try:
             queue.send_process(tenant, assessment_id)
-        except Exception:
+        except Exception as error:
             # Undo, so the item is not stuck waiting for a message that was never sent. If even
             # the undo fails the expiry check ends it.
             repo.transition_status(
@@ -153,7 +158,7 @@ def start_assessment(
                 expected=AssessmentStatus.QUEUED.value,
                 new=AssessmentStatus.UPLOAD_PENDING.value,
             )
-            logger.exception("queue_send_failed")
+            logger.error("queue_send_failed", error_type=type(error).__name__)
             raise ServiceUnavailableError("queue_unavailable") from None
         logger.info("assessment_queued")
     stored = repo.get_item(sk)
@@ -163,15 +168,42 @@ def start_assessment(
 
 
 def _already_queued(
-    tenant: TenantContext, assessment_id: str, item: dict[str, Any], queue: WorkQueue, logger: Any
+    tenant: TenantContext,
+    assessment_id: str,
+    item: dict[str, Any],
+    repo: TenantRepository,
+    queue: WorkQueue,
+    logger: Any,
 ) -> Outcome:
-    """A repeat call. If the first one died before sending, the message is sent again."""
+    """A repeat call. If the message is overdue it is re-sent, once per window.
+
+    The re-send is won with a conditional update of `queued_at` (old value to now), so of any
+    number of concurrent or repeated calls exactly one sends, and the next one waits a window.
+    """
     age = _seconds_since(item.get("queued_at"))
-    if age is None or age >= REQUEUE_AFTER_SECONDS:
-        try:
-            queue.send_process(tenant, assessment_id)
-            logger.info("assessment_requeued")
-        except Exception:
-            logger.exception("queue_send_failed")
-            raise ServiceUnavailableError("queue_unavailable") from None
+    old = item.get("queued_at")
+    if (age is None or age >= REQUEUE_AFTER_SECONDS) and old is not None:
+        sk = assessment_sk(assessment_id)
+        now = datetime.now(UTC).strftime(_TIME)
+        won = now != old and repo.replace_attribute_if(
+            sk,
+            status=AssessmentStatus.QUEUED.value,
+            attribute="queued_at",
+            expected=old,
+            new=now,
+        )
+        if won:
+            try:
+                queue.send_process(tenant, assessment_id)
+                logger.info("assessment_requeued")
+            except Exception as error:
+                repo.replace_attribute_if(
+                    sk,
+                    status=AssessmentStatus.QUEUED.value,
+                    attribute="queued_at",
+                    expected=now,
+                    new=old,
+                )
+                logger.error("queue_send_failed", error_type=type(error).__name__)
+                raise ServiceUnavailableError("queue_unavailable") from None
     return outcome_from_item(item)

@@ -189,6 +189,46 @@ class TestQueuesAndReturns:
         assert response_body(response)["status"] == "QUEUED"
         assert [m["assessment_id"] for m in queued_messages(api_env)] == [stuck.assessment_id]
 
+    def test_repeated_calls_on_a_stale_queued_item_send_exactly_one_message_per_window(
+        self, api_env: Any, provider: Any
+    ) -> None:
+        stuck = seed_queued(api_env, "tenant-a", extra={"queued_at": "2026-01-01T00:00:00Z"})
+        for _ in range(6):
+            assert response_body(start("tenant-a", stuck.assessment_id))["status"] == "QUEUED"
+        assert len(queued_messages(api_env)) == 1
+        assert item_of(api_env, "tenant-a", stuck)["queued_at"] != "2026-01-01T00:00:00Z"
+
+    def test_a_call_that_loses_the_resend_race_sends_nothing(
+        self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stuck = seed_queued(api_env, "tenant-a", extra={"queued_at": "2026-01-01T00:00:00Z"})
+        real = TenantRepository.replace_attribute_if
+
+        def another_call_wins_first(self: TenantRepository, sk: str, **kwargs: Any) -> bool:
+            real(self, sk, **{**kwargs, "new": "2026-12-17T00:00:00Z"})
+            return real(self, sk, **kwargs)
+
+        monkeypatch.setattr(TenantRepository, "replace_attribute_if", another_call_wins_first)
+        start("tenant-a", stuck.assessment_id)
+        assert queued_messages(api_env) == []
+
+    def test_a_failed_resend_gives_the_window_back(
+        self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stuck = seed_queued(api_env, "tenant-a", extra={"queued_at": "2026-01-01T00:00:00Z"})
+
+        class BrokenQueue:
+            def send_message(self, **_: Any) -> Any:
+                raise RuntimeError("down")
+
+        real_client = assessment_start.aws.sqs_client
+        monkeypatch.setattr(assessment_start.aws, "sqs_client", lambda _s: BrokenQueue())
+        assert start("tenant-a", stuck.assessment_id)["statusCode"] == 503
+        assert item_of(api_env, "tenant-a", stuck)["queued_at"] == "2026-01-01T00:00:00Z"
+        monkeypatch.setattr(assessment_start.aws, "sqs_client", real_client)
+        start("tenant-a", stuck.assessment_id)
+        assert len(queued_messages(api_env)) == 1
+
     def test_a_recently_queued_item_is_not_resent(self, api_env: Any, provider: Any) -> None:
         recent = seed_queued(
             api_env,
@@ -396,6 +436,24 @@ class TestPricingAndBudget:
         assert item_of(api_env, "tenant-a", assessment)["status"] == "UPLOAD_PENDING"
         assert api_env.calls.operations == []
         assert queued_messages(api_env) == []
+
+    def test_a_stale_snapshot_is_a_503_before_anything_is_queued(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from migrateiq.core.price_snapshot import SnapshotRefusedError
+
+        class Expired(StaticProvider):
+            def assert_fresh(self) -> None:
+                raise SnapshotRefusedError("pricing snapshot is stale")
+
+        instance = Expired()
+        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: instance)
+        assessment = pending_csv(api_env)
+        api_env.calls.clear()
+        assert start("tenant-a", assessment.assessment_id)["statusCode"] == 503
+        assert api_env.calls.operations == []
+        assert queued_messages(api_env) == []
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "UPLOAD_PENDING"
 
     def test_too_little_lambda_time_is_a_503_before_any_work(
         self, api_env: Any, provider: Any

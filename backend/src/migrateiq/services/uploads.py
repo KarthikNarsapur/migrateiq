@@ -71,9 +71,9 @@ def create_upload(
         try:
             first_check = min(settings.pending_max_age_minutes * 60, MAX_DELAY_SECONDS)
             queue.send_expiry_check(tenant, assessment_id, first_check)
-        except Exception:
+        except Exception as error:
             if logger is not None:
-                logger.exception("expiry_check_not_queued")
+                logger.error("expiry_check_not_queued", error_type=type(error).__name__)
     return {
         "assessment_id": assessment_id,
         "upload": {"url": post["url"], "fields": post["fields"]},

@@ -82,6 +82,21 @@ class TestExpiryCheck:
         run_worker("tenant-a", theirs.assessment_id, kind="expire")
         assert item_of(api_env, "tenant-b", theirs)["status"] == "UPLOAD_PENDING"
 
+    def test_a_freshly_queued_item_is_not_expired_by_a_long_upload_wait(self, api_env: Any) -> None:
+        item = seed_queued(
+            api_env,
+            "tenant-a",
+            extra={"created_at": _ago(hours=3), "queued_at": _ago(minutes=2)},
+        )
+        run_worker("tenant-a", item.assessment_id, kind="expire")
+        assert item_of(api_env, "tenant-a", item)["status"] == "QUEUED"
+        assert delayed_message_count(api_env) == 1
+
+    def test_a_long_queued_item_is_expired_from_its_queued_time(self, api_env: Any) -> None:
+        item = seed_queued(api_env, "tenant-a", extra={"queued_at": _ago(hours=3)})
+        run_worker("tenant-a", item.assessment_id, kind="expire")
+        assert item_of(api_env, "tenant-a", item)["status"] == "EXPIRED"
+
     def test_the_age_limit_is_a_setting(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:

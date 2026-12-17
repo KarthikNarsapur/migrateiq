@@ -23,7 +23,13 @@ _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def _age_seconds(item: dict[str, Any]) -> float | None:
+    """Time spent in the current wait: a QUEUED item counts from `queued_at`, so a long upload
+    wait does not expire a freshly queued assessment."""
     created = item.get("created_at")
+    if item.get(STATUS_ATTRIBUTE) == AssessmentStatus.QUEUED and isinstance(
+        item.get("queued_at"), str
+    ):
+        created = item["queued_at"]
     if not isinstance(created, str):
         return None
     try:

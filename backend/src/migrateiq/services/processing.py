@@ -72,7 +72,7 @@ class Outcome:
     body: dict[str, Any]
 
 
-def _require_fresh_prices(provider: PricingProvider) -> None:
+def require_fresh_prices(provider: PricingProvider) -> None:
     """A snapshot that expired while the request ran must not price anything."""
     check = getattr(provider, "assert_fresh", None)
     if callable(check):
@@ -343,7 +343,7 @@ def process_assessment(
             repo, sk, AssessmentStatus.INVALID, {"error_codes": _error_codes(parsed)}, settings
         )
 
-    _require_fresh_prices(provider)
+    require_fresh_prices(provider)
     report: SizingReport = size_servers(parsed.servers, provider)
     tco = compute_tco(current_monthly_cost, report)
     document = {

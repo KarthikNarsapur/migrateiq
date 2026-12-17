@@ -208,4 +208,11 @@ class TestSurfaceIsNarrow:
         public = {n for n in dir(repo) if not n.startswith("_")}
         assert "scan" not in public
         assert "table" not in public
-        assert public == {"put_item", "get_item", "query", "delete_item", "transition_status"}
+        assert public == {
+            "put_item",
+            "get_item",
+            "query",
+            "delete_item",
+            "transition_status",
+            "replace_attribute_if",
+        }

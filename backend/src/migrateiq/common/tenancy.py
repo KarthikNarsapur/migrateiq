@@ -247,6 +247,37 @@ class TenantRepository:
         self._assert_owned(response.get("Attributes") or {}, "transition_status")
         return True
 
+    def replace_attribute_if(
+        self, sk: str, *, status: str, attribute: str, expected: Any, new: Any
+    ) -> bool:
+        """Set one attribute only if the item is in `status` and still holds `expected` there.
+
+        Returns False when the condition fails (someone else got there first). It never creates
+        an item and never changes the status; the partition key comes from the tenant context.
+        """
+        self._validate_sk(sk)
+        self._validate_status(status)
+        self._validate_transition_attributes({attribute: new})
+        try:
+            response = self._table.update_item(
+                Key={PK_ATTRIBUTE: self._pk, SK_ATTRIBUTE: sk},
+                UpdateExpression="SET #a = :new",
+                ConditionExpression="attribute_exists(#pk) AND #status = :status AND #a = :old",
+                ExpressionAttributeNames={
+                    "#pk": PK_ATTRIBUTE,
+                    "#status": STATUS_ATTRIBUTE,
+                    "#a": attribute,
+                },
+                ExpressionAttributeValues={":status": status, ":old": expected, ":new": new},
+                ReturnValues="ALL_NEW",
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
+        self._assert_owned(response.get("Attributes") or {}, "replace_attribute_if")
+        return True
+
     def delete_item(self, sk: str) -> None:
         self._validate_sk(sk)
         self._table.delete_item(Key={PK_ATTRIBUTE: self._pk, SK_ATTRIBUTE: sk})

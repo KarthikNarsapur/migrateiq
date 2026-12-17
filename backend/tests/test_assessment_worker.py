@@ -673,3 +673,80 @@ class TestLogs:
         result = run_worker("tenant-a", assessment.assessment_id)
         assert "division" not in json.dumps(result)
         assert any(r["message"] == "message_crashed" for r in log_capture.records)
+
+
+class TestCrashLoggingAndTransientPricing:
+    def test_a_parser_exception_carrying_content_never_reaches_the_logs(
+        self, api_env: Any, provider: Any, log_capture: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
+        assessment = queued_csv(api_env)
+
+        def leaky(*_: Any, **__: Any) -> Any:
+            raise ValueError("cell value CONFIDENTIAL-MARKER-9137")
+
+        monkeypatch.setattr(inventory, "parse_csv", leaky)
+        run_worker("tenant-a", assessment.assessment_id)
+        run_worker(
+            "tenant-a", assessment.assessment_id, receive_count=api_env.settings.queue_max_receives
+        )
+        assert "CONFIDENTIAL-MARKER-9137" not in log_capture.text
+        crashed = [r for r in log_capture.records if r["message"] == "message_crashed"]
+        assert crashed
+        assert all(r["error_type"] == "ValueError" and "exception" not in r for r in crashed)
+
+    def test_give_up_failure_logs_only_the_type(
+        self, api_env: Any, provider: Any, log_capture: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
+        assessment = queued_csv(api_env)
+        monkeypatch.setattr(inventory, "parse_csv", lambda *a, **k: 1 / 0)
+
+        def broken(*_: Any, **__: Any) -> None:
+            raise RuntimeError("SECRET-GIVE-UP-TEXT")
+
+        monkeypatch.setattr(assessment_worker, "give_up", broken)
+        run_worker(
+            "tenant-a", assessment.assessment_id, receive_count=api_env.settings.queue_max_receives
+        )
+        assert "SECRET-GIVE-UP-TEXT" not in log_capture.text
+
+    def test_a_missing_price_source_is_retried_even_on_the_last_delivery_without_failing_it(
+        self, api_env: Any
+    ) -> None:
+        """Not the message's fault: it must not burn the item. The DLQ redrive still bounds it."""
+        assessment = queued_csv(api_env)
+        last = api_env.settings.queue_max_receives
+        result = run_worker("tenant-a", assessment.assessment_id, receive_count=last)
+        assert len(result["batchItemFailures"]) == 1
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "QUEUED"
+
+    def test_a_stale_snapshot_in_the_worker_is_transient_and_stores_nothing(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from migrateiq.core.price_snapshot import SnapshotRefusedError
+
+        class Expired(StaticProvider):
+            def assert_fresh(self) -> None:
+                raise SnapshotRefusedError("stale")
+
+        instance = Expired()
+        monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: instance)
+        assessment = queued_csv(api_env)
+        last = api_env.settings.queue_max_receives
+        result = run_worker("tenant-a", assessment.assessment_id, receive_count=last)
+        assert len(result["batchItemFailures"]) == 1
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "QUEUED"
+        assert result_keys(api_env) == []
+
+    def test_a_budget_overrun_on_the_last_delivery_still_fails_the_item(
+        self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only the pricing outage is exempt: an input too slow to ever finish must end."""
+        clock = [1000.0]
+        monkeypatch.setattr(deadline, "_monotonic", lambda: clock[0])
+        assessment = queued_csv(api_env)
+        after_call(api_env.s3, "GetObject", lambda parsed: clock.__setitem__(0, clock[0] + 1000))
+        last = api_env.settings.queue_max_receives
+        assert run_worker("tenant-a", assessment.assessment_id, receive_count=last) == OK
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "FAILED"
