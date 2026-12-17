@@ -39,14 +39,18 @@ data "aws_iam_policy_document" "queue_key" {
     resources = ["*"] # In a key policy "*" means this key only.
   }
 
-  # Data use only when SQS makes the request in this region, for identities in
-  # this account. Whoever calls SQS still needs sqs permissions on the queue.
+  # No wildcard principal. Data use is delegated to IAM, and only when SQS
+  # makes the request in this region for an identity in this account: the
+  # function roles' own policies (iam.tf) grant it, and so does the pipeline's
+  # apply policy (UseDevKeysThroughSnsAndSqs), which SQS needs to create or
+  # update a queue with this key. Whoever calls SQS still needs sqs permissions
+  # on the queue itself.
   statement {
-    sid    = "UseKeyThroughSqs"
+    sid    = "UseKeyThroughSqsViaIam"
     effect = "Allow"
     principals {
       type        = "AWS"
-      identifiers = ["*"]
+      identifiers = ["arn:${local.partition}:iam::${local.account_id}:root"]
     }
     actions = [
       "kms:Decrypt",
@@ -85,8 +89,21 @@ resource "aws_sqs_queue" "dlq" {
   kms_data_key_reuse_period_seconds = 300
   message_retention_seconds         = var.dlq_message_retention_seconds
 
-  # The alias must exist before the apply role may use the key through SQS.
+  # The apply role reaches this key by its Project and Environment tags (the
+  # provider default_tags). The alias matters to the function roles: the
+  # boundary lets them use only keys aliased alias/migrateiq-*. It is created
+  # first so the key is complete before anything uses it.
   depends_on = [aws_kms_alias.queue]
+}
+
+# Only the work queue may use this queue as its dead-letter queue.
+resource "aws_sqs_queue_redrive_allow_policy" "dlq" {
+  queue_url = aws_sqs_queue.dlq.url
+
+  redrive_allow_policy = jsonencode({
+    redrivePermission = "byQueue"
+    sourceQueueArns   = [aws_sqs_queue.work.arn]
+  })
 }
 
 resource "aws_sqs_queue" "work" {

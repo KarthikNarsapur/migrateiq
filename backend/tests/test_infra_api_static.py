@@ -422,3 +422,232 @@ def test_dev_environment_wires_the_module_without_literals() -> None:
     assert "-permissions-boundary" in main  # built from the prefix and the caller's account
     outputs = (DEV / "outputs.tf").read_text(encoding="utf-8")
     assert "api_invoke_url" in outputs and "queue_url" in outputs
+
+
+# ---------------------------------------------------------------------------
+# Review round: environment contract, per-function least privilege, conditions,
+# deployment triggers and the queue key policy.
+# ---------------------------------------------------------------------------
+
+SETTINGS = Path(__file__).resolve().parents[1] / "src" / "migrateiq" / "common" / "settings.py"
+QUEUE_FUNCTIONS = {"upload_url", "assessment_start", "assessment_worker"}
+QUEUE_ENV_NAMES = {"QUEUE_URL", "RETENTION_DAYS", "PENDING_MAX_AGE_MINUTES", "QUEUE_MAX_RECEIVES"}
+BASE_ENV_NAMES = {
+    "TABLE_NAME",
+    "UPLOAD_BUCKET",
+    "REPORTS_BUCKET",
+    "DATA_KMS_KEY_ARN",
+    "ALLOWED_ORIGIN",
+}
+
+
+def _module_env_names() -> set[str]:
+    lambda_code = _strip_comments((API / "lambda.tf").read_text(encoding="utf-8"))
+    return set(re.findall(r"^\s{4}([A-Z][A-Z0-9_]+)\s*=", lambda_code, re.MULTILINE))
+
+
+def _settings_env_names() -> set[str]:
+    source = SETTINGS.read_text(encoding="utf-8")
+    return set(re.findall(r'_read(?:_int|_optional)?\(\s*source,\s*"([A-Z][A-Z0-9_]+)"', source))
+
+
+def test_environment_names_match_what_settings_reads() -> None:
+    module_names = _module_env_names()
+    settings_names = _settings_env_names()
+    assert settings_names >= BASE_ENV_NAMES
+    # Everything the backend reads is set by the module (queue names only on queue functions).
+    assert settings_names <= module_names
+    if "QUEUE_URL" in settings_names:  # T1-3 merged: the two sets must be identical
+        assert module_names == settings_names
+    assert module_names == BASE_ENV_NAMES | QUEUE_ENV_NAMES
+
+
+def test_queue_environment_goes_to_the_queue_functions() -> None:
+    entries = _functions_local()
+    for key, body in entries.items():
+        flag = re.search(r"queue\s*=\s*(true|false)", body)
+        assert flag, key
+        assert (flag.group(1) == "true") == (key in QUEUE_FUNCTIONS), key
+    code = _code()
+    assert "QUEUE_MAX_RECEIVES = tostring(var.queue_max_receive_count)" in re.sub(r"\s+", " ", code)
+
+
+def test_receive_count_variable_matches_the_settings_range() -> None:
+    variables = (API / "variables.tf").read_text(encoding="utf-8")
+    block = re.search(r'variable "queue_max_receive_count"\s*\{(.*?)\n\}', variables, re.DOTALL)
+    assert block and re.search(r"default\s*=\s*3\b", block.group(1))
+    assert ">= 1" in block.group(1) and "<= 10" in block.group(1)
+    block = re.search(r'variable "retention_days"\s*\{(.*?)\n\}', variables, re.DOTALL)
+    assert block and ">= 1" in block.group(1) and "<= 3650" in block.group(1)
+    block = re.search(r'variable "pending_max_age_minutes"\s*\{(.*?)\n\}', variables, re.DOTALL)
+    assert block and re.search(r"default\s*=\s*60\b", block.group(1))
+    assert ">= 5" in block.group(1) and "<= 10080" in block.group(1)
+    assert "expiry_schedule_expression" not in variables
+
+
+def _document(name: str) -> str:
+    return next(body for _, n, body in _blocks("data", "aws_iam_policy_document") if n == name)
+
+
+def _allowed_actions(name: str) -> set[str]:
+    actions: set[str] = set()
+    for statement in _statements(_document(name)):
+        if re.search(r'effect\s*=\s*"Deny"', statement):
+            continue
+        for match in re.finditer(r"actions\s*=\s*\[(.*?)\]", statement, re.DOTALL):
+            actions |= set(re.findall(r'"([^"]+)"', match.group(1)))
+    return actions
+
+
+def _statement_actions(name: str, sid: str) -> set[str]:
+    for statement in _statements(_document(name)):
+        if re.search(rf'sid\s*=\s*"{sid}"', statement):
+            match = re.search(r"actions\s*=\s*\[(.*?)\]", statement, re.DOTALL)
+            assert match
+            return set(re.findall(r'"([^"]+)"', match.group(1)))
+    raise AssertionError(f"{name}: no statement {sid}")
+
+
+def test_assessment_start_has_only_what_validating_and_queueing_needs() -> None:
+    actions = _allowed_actions("assessment_start")
+    assert actions >= {"dynamodb:GetItem", "dynamodb:UpdateItem", "s3:GetObjectTagging"}
+    assert actions >= {"sqs:SendMessage", "kms:GenerateDataKey", "kms:Decrypt"}
+    for denied in (
+        "dynamodb:PutItem",
+        "dynamodb:Query",
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+    ):
+        assert denied not in actions, denied
+    code = _document("assessment_start")
+    assert "UseDataKeyThroughS3" not in code
+    assert "var.data_kms_key_arn" not in code
+
+
+def test_upload_url_signs_uploads_and_queues_but_cannot_read_items() -> None:
+    actions = _allowed_actions("upload_url")
+    assert actions >= {"dynamodb:PutItem", "s3:PutObject", "sqs:SendMessage"}
+    assert actions >= {"kms:GenerateDataKey", "kms:Decrypt"}
+    for denied in ("dynamodb:GetItem", "dynamodb:Query", "s3:GetObject", "sqs:ReceiveMessage"):
+        assert denied not in actions, denied
+
+
+def test_assessment_get_reads_one_item_and_results_only() -> None:
+    actions = _allowed_actions("assessment_get")
+    assert actions >= {"dynamodb:GetItem", "s3:GetObject"}
+    for denied in ("dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "s3:PutObject"):
+        assert denied not in actions, denied
+    assert not [a for a in actions if a.startswith("sqs:")]
+
+
+def test_worker_reads_incoming_writes_results_and_resends() -> None:
+    actions = _allowed_actions("assessment_worker")
+    assert actions >= {"dynamodb:GetItem", "dynamodb:UpdateItem", "s3:GetObjectTagging"}
+    assert actions >= {"sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:SendMessage"}
+    assert "dynamodb:PutItem" not in actions and "dynamodb:Query" not in actions
+    assert _statement_actions("assessment_worker", "WriteResults") == {"s3:PutObject"}
+    assert _statement_actions("assessment_worker", "ReadScannedUploads") == {
+        "s3:GetObject",
+        "s3:GetObjectTagging",
+        "s3:GetObjectVersion",
+    }
+    assert "kms:GenerateDataKey" in _statement_actions("assessment_worker", "UseQueueKeyThroughSqs")
+
+
+def test_queue_senders_can_use_the_queue_key() -> None:
+    for name in ("upload_url", "assessment_start", "assessment_worker"):
+        assert {"kms:GenerateDataKey", "kms:Decrypt"} <= _statement_actions(
+            name, "UseQueueKeyThroughSqs"
+        ), name
+        assert "sqs:SendMessage" in _allowed_actions(name), name
+
+
+def test_every_dynamodb_statement_has_leading_keys_and_every_kms_statement_has_via_service() -> (
+    None
+):
+    names = ("upload_url", "assessment_start", "assessment_get", "assessment_worker")
+    for name in names:
+        dynamo = kms = 0
+        for statement in _statements(_document(name)):
+            if '"dynamodb:' in statement:
+                dynamo += 1
+                assert "dynamodb:LeadingKeys" in statement, (name, statement)
+                assert "ForAllValues:StringLike" in statement, (name, statement)
+            if '"kms:' in statement:
+                kms += 1
+                assert "kms:ViaService" in statement, (name, statement)
+        assert dynamo == 1 and kms >= 1, name
+
+
+def test_leading_keys_comment_states_what_it_does_not_do() -> None:
+    text = (API / "iam.tf").read_text(encoding="utf-8")
+    assert "does not isolate tenants" in text
+    assert "vacuous" in text
+
+
+_TRIGGER_COVERED_TYPES = (
+    "aws_api_gateway_resource",
+    "aws_api_gateway_method",
+    "aws_api_gateway_integration",
+    "aws_api_gateway_authorizer",
+    "aws_api_gateway_request_validator",
+    "aws_api_gateway_model",
+    "aws_api_gateway_gateway_response",
+    "aws_api_gateway_method_response",
+    "aws_api_gateway_integration_response",
+)
+_TRIGGER_EXEMPT_TYPES = {
+    "aws_api_gateway_rest_api",
+    "aws_api_gateway_deployment",
+    "aws_api_gateway_stage",
+    "aws_api_gateway_method_settings",
+    "aws_api_gateway_usage_plan",
+}
+
+
+def test_deployment_triggers_cover_every_definition_resource() -> None:
+    deployment = _resources("aws_api_gateway_deployment")
+    assert len(deployment) == 1
+    body = deployment[0][1]
+    assert "triggers" in body and "sha1(jsonencode(" in body
+    api_types = {t for t, _, _ in _blocks("resource") if t.startswith("aws_api_gateway_")}
+    assert api_types - _TRIGGER_EXEMPT_TYPES <= set(_TRIGGER_COVERED_TYPES)
+    for rtype in api_types - _TRIGGER_EXEMPT_TYPES:
+        assert rtype in body, f"deployment triggers do not cover {rtype}"
+    # Settable fields, not whole objects with computed attributes.
+    for field in ("authorization", "request_validator_id", "request_models", "response_templates"):
+        assert field in body, field
+    assert "for_each" not in body or "[for" in body
+
+
+def test_queue_key_policy_has_no_wildcard_principal_or_action() -> None:
+    document = _document("queue_key")
+    statements = _statements(document)
+    assert statements
+    for statement in statements:
+        assert not re.search(r"kms:\*", statement)
+        if re.search(r'identifiers\s*=\s*\[\s*"\*"\s*\]', statement):
+            assert "kms:ViaService" in statement and "kms:CallerAccount" in statement
+        if "kms:Decrypt" in statement or "kms:GenerateDataKey" in statement:
+            assert "kms:ViaService" in statement and "kms:CallerAccount" in statement
+            assert not re.search(r'identifiers\s*=\s*\[\s*"\*"\s*\]', statement)
+
+
+def test_dlq_only_accepts_redrive_from_the_work_queue() -> None:
+    policies = _resources("aws_sqs_queue_redrive_allow_policy")
+    assert len(policies) == 1
+    body = policies[0][1]
+    assert "byQueue" in body and "aws_sqs_queue.work.arn" in body
+    assert "aws_sqs_queue.dlq.url" in body
+
+
+def test_aws_provider_is_6x_and_access_log_ip_is_documented() -> None:
+    versions = (API / "versions.tf").read_text(encoding="utf-8")
+    assert re.search(r'version\s*=\s*"~> 6\.0"', versions)
+    dev = (DEV / "versions.tf").read_text(encoding="utf-8")
+    assert re.search(r'version\s*=\s*"~> 6\.0"', dev)
+    api = (API / "api.tf").read_text(encoding="utf-8")
+    assert "personal data" in api  # sourceIp is logged, so say so

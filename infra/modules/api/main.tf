@@ -44,7 +44,7 @@ locals {
       memory_size = 1769
       timeout     = 10
       api         = true
-      queue       = false
+      queue       = true
     }
     assessment_start = {
       handler     = "migrateiq.handlers.assessment_start.handler"

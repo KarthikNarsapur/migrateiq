@@ -20,10 +20,13 @@ locals {
   }
 
   # Only the functions that produce or consume queue messages. The names are
-  # an assumption until T1-3 lands; the worker reads them from its settings.
+  # the ones backend/src/migrateiq/common/settings.py reads; a test compares
+  # the two. QUEUE_MAX_RECEIVES must equal the redrive maxReceiveCount.
   queue_environment = {
-    QUEUE_URL                 = aws_sqs_queue.work.url
-    ASSESSMENT_RETENTION_DAYS = tostring(var.assessment_retention_days)
+    QUEUE_URL               = aws_sqs_queue.work.url
+    RETENTION_DAYS          = tostring(var.retention_days)
+    PENDING_MAX_AGE_MINUTES = tostring(var.pending_max_age_minutes)
+    QUEUE_MAX_RECEIVES      = tostring(var.queue_max_receive_count)
   }
 }
 

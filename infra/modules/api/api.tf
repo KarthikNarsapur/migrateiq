@@ -301,19 +301,25 @@ resource "aws_api_gateway_gateway_response" "server_error" {
 resource "aws_api_gateway_deployment" "this" {
   rest_api_id = aws_api_gateway_rest_api.this.id
 
-  # A new deployment whenever any part of the API definition changes.
+  # A new deployment whenever the API definition changes. The list names the
+  # settable fields of every definition resource (resources, methods,
+  # integrations, authorizer, validator, models, gateway responses, method and
+  # integration responses), not whole objects, so computed attributes cannot
+  # cause a redeploy and a changed field cannot be missed. A test checks that
+  # every such resource type appears here.
   triggers = {
     redeployment = sha1(jsonencode([
-      aws_api_gateway_authorizer.cognito.id,
-      aws_api_gateway_request_validator.all.id,
-      aws_api_gateway_model.upload_request.schema,
-      aws_api_gateway_model.start_request.schema,
-      [for method in aws_api_gateway_method.api : method.id],
-      [for integration in aws_api_gateway_integration.api : integration.uri],
-      [for method in aws_api_gateway_method.options : method.id],
-      [for response in aws_api_gateway_integration_response.options : response.response_parameters],
-      aws_api_gateway_gateway_response.client_error.response_templates,
-      aws_api_gateway_gateway_response.server_error.response_templates,
+      [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start] : [r.parent_id, r.path_part]],
+      [for m in aws_api_gateway_method.api : [m.resource_id, m.http_method, m.authorization, m.authorizer_id, m.request_validator_id, m.request_models, m.request_parameters]],
+      [for i in aws_api_gateway_integration.api : [i.resource_id, i.http_method, i.type, i.integration_http_method, i.uri]],
+      [aws_api_gateway_authorizer.cognito.type, aws_api_gateway_authorizer.cognito.provider_arns, aws_api_gateway_authorizer.cognito.identity_source, aws_api_gateway_authorizer.cognito.authorizer_result_ttl_in_seconds],
+      [aws_api_gateway_request_validator.all.validate_request_body, aws_api_gateway_request_validator.all.validate_request_parameters],
+      [aws_api_gateway_model.upload_request.schema, aws_api_gateway_model.start_request.schema],
+      [for r in [aws_api_gateway_gateway_response.client_error, aws_api_gateway_gateway_response.server_error] : [r.response_type, r.status_code, r.response_templates, r.response_parameters]],
+      [for m in aws_api_gateway_method.options : [m.resource_id, m.http_method, m.authorization]],
+      [for i in aws_api_gateway_integration.options : [i.resource_id, i.http_method, i.type, i.request_templates]],
+      [for r in aws_api_gateway_method_response.options : [r.resource_id, r.http_method, r.status_code, r.response_parameters]],
+      [for r in aws_api_gateway_integration_response.options : [r.resource_id, r.http_method, r.status_code, r.response_parameters]],
     ]))
   }
 
@@ -337,7 +343,9 @@ resource "aws_api_gateway_stage" "this" {
 
   # Metadata only: no request or response body, no query string, no token and
   # no identity claims. The resource path is the template, not the actual path,
-  # so assessment IDs are not logged here.
+  # so assessment IDs are not logged here. sourceIp is personal data (rule 7):
+  # it is kept for abuse investigation and goes with the log group's retention
+  # (log_retention_days, 365 by default); drop the field if that is not wanted.
   access_log_settings {
     destination_arn = aws_cloudwatch_log_group.api_access.arn
     format = jsonencode({

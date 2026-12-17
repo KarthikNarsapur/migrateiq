@@ -82,14 +82,25 @@ variable "lambda_artifact_version" {
   default     = null
 }
 
-variable "assessment_retention_days" {
-  description = "Days an assessment is kept before it expires. Passed to the functions as configuration. Conservative default; the real value is a CloudThat business decision."
+variable "retention_days" {
+  description = "Days an assessment's data is kept (DynamoDB TTL). Passed to the functions as RETENTION_DAYS. Conservative default; the real value is a CloudThat business decision."
   type        = number
   default     = 30
 
   validation {
-    condition     = var.assessment_retention_days >= 1 && var.assessment_retention_days <= 365
-    error_message = "assessment_retention_days must be between 1 and 365."
+    condition     = var.retention_days >= 1 && var.retention_days <= 3650
+    error_message = "retention_days must be between 1 and 3650."
+  }
+}
+
+variable "pending_max_age_minutes" {
+  description = "Age in minutes after which an assessment still waiting is marked EXPIRED. Passed to the functions as PENDING_MAX_AGE_MINUTES."
+  type        = number
+  default     = 60
+
+  validation {
+    condition     = var.pending_max_age_minutes >= 5 && var.pending_max_age_minutes <= 10080
+    error_message = "pending_max_age_minutes must be between 5 and 10080."
   }
 }
 
@@ -220,13 +231,13 @@ variable "enable_worker_event_source_mapping" {
 }
 
 variable "queue_max_receive_count" {
-  description = "Receives of one message before it moves to the dead-letter queue."
+  description = "Receives of one message before it moves to the dead-letter queue. Also passed to the functions as QUEUE_MAX_RECEIVES: the worker marks an assessment FAILED on its last delivery, so the two must be equal."
   type        = number
-  default     = 5
+  default     = 3
 
   validation {
-    condition     = var.queue_max_receive_count >= 1 && var.queue_max_receive_count <= 20
-    error_message = "queue_max_receive_count must be between 1 and 20."
+    condition     = var.queue_max_receive_count >= 1 && var.queue_max_receive_count <= 10
+    error_message = "queue_max_receive_count must be between 1 and 10."
   }
 }
 
@@ -240,15 +251,4 @@ variable "dlq_message_retention_seconds" {
   description = "How long the dead-letter queue keeps a message (14 days)."
   type        = number
   default     = 1209600
-}
-
-# TODO(T1-3): the scheduled expiry function (assessments stuck in PENDING). It does
-# not exist in the backend yet, so no function, role or schedule is created here.
-# When T1-3 adds the handler, add it to local.functions, add its role policy, and
-# add an EventBridge schedule once the apply role allows events:PutRule on
-# migrateiq-dev-* rules and a target. Do not guess its name or schedule.
-variable "expiry_schedule_expression" {
-  description = "Reserved for the scheduled expiry function from T1-3. Unused until that handler exists."
-  type        = string
-  default     = ""
 }

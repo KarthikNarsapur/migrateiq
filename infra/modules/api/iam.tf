@@ -36,8 +36,11 @@ resource "aws_iam_role" "function" {
 # Statements shared by every function are written out in each policy rather
 # than composed, so each policy can be read on its own.
 #
-# DynamoDB: the LeadingKeys condition keeps every call inside a TENANT# key
-# prefix (rule 2). The tenant itself is enforced by the repository in code.
+# DynamoDB: the LeadingKeys condition keeps every call inside the TENANT# key
+# prefix (rule 2). It does not isolate tenants: every tenant's partition key
+# starts with TENANT#, so this is pk-prefix discipline only. Tenant isolation is
+# the repository's job (common/tenancy.py). ForAllValues is also vacuous if a
+# request carries no leading key at all, so it is a guard rail, not a boundary.
 # KMS: DynamoDB and S3 use the keys on the caller's behalf, so the key actions
 # are limited with kms:ViaService to those services in this region.
 # ---------------------------------------------------------------------------
@@ -51,9 +54,9 @@ data "aws_iam_policy_document" "upload_url" {
   }
 
   statement {
-    sid       = "CreateAndReadAssessmentItems"
+    sid       = "CreateAssessmentItems"
     effect    = "Allow"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+    actions   = ["dynamodb:PutItem"]
     resources = [var.table_arn]
     condition {
       test     = "ForAllValues:StringLike"
@@ -94,6 +97,25 @@ data "aws_iam_policy_document" "upload_url" {
       values   = ["s3.${local.region}.amazonaws.com"]
     }
   }
+
+  statement {
+    sid       = "QueueAssessments"
+    effect    = "Allow"
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.work.arn]
+  }
+
+  statement {
+    sid       = "UseQueueKeyThroughSqs"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.queue.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["sqs.${local.region}.amazonaws.com"]
+    }
+  }
 }
 
 data "aws_iam_policy_document" "assessment_get" {
@@ -105,9 +127,9 @@ data "aws_iam_policy_document" "assessment_get" {
   }
 
   statement {
-    sid       = "ReadAssessmentItems"
+    sid       = "ReadAssessmentItem"
     effect    = "Allow"
-    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    actions   = ["dynamodb:GetItem"]
     resources = [var.table_arn]
     condition {
       test     = "ForAllValues:StringLike"
@@ -148,10 +170,9 @@ data "aws_iam_policy_document" "assessment_get" {
   }
 }
 
-# TODO(T1-3): assessment_start currently parses the upload inline, so it also
-# reads the upload and writes the result. Once T1-3 only validates and queues,
-# drop ReadScannedUploads, WriteResults and the S3 key statement from this
-# policy; it then needs only the table and the queue.
+# assessment_start validates the request, checks the scan tag and queues the
+# work; the worker does the parse. So it reads the tag only (no object read, no
+# result write, no data key) and never creates items.
 data "aws_iam_policy_document" "assessment_start" {
   statement {
     sid       = "WriteOwnLogs"
@@ -163,7 +184,7 @@ data "aws_iam_policy_document" "assessment_start" {
   statement {
     sid       = "ReadAndTransitionAssessmentItems"
     effect    = "Allow"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
     resources = [var.table_arn]
     condition {
       test     = "ForAllValues:StringLike"
@@ -184,36 +205,13 @@ data "aws_iam_policy_document" "assessment_start" {
     }
   }
 
-  # The scan tag and the object version it belongs to (the flow in
-  # docs/assessment-flow.md). Only incoming/ in the uploads bucket.
+  # The scan tag only, on incoming/ of the uploads bucket. Reading tags is not
+  # an S3 data read, so no data key is needed.
   statement {
-    sid    = "ReadScannedUploads"
-    effect = "Allow"
-    actions = [
-      "s3:GetObject",
-      "s3:GetObjectTagging",
-      "s3:GetObjectVersion",
-    ]
+    sid       = "ReadScanTag"
+    effect    = "Allow"
+    actions   = ["s3:GetObjectTagging"]
     resources = [local.upload_incoming_objects_arn]
-  }
-
-  statement {
-    sid       = "WriteResults"
-    effect    = "Allow"
-    actions   = ["s3:PutObject"]
-    resources = [local.reports_results_objects_arn]
-  }
-
-  statement {
-    sid       = "UseDataKeyThroughS3"
-    effect    = "Allow"
-    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
-    resources = [var.data_kms_key_arn]
-    condition {
-      test     = "StringEquals"
-      variable = "kms:ViaService"
-      values   = ["s3.${local.region}.amazonaws.com"]
-    }
   }
 
   statement {
@@ -247,7 +245,7 @@ data "aws_iam_policy_document" "assessment_worker" {
   statement {
     sid       = "ReadAndTransitionAssessmentItems"
     effect    = "Allow"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
     resources = [var.table_arn]
     condition {
       test     = "ForAllValues:StringLike"
@@ -282,7 +280,7 @@ data "aws_iam_policy_document" "assessment_worker" {
   statement {
     sid       = "WriteResults"
     effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:PutObject"]
+    actions   = ["s3:PutObject"]
     resources = [local.reports_results_objects_arn]
   }
 
@@ -311,10 +309,18 @@ data "aws_iam_policy_document" "assessment_worker" {
     resources = [aws_sqs_queue.work.arn]
   }
 
+  # Expiry re-sends a message, so the worker sends as well as consumes.
+  statement {
+    sid       = "ResendMessages"
+    effect    = "Allow"
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.work.arn]
+  }
+
   statement {
     sid       = "UseQueueKeyThroughSqs"
     effect    = "Allow"
-    actions   = ["kms:Decrypt"]
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
     resources = [aws_kms_key.queue.arn]
     condition {
       test     = "StringEquals"
