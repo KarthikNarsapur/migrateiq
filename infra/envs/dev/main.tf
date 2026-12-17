@@ -49,7 +49,7 @@ module "scan" {
     Environment = "dev"
   }
 
-  # alarm_topic_arn is set when the SNS topic exists (T2-6).
+  alarm_topic_arn = module.alarms.topic_arn
 
   # Ordering: the module already depends on module.storage through
   # upload_bucket_name, so the uploads bucket policy exists before the plan.
@@ -84,6 +84,20 @@ module "api" {
 
   # Left at the module defaults until bootstrap allows them: reserved
   # concurrency, KMS on log groups, the usage plan and the worker mapping.
+}
+
+module "alarms" {
+  source = "../../modules/alarms"
+
+  name_prefix = local.name_prefix
+
+  # alarm_email arrives at apply time (TF_VAR_alarm_email); it is never committed.
+  alarm_email = var.alarm_email
+
+  # The API module is count-gated; these alarms exist only while it does.
+  api_enabled    = length(module.api) > 0
+  api_stage_name = coalesce(one(module.api[*].api_stage_name), "unused")
+  function_names = coalesce(one(module.api[*].function_names), {})
 }
 
 module "web" {

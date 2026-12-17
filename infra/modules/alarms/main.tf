@@ -1,0 +1,392 @@
+# Alarm notifications: a KMS-encrypted SNS topic and the alarms that publish to it.
+#
+# - The topic uses a customer managed key (rule 8). Its key policy lets only
+#   the CloudWatch and EventBridge service principals use it, and only for
+#   requests made on behalf of this account (aws:SourceAccount).
+# - The email subscription exists only when alarm_email is non-empty. The
+#   address is personal data and is never committed; see docs/alarms.md.
+# - A silent alarm is not evidence of health. treat_missing_data is
+#   notBreaching so an idle dev environment does not page anyone, which also
+#   means a missing metric (broken filter, deleted function, wrong name) looks
+#   exactly like a healthy one.
+
+data "aws_caller_identity" "current" {}
+data "aws_partition" "current" {}
+data "aws_region" "current" {}
+
+locals {
+  account_id = data.aws_caller_identity.current.account_id
+  partition  = data.aws_partition.current.partition
+  region     = data.aws_region.current.region
+
+  alarm_actions = [aws_sns_topic.alarms.arn]
+
+  # Used only for alarm and filter names, never for access control.
+  metric_namespace = "MigrateIQ/dev"
+
+  functions          = var.api_enabled ? var.function_names : {}
+  api_on             = var.api_enabled ? { api = true } : {}
+  dlq_on             = var.api_enabled && var.queue_alarm_enabled ? { dlq = true } : {}
+  filters            = var.api_enabled && var.enable_log_metric_filters ? { on = true } : {}
+  filtered_functions = var.api_enabled && var.enable_log_metric_filters ? var.function_names : {}
+
+  api_name        = "${var.name_prefix}-api"
+  api_access_logs = "${var.name_prefix}-api-access"
+  dlq_name        = "${var.name_prefix}-assessments-dlq"
+}
+
+# --- Key and topic ---------------------------------------------------------
+
+data "aws_iam_policy_document" "key" {
+  #checkov:skip=CKV_AWS_356: In a KMS key policy "*" as the resource refers only to this key, and AWS requires it.
+  #checkov:skip=CKV_AWS_109: The account-root statement is the standard key-administration delegation that prevents lockout; it includes no data-use actions.
+  #checkov:skip=CKV_AWS_111: The account-root statement is the standard key-administration delegation that prevents lockout; it includes no data-use actions.
+
+  statement {
+    sid    = "KeyAdministration"
+    effect = "Allow"
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${local.partition}:iam::${local.account_id}:root"]
+    }
+    actions = [
+      "kms:CancelKeyDeletion",
+      "kms:CreateAlias",
+      "kms:DeleteAlias",
+      "kms:DescribeKey",
+      "kms:DisableKey",
+      "kms:DisableKeyRotation",
+      "kms:EnableKey",
+      "kms:EnableKeyRotation",
+      "kms:GetKeyPolicy",
+      "kms:GetKeyRotationStatus",
+      "kms:ListResourceTags",
+      "kms:PutKeyPolicy",
+      "kms:ScheduleKeyDeletion",
+      "kms:TagResource",
+      "kms:UntagResource",
+      "kms:UpdateAlias",
+      "kms:UpdateKeyDescription",
+    ]
+    resources = ["*"] # In a key policy "*" means this key only.
+  }
+
+  # SNS needs the caller's access to the key when it creates or updates the
+  # topic. Delegated to IAM, and only for SNS requests in this region for an
+  # identity in this account.
+  statement {
+    sid    = "UseKeyThroughSnsViaIam"
+    effect = "Allow"
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${local.partition}:iam::${local.account_id}:root"]
+    }
+    actions = [
+      "kms:Decrypt",
+      "kms:DescribeKey",
+      "kms:GenerateDataKey",
+    ]
+    resources = ["*"] # In a key policy "*" means this key only.
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["sns.${local.region}.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:CallerAccount"
+      values   = [local.account_id]
+    }
+  }
+
+  # CloudWatch alarms and EventBridge rules publish to an encrypted topic: the
+  # service principal needs to generate a data key and decrypt it.
+  statement {
+    sid    = "AlarmServicesPublishToEncryptedTopic"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com", "events.amazonaws.com"]
+    }
+    actions = [
+      "kms:Decrypt",
+      "kms:GenerateDataKey",
+    ]
+    resources = ["*"] # In a key policy "*" means this key only.
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
+}
+
+resource "aws_kms_key" "alarms" {
+  description             = "Encrypts the ${var.name_prefix} alarm notification topic"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = data.aws_iam_policy_document.key.json
+}
+
+resource "aws_kms_alias" "alarms" {
+  name          = "alias/${var.name_prefix}-alarms"
+  target_key_id = aws_kms_key.alarms.key_id
+}
+
+resource "aws_sns_topic" "alarms" {
+  name              = "${var.name_prefix}-alarms"
+  kms_master_key_id = aws_kms_key.alarms.arn
+
+  # The key must be complete (and its alias exist) before SNS uses it.
+  depends_on = [aws_kms_alias.alarms]
+}
+
+data "aws_iam_policy_document" "topic" {
+  #checkov:skip=CKV_AWS_283: The publish statement names two service principals and is limited by aws:SourceAccount and aws:SourceArn; there is no wildcard principal.
+
+  statement {
+    sid    = "AlarmsAndRulesPublish"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com"]
+    }
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alarms.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:${var.name_prefix}-*"]
+    }
+  }
+
+  statement {
+    sid    = "RulesPublish"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alarms.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:${local.partition}:events:${local.region}:${local.account_id}:rule/${var.name_prefix}-*"]
+    }
+  }
+
+  statement {
+    sid    = "DenyInsecureTransport"
+    effect = "Deny"
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    actions   = ["sns:Publish", "sns:Subscribe"]
+    resources = [aws_sns_topic.alarms.arn]
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_sns_topic_policy" "alarms" {
+  arn    = aws_sns_topic.alarms.arn
+  policy = data.aws_iam_policy_document.topic.json
+}
+
+# Created only when an address is supplied. The subscription stays "pending
+# confirmation" and delivers nothing until a person clicks the link in the
+# email SNS sends. The apply role may subscribe only the email protocol.
+resource "aws_sns_topic_subscription" "email" {
+  count = nonsensitive(var.alarm_email != "") ? 1 : 0
+
+  topic_arn = aws_sns_topic.alarms.arn
+  protocol  = "email"
+  endpoint  = var.alarm_email
+}
+
+# --- API Gateway -------------------------------------------------------------
+
+resource "aws_cloudwatch_metric_alarm" "api_5xx" {
+  for_each = local.api_on
+
+  alarm_name          = "${var.name_prefix}-api-5xx"
+  alarm_description   = "API Gateway returned server errors (5XX). Check the function logs. Silence does not prove health: missing data is treated as not breaching."
+  namespace           = "AWS/ApiGateway"
+  metric_name         = "5XXError"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    ApiName = local.api_name
+    Stage   = var.api_stage_name
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
+# API Gateway has no throttle metric. A throttled request is a 429, which the
+# JSON access log records in "status", so a metric filter counts them.
+resource "aws_cloudwatch_log_metric_filter" "api_throttled" {
+  for_each = local.filters
+
+  name           = "${var.name_prefix}-api-throttled"
+  log_group_name = local.api_access_logs
+  pattern        = "{ $.status = \"429\" }"
+
+  metric_transformation {
+    name          = "ApiThrottled"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "api_throttled" {
+  for_each = local.filters
+
+  alarm_name          = "${var.name_prefix}-api-throttled"
+  alarm_description   = "API Gateway answered 429 (throttled). Also counts WAF rate limit responses logged as 429. Silence does not prove health."
+  namespace           = local.metric_namespace
+  metric_name         = "ApiThrottled"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.api_throttled]
+}
+
+# --- Work queue --------------------------------------------------------------
+
+resource "aws_cloudwatch_metric_alarm" "dlq" {
+  for_each = local.dlq_on
+
+  alarm_name          = "${var.name_prefix}-dlq-depth"
+  alarm_description   = "A message reached the assessment dead-letter queue: an assessment failed repeatedly and needs a person. Silence does not prove health."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    QueueName = local.dlq_name
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
+# --- Lambda ------------------------------------------------------------------
+
+resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
+  for_each = local.functions
+
+  alarm_name          = "${var.name_prefix}-${replace(each.key, "_", "-")}-errors"
+  alarm_description   = "Lambda function ${each.value} reported errors. Silence does not prove health."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    FunctionName = each.value
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "lambda_throttles" {
+  for_each = local.functions
+
+  alarm_name          = "${var.name_prefix}-${replace(each.key, "_", "-")}-throttles"
+  alarm_description   = "Lambda function ${each.value} was throttled. Silence does not prove health."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Throttles"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    FunctionName = each.value
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
+# --- Tenant isolation --------------------------------------------------------
+
+# The backend logs a JSON line whose "message" is exactly
+# tenant_isolation_violation (VIOLATION_EVENT in common/tenancy.py) before it
+# raises. Any occurrence is a security event, so the threshold is 1.
+resource "aws_cloudwatch_log_metric_filter" "tenant_isolation" {
+  for_each = local.filtered_functions
+
+  name           = "${var.name_prefix}-${replace(each.key, "_", "-")}-tenant-isolation"
+  log_group_name = "/aws/lambda/${each.value}"
+  pattern        = "{ $.message = \"tenant_isolation_violation\" }"
+
+  metric_transformation {
+    name          = "TenantIsolationViolation"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "tenant_isolation" {
+  for_each = local.filters
+
+  alarm_name          = "${var.name_prefix}-tenant-isolation-violation"
+  alarm_description   = "The backend refused a cross-tenant data access (tenant_isolation_violation). Treat as a security incident. Silence does not prove health: it also appears when the filter is broken."
+  namespace           = local.metric_namespace
+  metric_name         = "TenantIsolationViolation"
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.tenant_isolation]
+}
