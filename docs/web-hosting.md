@@ -32,13 +32,21 @@ bucket stops being private. It does not need Terraform.
 | Variable | When |
 |---|---|
 | `api_origin` | Added to `connect-src` once the API URL exists (T2-3). Empty means same-origin only. |
+| `upload_origin` | Added to `connect-src` so the browser can PUT to a pre-signed S3 URL. Dev builds it from the uploads bucket name and region; it must be a regional `https://<bucket>.s3.<region>.amazonaws.com` origin. |
 | `cognito_origin` | Added to `connect-src` and `form-action` only if the hosted UI is used. |
 | `custom_domain`, `acm_certificate_arn` | Both or neither. A person requests and DNS-validates the certificate in us-east-1; the pipeline has no Route 53 permission. Empty uses the `*.cloudfront.net` domain. |
 | `hsts_preload` | Default false. |
 
 The `web_app_origin` output is the app origin; give it to the API CORS allowed-origin variable (T2-3).
 
-## Known limit
+## Known limits
 
-With the default `*.cloudfront.net` certificate, CloudFront ignores the minimum TLS version and accepts TLS 1.0.
-`TLSv1.2_2021` is set in the configuration and takes effect once a custom domain and certificate are supplied.
+- **TLS floor (rule 10): met only with a custom domain and an ACM certificate.** With the default
+  `*.cloudfront.net` certificate CloudFront forces TLS 1.0, so the configuration states `TLSv1` there to avoid a
+  permanent plan diff, and uses `TLSv1.2_2021` once `custom_domain` and `acm_certificate_arn` are set. Until then
+  this is a known gap, not met.
+- **SPA error mapping.** Mapping 403 to `/index.html` with status 200 also turns a 403 that the WAF returns into
+  the app shell with 200. Blocked requests are visible in WAF metrics, not in the status code.
+- **`style-src 'self'` blocks inline style attributes and `<style>` tags.** The frontend (T1-5) must ship only
+  external stylesheets and must not set `style=` attributes or use libraries that inject inline styles.
+- **Follow-up list:** WAF logging (needs a log destination in us-east-1) and CloudFront standard logging.

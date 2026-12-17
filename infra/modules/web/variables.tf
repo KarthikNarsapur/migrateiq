@@ -34,6 +34,17 @@ variable "api_origin" {
   }
 }
 
+variable "upload_origin" {
+  description = "Origin the browser sends pre-signed S3 uploads to, for example https://<uploads-bucket>.s3.<region>.amazonaws.com. Added to connect-src so the browser may PUT the file. Empty means no direct uploads."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.upload_origin == "" || can(regex("^https://[a-z0-9.-]+\\.s3\\.[a-z0-9-]+\\.amazonaws\\.com$", var.upload_origin))
+    error_message = "upload_origin must be empty or an https regional S3 virtual-host origin with no path or wildcard."
+  }
+}
+
 variable "cognito_origin" {
   description = "Origin of the Cognito hosted UI or identity provider, for example https://migrateiq-dev.auth.ap-south-1.amazoncognito.com. Added to connect-src and form-action only when set. Empty by default, because the app signs in through the Cognito API origin named in api_origin or not at all."
   type        = string
@@ -84,7 +95,7 @@ variable "rate_limit" {
   }
 }
 
-variable "logs_noncurrent_expiration_days" {
+variable "noncurrent_expiration_days" {
   description = "Days after which noncurrent versions of web objects expire."
   type        = number
   default     = 30

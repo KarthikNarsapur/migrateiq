@@ -26,6 +26,7 @@ check "custom_domain_has_certificate" {
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "web_key" {
+  #checkov:skip=CKV_AWS_33: The wildcard-principal statement is limited to this account by kms:CallerAccount and to requests made through S3 by kms:ViaService; it is the same shape as the storage module key.
   #checkov:skip=CKV_AWS_356: In a KMS key policy "*" as the resource refers only to this key, and AWS requires it.
   #checkov:skip=CKV_AWS_109: The account-root statement is the standard key-administration delegation that prevents lockout; it includes no data-use actions.
   #checkov:skip=CKV_AWS_111: The account-root statement is the standard key-administration delegation that prevents lockout; it includes no data-use actions.
@@ -178,7 +179,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "web" {
     filter {}
 
     noncurrent_version_expiration {
-      noncurrent_days = var.logs_noncurrent_expiration_days
+      noncurrent_days = var.noncurrent_expiration_days
     }
     abort_incomplete_multipart_upload {
       days_after_initiation = 1

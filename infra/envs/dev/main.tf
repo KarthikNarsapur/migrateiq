@@ -69,6 +69,13 @@ module "web" {
   bucket_name     = local.web_bucket_name
   log_bucket_name = module.storage.log_bucket_name
 
+  # Browser PUTs of pre-signed uploads go to the uploads bucket's regional endpoint.
+  upload_origin = "https://${module.storage.upload_bucket_name}.s3.${var.aws_region}.amazonaws.com"
+
+  # aws_s3_bucket_logging.web needs the log bucket policy, which is in the
+  # storage module and is not reachable through log_bucket_name alone.
+  depends_on = [module.storage]
+
   # api_origin and cognito_origin are set when the API exists (T2-3) and the
   # frontend needs them (T1-5). custom_domain and acm_certificate_arn stay
   # empty: the MVP uses the default cloudfront.net domain.

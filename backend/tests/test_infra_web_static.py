@@ -99,11 +99,54 @@ def test_viewer_policy_tls_and_http_versions() -> None:
     code = _web_code()
     assert 'viewer_protocol_policy     = "redirect-to-https"' in code
     assert "allow-all" not in code
-    match = re.search(r'minimum_protocol_version\s*=\s*"(TLSv[0-9._]+)"', code)
-    assert match
-    assert match.group(1) >= "TLSv1.2_2021"
+    # TLSv1 is only the default-certificate branch, where CloudFront forces it anyway.
+    assert re.search(
+        r'minimum_protocol_version\s*=\s*local\.use_custom_domain \? "TLSv1\.2_2021" : "TLSv1"',
+        code,
+    )
+    assert code.count("TLSv1") == 2  # no other, weaker, value anywhere
     assert 'http_version        = "http2and3"' in code
     assert 'default_root_object = "index.html"' in code
+
+
+def test_upload_origin_is_in_connect_src_and_wired_from_storage() -> None:
+    code = _web_code()
+    assert re.search(r"csp_connect_src\s*=.*var\.upload_origin", code)
+    block = _block((WEB / "variables.tf").read_text(encoding="utf-8"), 'variable "upload_origin"')
+    assert re.search(r'default\s*=\s*""', block)
+    assert "amazonaws" in block
+    dev = _code(DEV / "main.tf")
+    assert re.search(
+        r"upload_origin\s*=\s*\"https://\$\{module\.storage\.upload_bucket_name\}", dev
+    )
+    assert "depends_on = [module.storage]" in _block(dev, 'module "web"')
+
+
+def test_web_key_policy() -> None:
+    code = _web_code()
+    policy = _block(code, 'data "aws_iam_policy_document" "web_key"')
+    statements = re.findall(r"\n  statement \{.*?\n  \}\n", policy, re.DOTALL)
+    assert len(statements) == 3
+    wildcard = [x for x in statements if re.search(r'identifiers\s*=\s*\["\*"\]', x)]
+    assert wildcard
+    for stmt in wildcard:
+        assert 'variable = "kms:ViaService"' in stmt, stmt
+        assert 'variable = "kms:CallerAccount"' in stmt, stmt
+    cf = next(x for x in statements if 'sid    = "AllowCloudFrontToDecrypt"' in x)
+    assert re.search(
+        r'test\s*=\s*"StringEquals"\s*\n\s*variable = "aws:SourceArn"\s*\n'
+        r"\s*values\s*=\s*\[aws_cloudfront_distribution\.web\.arn\]",
+        cf,
+    )
+    assert not re.search(r'"kms:\*"', policy)
+    key = _block(code, 'resource "aws_kms_key" "web"')
+    assert re.search(r"enable_key_rotation\s*=\s*true", key)
+
+
+def test_bucket_policy_source_arn_uses_string_equals() -> None:
+    policy = _block(_web_code(), 'data "aws_iam_policy_document" "web_bucket"')
+    allow = _block(policy, 'sid    = "AllowCloudFrontReadOnly"')
+    assert re.search(r'test\s*=\s*"StringEquals"\s*\n\s*variable = "aws:SourceArn"', allow)
 
 
 def test_spa_error_responses_return_index_with_200_and_short_ttl() -> None:
