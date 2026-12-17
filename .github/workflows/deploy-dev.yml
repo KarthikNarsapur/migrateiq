@@ -273,7 +273,6 @@ jobs:
           origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
           if [ -n "$origin" ]; then
             if [[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
-              echo "::add-mask::${origin}"
               args+=("-var=allowed_origin=${origin}")
             else
               echo "::error::web_app_origin is not an https origin without a path."

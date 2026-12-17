@@ -187,7 +187,9 @@ def test_allowed_origin_is_read_from_state_validated_and_passed_in_both_workflow
         assert "terraform output -raw web_app_origin" in text, path.name
         assert '[[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]' in text, path.name
         assert '"-var=allowed_origin=${origin}"' in text, path.name
-        assert "::add-mask::${origin}" in text, path.name
+        # The origin is a public CloudFront domain, not a secret: it is not
+        # add-masked (semgrep unsafe-add-mask), only redacted in the summary.
+        assert "::add-mask::${origin}" not in text, path.name
         # Only passed when present: an empty origin must not be forwarded.
         assert 'if [ -n "$origin" ]' in text, path.name
         assert "cloudfront\\.net#https://<web-origin>" in text, "summary masks the origin"
