@@ -68,9 +68,14 @@ variable "reports_expiration_days" {
 }
 
 variable "reports_noncurrent_expiration_days" {
-  description = "Days after which noncurrent versions of reports expire."
+  description = "Days after which noncurrent versions of reports expire. Pending CloudThat confirmation. Results are written once per attempt under a new key and never overwritten, so a noncurrent result version only ever comes from lifecycle expiry; keeping it longer would only extend retention."
   type        = number
-  default     = 30
+  default     = 1
+
+  validation {
+    condition     = var.reports_noncurrent_expiration_days >= 1 && var.reports_noncurrent_expiration_days <= 30
+    error_message = "reports_noncurrent_expiration_days must be between 1 and 30."
+  }
 }
 
 variable "logs_expiration_days" {

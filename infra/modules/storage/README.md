@@ -56,7 +56,7 @@ number of days.
 | uploads | noncurrent versions | 1 day | `uploads_noncurrent_expiration_days` |
 | uploads | anything else (backstop) | 30 days | `uploads_expiration_days` |
 | reports | `results/` current objects | 30 + 7 = 37 days | `results_retention_days` + `results_expiry_margin_days` |
-| reports | noncurrent versions | 30 days | `reports_noncurrent_expiration_days` |
+| reports | noncurrent versions | 1 day | `reports_noncurrent_expiration_days` |
 | reports | anything else (backstop) | 90 days | `reports_expiration_days` |
 
 Uploads. The worker reads an upload only while its assessment is pending, which
@@ -87,8 +87,10 @@ with the defaults:
 2. Within a few days: DynamoDB TTL deletes the item.
 3. Day 37 (retention plus `results_expiry_margin_days`): this rule expires the
    now-orphaned result. The 7-day margin lets TTL remove the item first.
-4. About a noncurrent-version period later, the old version and then the
-   expired delete marker are removed. A read after that answers `AccessDenied`
+4. About a day later (`reports_noncurrent_expiration_days`, 1: results are
+   written once per attempt and never overwritten, so the only noncurrent
+   version is the one expiry made), the old version and then the expired
+   delete marker are removed. A read after that answers `AccessDenied`
    (no `s3:ListBucket`), which is why the application decides by age and never
    maps `AccessDenied` to 410.
 

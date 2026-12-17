@@ -70,9 +70,10 @@ run "results_expire_after_retention_plus_margin" {
   assert {
     condition = anytrue([
       for r in aws_s3_bucket_lifecycle_configuration.data["reports"].rule :
-      r.id == "expire-objects" && r.abort_incomplete_multipart_upload[0].days_after_initiation == 1
+      r.id == "expire-objects" && r.abort_incomplete_multipart_upload[0].days_after_initiation == 1 &&
+      r.noncurrent_version_expiration[0].noncurrent_days == 1
     ])
-    error_message = "The reports bucket must abort incomplete multipart uploads after 1 day."
+    error_message = "The reports bucket must abort incomplete multipart uploads and expire noncurrent versions after 1 day."
   }
 }
 
@@ -130,4 +131,14 @@ run "uploads_noncurrent_expiry_must_be_at_least_a_day" {
   }
 
   expect_failures = [var.uploads_noncurrent_expiration_days]
+}
+
+run "reports_noncurrent_expiry_must_be_at_least_a_day" {
+  command = plan
+
+  variables {
+    reports_noncurrent_expiration_days = 0
+  }
+
+  expect_failures = [var.reports_noncurrent_expiration_days]
 }
