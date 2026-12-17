@@ -176,6 +176,11 @@ Apply role:
     `GetWebACLForResource`. No object access. The apply role now has 9 of 10 managed
     policies and the plan role 7 of 10; one more apply policy needs the next change to merge
     two of them.
+  - CORS origin: the API's `allowed_origin` must equal the web app origin, but wiring it in Terraform is a
+    cycle (the web CSP needs the API origin). `deploy-dev.yml` and `terraform-plan.yml` read
+    `web_app_origin` from the dev state, check that it is `https://<host>` with no path, and pass it as
+    `-var allowed_origin=...`. The first deploy has no web output yet, so it applies without it (CORS off);
+    the second deploy applies it. The runtime frontend config also carries `userPoolId`.
   - Accepted risk, usage plans: `apigateway` on `/usageplans` and `/usageplans/*` covers every usage
     plan in the account and region, because plan IDs are random and tag conditions on API Gateway
     are unverified. That is acceptable only while the account is dev only. Before production or any

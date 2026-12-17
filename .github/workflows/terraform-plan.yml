@@ -75,6 +75,20 @@ jobs:
               args+=("-var=lambda_artifact_version=${version}")
             fi
           fi
+          # The web origin the API's CORS must allow. It is not known to Terraform
+          # without a cycle (the web CSP needs the API origin), so it is read from
+          # the state of the previous deploy. On the first deploy there is no web
+          # output yet; the second deploy applies it.
+          origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
+          if [ -n "$origin" ]; then
+            if [[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+              echo "::add-mask::${origin}"
+              args+=("-var=allowed_origin=${origin}")
+            else
+              echo "::error::web_app_origin is not an https origin without a path."
+              exit 1
+            fi
+          fi
           terraform plan -lock=false -input=false -no-color "${args[@]}" | tee "$RUNNER_TEMP/plan.txt"
 
       # The plan is visible to anyone who can read the repository. It is not
@@ -87,7 +101,7 @@ jobs:
               echo "### Terraform plan (dev)"
               echo
               echo '```'
-              head -c 900000 "$RUNNER_TEMP/plan.txt" | sed -E 's/[0-9]{12}/************/g'
+              head -c 900000 "$RUNNER_TEMP/plan.txt" | sed -E -e 's/[0-9]{12}/************/g' -e 's#https://[a-z0-9]+\.cloudfront\.net#https://<web-origin>#g'
               echo
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"

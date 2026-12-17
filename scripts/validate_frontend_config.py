@@ -6,7 +6,7 @@
 The deploy workflow writes the result to dist/config.json, which the app loads at start-up. The
 input is the dev stack's `frontend_build_env` output. Refuses (exit 1) anything but exactly these
 keys, each a string: URL keys must be https with no path-less surprises (empty means the feature is
-off), `region` an AWS region name, `clientId` plain alphanumerics, `cognitoDomain` an https URL or
+off), `region` an AWS region name, `clientId` plain alphanumerics, `userPoolId` `<region>_<alphanumeric>`, `cognitoDomain` an https URL or
 a bare host name. Stdlib only. Errors name the key, never the value.
 """
 
@@ -18,11 +18,12 @@ import sys
 from typing import Any
 
 URL_KEYS = ("apiBaseUrl", "redirectUri", "logoutUri", "uploadOrigin", "reportsOrigin")
-KEYS = frozenset((*URL_KEYS, "cognitoDomain", "clientId", "region"))
+KEYS = frozenset((*URL_KEYS, "cognitoDomain", "clientId", "userPoolId", "region"))
 
 _HTTPS = re.compile(r"^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$")
 _HOST = re.compile(r"^(https://)?[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$")
 _REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]$")
+_USER_POOL_ID = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]_[A-Za-z0-9]+$")
 _CLIENT_ID = re.compile(r"^[A-Za-z0-9]{1,128}$")
 
 
@@ -44,6 +45,8 @@ def errors(config: Any) -> list[str]:
             found.append("cognitoDomain: not an https URL, a host name or empty")
         elif key == "clientId" and value and not _CLIENT_ID.match(value):
             found.append("clientId: not alphanumeric")
+        elif key == "userPoolId" and value and not _USER_POOL_ID.match(value):
+            found.append("userPoolId: not of the form <region>_<alphanumeric>")
         elif key == "region" and value and not _REGION.match(value):
             found.append("region: not an AWS region name")
     return found

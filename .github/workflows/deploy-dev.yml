@@ -200,7 +200,7 @@ jobs:
             echo "### Artifact bucket plan (dev)"
             echo
             echo '```'
-            terraform show -no-color artifacts.tfplan | head -c 200000 | sed -E 's/[0-9]{12}/************/g'
+            terraform show -no-color artifacts.tfplan | head -c 200000 | sed -E -e 's/[0-9]{12}/************/g' -e 's#https://[a-z0-9]+\.cloudfront\.net#https://<web-origin>#g'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           terraform apply -input=false -no-color artifacts.tfplan
@@ -261,11 +261,26 @@ jobs:
           ARTIFACT_VERSION: ${{ steps.upload.outputs.version }}
         run: |
           set -o pipefail
-          terraform plan -input=false -no-color -out=tfplan \
-            -var="lambda_artifact_bucket=${ARTIFACT_BUCKET}" \
-            -var="lambda_artifact_key=${ARTIFACT_KEY}" \
-            -var="lambda_artifact_version=${ARTIFACT_VERSION}" \
-            | tee "$RUNNER_TEMP/plan.txt"
+          args=(
+            "-var=lambda_artifact_bucket=${ARTIFACT_BUCKET}"
+            "-var=lambda_artifact_key=${ARTIFACT_KEY}"
+            "-var=lambda_artifact_version=${ARTIFACT_VERSION}"
+          )
+          # The web origin the API's CORS must allow. It is not known to Terraform
+          # without a cycle (the web CSP needs the API origin), so it is read from
+          # the state of the previous deploy. On the first deploy there is no web
+          # output yet; the second deploy applies it.
+          origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
+          if [ -n "$origin" ]; then
+            if [[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+              echo "::add-mask::${origin}"
+              args+=("-var=allowed_origin=${origin}")
+            else
+              echo "::error::web_app_origin is not an https origin without a path."
+              exit 1
+            fi
+          fi
+          terraform plan -input=false -no-color -out=tfplan "${args[@]}" | tee "$RUNNER_TEMP/plan.txt"
 
       - name: Write plan to job summary
         if: ${{ always() }}
@@ -275,7 +290,7 @@ jobs:
             echo
             if [ -f "$RUNNER_TEMP/plan.txt" ]; then
               echo '```'
-              head -c 900000 "$RUNNER_TEMP/plan.txt" | sed -E 's/[0-9]{12}/************/g'
+              head -c 900000 "$RUNNER_TEMP/plan.txt" | sed -E -e 's/[0-9]{12}/************/g' -e 's#https://[a-z0-9]+\.cloudfront\.net#https://<web-origin>#g'
               echo
               echo '```'
             else
@@ -298,7 +313,7 @@ jobs:
             echo
             if [ -f "$RUNNER_TEMP/apply.txt" ]; then
               echo '```'
-              head -c 900000 "$RUNNER_TEMP/apply.txt" | sed -E 's/[0-9]{12}/************/g'
+              head -c 900000 "$RUNNER_TEMP/apply.txt" | sed -E -e 's/[0-9]{12}/************/g' -e 's#https://[a-z0-9]+\.cloudfront\.net#https://<web-origin>#g'
               echo
               echo '```'
             else

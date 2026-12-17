@@ -19,6 +19,7 @@ GOOD = {
     "apiBaseUrl": "https://abc.execute-api.ap-south-1.amazonaws.com/dev",
     "cognitoDomain": "https://migrateiq-dev.auth.ap-south-1.amazoncognito.com",
     "clientId": "1abc2defGHI3jkl4mno5pqr6st",
+    "userPoolId": "ap-south-1_AbC123xyz",
     "region": "ap-south-1",
     "redirectUri": "https://d123.cloudfront.net/callback",
     "logoutUri": "https://d123.cloudfront.net/",
@@ -42,6 +43,10 @@ def test_a_complete_https_config_passes_and_empty_values_are_allowed() -> None:
         {"uploadOrigin": "//x.example.com"},
         {"region": "ap_south_1"},
         {"clientId": "id with space"},
+        {"userPoolId": "ap-south-1AbC"},
+        {"userPoolId": "ap-south-1_ab-c"},
+        {"userPoolId": "AP-SOUTH-1_abc"},
+        {"userPoolId": "ap-south-1_abc/../x"},
         {"cognitoDomain": "http://x.example.com"},
         {"apiBaseUrl": 5},
         {"extra": "x"},
@@ -53,6 +58,8 @@ def test_bad_values_and_unknown_keys_are_refused(change: dict) -> None:
 
 def test_missing_keys_and_non_objects_are_refused() -> None:
     assert mod.errors({k: v for k, v in GOOD.items() if k != "region"})
+    assert mod.errors({k: v for k, v in GOOD.items() if k != "userPoolId"})
+    assert sorted(mod.KEYS) == sorted([*GOOD])
     assert mod.errors([])
     assert mod.errors("x")
 

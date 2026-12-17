@@ -68,8 +68,8 @@ def test_deploy_workflow_uploads_to_the_bucket_terraform_built() -> None:
     assert 'key="lambda/${GIT_SHA}/lambda.zip"' in text
     assert "terraform output -raw artifact_bucket_name" in text
     assert "get-caller-identity" not in text, "the bucket name is not built from the account ID"
-    assert '-var="lambda_artifact_bucket=' in text
-    assert '-var="lambda_artifact_version=' in text
+    assert '"-var=lambda_artifact_bucket=${ARTIFACT_BUCKET}"' in text
+    assert '"-var=lambda_artifact_version=${ARTIFACT_VERSION}"' in text
     assert '--checksum-sha256 "$checksum"' in text
 
 
@@ -179,3 +179,48 @@ def test_runtime_config_is_validated_uploaded_uncached_and_never_summarised() ->
         if "env_json" in line and "GITHUB_STEP_SUMMARY" in line:
             raise AssertionError("the config must not reach the job summary")
     assert 'echo "$env_json"' not in publish and "cat config.json" not in publish
+
+
+def test_allowed_origin_is_read_from_state_validated_and_passed_in_both_workflows() -> None:
+    for path in (DEPLOY, WORKFLOWS / "terraform-plan.yml"):
+        text = path.read_text(encoding="utf-8")
+        assert "terraform output -raw web_app_origin" in text, path.name
+        assert '[[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]' in text, path.name
+        assert '"-var=allowed_origin=${origin}"' in text, path.name
+        assert "::add-mask::${origin}" in text, path.name
+        # Only passed when present: an empty origin must not be forwarded.
+        assert 'if [ -n "$origin" ]' in text, path.name
+        assert "cloudfront\\.net#https://<web-origin>" in text, "summary masks the origin"
+    assert 'output "web_app_origin"' in (DEV / "outputs.tf").read_text(encoding="utf-8")
+    assert 'variable "allowed_origin"' in (DEV / "variables.tf").read_text(encoding="utf-8")
+
+
+def test_the_origin_is_read_before_the_deploy_plan_and_never_hardcoded() -> None:
+    text = DEPLOY.read_text(encoding="utf-8")
+    assert text.index("terraform output -raw web_app_origin") < text.index(
+        "terraform plan -input=false -no-color -out=tfplan"
+    )
+    assert not re.search(r"allowed_origin=https?://", text)
+
+
+def test_the_origin_check_accepts_only_a_bare_https_origin() -> None:
+    import subprocess
+
+    # The same test the workflows use. Bash anchors to the whole string, so a value with a
+    # second line cannot slip through the way it would with grep.
+    script = '[[ "$1" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]'
+    for value, ok in (
+        ("https://d123.cloudfront.net", True),
+        ("https://app.example.com", True),
+        ("http://d123.cloudfront.net", False),
+        ("https://d123.cloudfront.net/", False),
+        ("https://d123.cloudfront.net/path", False),
+        ("https://d123.cloudfront.net:8443", False),
+        ("https://x.com\n--x", False),
+        ("*", False),
+        ("", False),
+    ):
+        result = subprocess.run(  # noqa: S603
+            ["/bin/bash", "-c", script, "bash", value], check=False
+        )
+        assert (result.returncode == 0) == ok, value
