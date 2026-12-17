@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from decimal import Decimal
 from enum import StrEnum
+from typing import Any
+
+from migrateiq.common.tenancy import TTL_ATTRIBUTE
 
 CSV_TYPE = "text/csv"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -77,3 +82,21 @@ def report_file_name(assessment_id: str, report_format: str) -> str:
 
 def attachment(assessment_id: str, report_format: str) -> str:
     return f'attachment; filename="{report_file_name(assessment_id, report_format)}"'
+
+
+def utc_now() -> datetime:
+    """The current time. Callers import it by name so tests can freeze it per module."""
+    return datetime.now(UTC)
+
+
+def past_ttl(item: dict[str, Any], now: datetime) -> bool:
+    """True when the item's TTL has passed: treat it exactly like a missing item.
+
+    DynamoDB deletes expired items within a few days, not at once, so AWS recommends filtering
+    them on read. A missing or non-numeric value is never expired by DynamoDB either, so it does
+    not count here.
+    """
+    value = item.get(TTL_ATTRIBUTE)
+    if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
+        return False
+    return value <= int(now.timestamp())

@@ -24,6 +24,7 @@ from core_helpers import csv_row, to_csv
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.handlers import assessment_get, assessment_worker
+from migrateiq.services import results
 from pricing_stub import StaticProvider, make_presentable
 
 PRICE_LIST = "aws-price-list"
@@ -388,21 +389,109 @@ class TestTtlLag:
         )
         assert get("tenant-a", assessment.assessment_id)["statusCode"] == 404
 
-    def test_past_ttl_looks_exactly_like_an_unknown_assessment(self, api_env: Any) -> None:
+    def test_past_ttl_looks_exactly_like_an_unknown_assessment(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
         gone = seed_assessment(
             api_env, "tenant-a", status="REJECTED", extra={"expires_at": int(time.time()) - 60}
         )
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
         unknown = get("tenant-a", str(uuid.uuid4()))
+        unknown_logs = list(log_capture.records)
         expired = get("tenant-a", gone.assessment_id)
+        expired_logs = log_capture.records[len(unknown_logs) :]
+
         assert expired["statusCode"] == unknown["statusCode"] == 404
-        expired_message = response_body(expired)["error"]["message"]
-        assert expired_message == response_body(unknown)["error"]["message"]
+        assert set(expired["headers"]) == set(unknown["headers"])
+        strip = {"correlation_id"}
+        expired_error = {k: v for k, v in response_body(expired)["error"].items() if k not in strip}
+        unknown_error = {k: v for k, v in response_body(unknown)["error"].items() if k not in strip}
+        assert expired_error == unknown_error
+        assert expired_error["code"] == "not_found"
+
+        def failures(records: list[dict[str, Any]]) -> list[tuple[str, str]]:
+            return [
+                (r["level"], r["error_code"]) for r in records if r["message"] == "request_failed"
+            ]
+
+        assert failures(expired_logs) == failures(unknown_logs) == [("WARNING", "not_found")]
 
     def test_a_future_ttl_is_still_readable(self, api_env: Any) -> None:
         assessment = seed_assessment(
             api_env, "tenant-a", extra={"expires_at": int(time.time()) + 3600}
         )
         assert response_body(get("tenant-a", assessment.assessment_id)) == {"status": "PENDING"}
+
+
+FROZEN = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+DAY = 86400
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class TestBoundaries:
+    """The clock is frozen so the exact second of expiry can be tested."""
+
+    @pytest.fixture(autouse=True)
+    def _frozen(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(results, "utc_now", lambda: FROZEN)
+
+    def _completed(
+        self, env: Any, monkeypatch: pytest.MonkeyPatch, *, completed: datetime, expires: int
+    ) -> SimpleNamespace:
+        assessment = complete(env, monkeypatch)
+        raw_update(env, "tenant-a", assessment, completed_at=_stamp(completed), expires_at=expires)
+        return assessment
+
+    def test_ttl_equal_to_now_is_gone(self, api_env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = int(FROZEN.timestamp())
+        fresh = FROZEN - timedelta(days=1)
+        at_ttl = self._completed(api_env, monkeypatch, completed=fresh, expires=now)
+        assert get("tenant-a", at_ttl.assessment_id)["statusCode"] == 404
+
+    def test_ttl_one_second_ahead_is_readable(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = int(FROZEN.timestamp())
+        fresh = FROZEN - timedelta(days=1)
+        before = self._completed(api_env, monkeypatch, completed=fresh, expires=now + 1)
+        assert get("tenant-a", before.assessment_id)["statusCode"] == 200
+
+    def test_completed_exactly_retention_ago_is_410(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        far = int(FROZEN.timestamp()) + DAY
+        at_limit = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=30), expires=far
+        )
+        assert get("tenant-a", at_limit.assessment_id)["statusCode"] == 410
+
+    def test_one_second_inside_retention_is_readable(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        far = int(FROZEN.timestamp()) + DAY
+        inside = self._completed(
+            api_env,
+            monkeypatch,
+            completed=FROZEN - timedelta(days=30) + timedelta(seconds=1),
+            expires=far,
+        )
+        assert get("tenant-a", inside.assessment_id)["statusCode"] == 200
+
+    def test_the_ttl_check_comes_before_the_retention_check(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        both = self._completed(
+            api_env,
+            monkeypatch,
+            completed=FROZEN - timedelta(days=40),
+            expires=int(FROZEN.timestamp()) - DAY,
+        )
+        reads = _no_result_reads(api_env, monkeypatch)
+        assert get("tenant-a", both.assessment_id)["statusCode"] == 404
+        assert reads == []
 
 
 class TestStoredResultProblems:

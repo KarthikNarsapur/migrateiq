@@ -25,7 +25,6 @@ from migrateiq.common.errors import (
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import (
     STATUS_ATTRIBUTE,
-    TTL_ATTRIBUTE,
     VIOLATION_EVENT,
     TenantRepository,
 )
@@ -35,22 +34,14 @@ from migrateiq.services.models import (
     AssessmentStatus,
     assessment_sk,
     has_prefix,
+    past_ttl,
     result_prefix,
+    utc_now,
 )
 from migrateiq.services.processing import Outcome, outcome_from_item
 
 _RESULT_GONE = {"NoSuchKey", "404"}
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
-
-
-def _past_ttl(item: dict[str, Any], now: datetime) -> bool:
-    """True when the item's TTL has passed. DynamoDB deletes expired items within a few days, not
-    at once, so AWS recommends filtering them on read. A missing or non-numeric value is never
-    expired by DynamoDB either, so it does not count here; retention below still applies."""
-    value = item.get(TTL_ATTRIBUTE)
-    if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
-        return False
-    return value <= int(now.timestamp())
 
 
 def _past_retention(item: dict[str, Any], settings: Settings, now: datetime) -> bool:
@@ -96,11 +87,11 @@ def get_assessment(
     logger: Any,
     correlation_id: str,
 ) -> Outcome:
-    now = datetime.now(UTC)
+    now = utc_now()
     item = repo.get_item(assessment_sk(assessment_id))
     if item is None:
         raise NotFoundError("assessment_not_found")
-    if _past_ttl(item, now):
+    if past_ttl(item, now):
         raise NotFoundError("assessment_past_ttl")
 
     status = item.get(STATUS_ATTRIBUTE)
