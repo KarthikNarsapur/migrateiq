@@ -159,6 +159,13 @@ Apply role:
     `/usageplans` and `/usageplans/*`, `logs:AssociateKmsKey`/`DisassociateKmsKey` on dev
     log groups, WAF logging configuration of dev web ACLs, and `wafv2:GetWebACLForResource`
     (`*`, read only). `s3:ListBucket` for `aws s3 sync` was already in the storage policy.
+    For the frontend (T1-5): `cognito-idp:CreateUserPoolDomain`, `UpdateUserPoolDomain` and
+    `DeleteUserPoolDomain` on pools tagged `Project`/`Environment=dev` (whether Cognito evaluates the
+    pool tags for the domain actions is unverified), `cognito-idp:DescribeUserPoolDomain` on `*`
+    (it is addressed by domain name; read only), and `s3:PutBucketCORS` on the dev uploads bucket
+    only (`s3:GetBucketCORS` was already allowed on dev buckets; CORS is removed through
+    `PutBucketCORS`). The plan role gets `DescribeUserPoolDomain`. The boundary is unaffected: runtime
+    roles use neither action.
     Metric filters and alarms for T2-6 were already covered (`logs:PutMetricFilter`,
     `DeleteMetricFilter`, `DescribeMetricFilters` on dev log groups; `cloudwatch:DescribeAlarms`
     on dev alarms). Not granted, on purpose: `logs:CreateLogDelivery` and

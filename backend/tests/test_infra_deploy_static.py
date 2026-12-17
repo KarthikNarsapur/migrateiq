@@ -164,3 +164,18 @@ def test_artifact_bucket_cannot_be_destroyed_by_accident() -> None:
 
 def test_the_old_apply_workflow_is_gone_because_it_would_destroy_the_api() -> None:
     assert not (WORKFLOWS / "terraform-apply.yml").exists()
+
+
+def test_runtime_config_is_validated_uploaded_uncached_and_never_summarised() -> None:
+    text = DEPLOY.read_text(encoding="utf-8")
+    publish = text[text.index("- name: Publish frontend") :]
+    assert "terraform output -json frontend_build_env" in publish
+    assert "validate_frontend_config.py" in publish
+    assert '--cache-control "no-store" --content-type "application/json"' in publish
+    assert '--exclude "config.json"' in publish, "sync must not delete or re-cache config.json"
+    assert publish.index("validate_frontend_config.py") < publish.index("create-invalidation")
+    assert "skipping" in publish.lower() or "not writing config.json" in publish
+    for line in publish.splitlines():
+        if "env_json" in line and "GITHUB_STEP_SUMMARY" in line:
+            raise AssertionError("the config must not reach the job summary")
+    assert 'echo "$env_json"' not in publish and "cat config.json" not in publish

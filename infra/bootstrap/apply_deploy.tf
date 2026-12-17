@@ -29,6 +29,9 @@ locals {
   dev_artifact_package_arn = "${local.arn_base}:s3:::${local.dev_prefix}-artifacts-${local.account_id}-${local.region}/lambda/*"
   dev_web_bucket_objects   = "${local.arn_base}:s3:::${local.dev_prefix}-web-${local.account_id}-${local.region}/*"
 
+  # The uploads bucket, built as in infra/envs/dev (<prefix>-dev-uploads-<account>-<region>).
+  dev_uploads_bucket_arn = "${local.arn_base}:s3:::${local.dev_prefix}-uploads-${local.account_id}-${local.region}"
+
   lambda_event_source_mapping_arn = "${local.arn_base}:lambda:${local.region}:${local.account_id}:event-source-mapping:*"
 
   usage_plans_arn = "${local.arn_base}:apigateway:${local.region}::/usageplans"
@@ -242,6 +245,52 @@ data "aws_iam_policy_document" "apply_deploy" {
     resources = local.dev_log_group_arns
   }
 
+  # --- Frontend (T1-5): Hosted UI domain and browser uploads ---------------------
+
+  # The Cognito Hosted UI domain of the dev pool. The domain is not a taggable
+  # resource, so the pool's tags scope it, as for ManageTaggedUserPools. Whether
+  # Cognito evaluates aws:ResourceTag for the domain actions is unverified.
+  statement {
+    sid    = "ManageTaggedUserPoolDomains"
+    effect = "Allow"
+    actions = [
+      "cognito-idp:CreateUserPoolDomain",
+      "cognito-idp:DeleteUserPoolDomain",
+      "cognito-idp:UpdateUserPoolDomain",
+    ]
+    resources = [local.cognito_pool_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Project"
+      values   = [var.project_prefix]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Environment"
+      values   = ["dev"]
+    }
+  }
+
+  # DescribeUserPoolDomain takes a domain name, not a pool, and the AWS reference
+  # lists no resource type for it (unverified), so it needs "*". Read only.
+  statement {
+    sid       = "DescribeUserPoolDomains"
+    effect    = "Allow"
+    actions   = ["cognito-idp:DescribeUserPoolDomain"]
+    resources = ["*"] # No resource type is listed for it (unverified); it is addressed by domain name. Read only.
+  }
+
+  # CORS of the uploads bucket, for browser PUTs of pre-signed uploads. There is
+  # no DeleteBucketCORS in the IAM names used here: removing CORS goes through
+  # PutBucketCORS. s3:GetBucketCORS is already granted on dev buckets in
+  # apply_storage. The bucket name is exact.
+  statement {
+    sid       = "ManageUploadsBucketCors"
+    effect    = "Allow"
+    actions   = ["s3:PutBucketCORS"]
+    resources = [local.dev_uploads_bucket_arn]
+  }
+
   # --- WAF ----------------------------------------------------------------------
 
   # The AWS reference lists no resource-level permission for GetWebACLForResource
@@ -339,6 +388,15 @@ data "aws_iam_policy_document" "plan_deploy_read" {
     effect    = "Allow"
     actions   = ["wafv2:GetWebACLForResource"]
     resources = ["*"] # Unverified: the call names the protected resource, not the web ACL. Read only.
+  }
+
+  # Read only: the domain of a pool is addressed by name, so "*" (unverified, see
+  # the apply policy). S3 CORS and pool reads are already granted to the plan role.
+  statement {
+    sid       = "DescribeUserPoolDomains"
+    effect    = "Allow"
+    actions   = ["cognito-idp:DescribeUserPoolDomain"]
+    resources = ["*"] # No resource type is listed for it (unverified); it is addressed by domain name. Read only.
   }
 
   statement {

@@ -411,7 +411,11 @@ def test_apply_role_package_access_is_limited_to_the_lambda_prefix_without_delet
     assert set(st["ReadLambdaPackages"].actions) == {"s3:GetObject", "s3:GetObjectVersion"}
     actions = {a for s in st.values() for a in s.actions}
     assert "s3:DeleteObjectVersion" not in actions
-    assert not {a for a in actions if a.startswith("s3:Put") and a != "s3:PutObject"}
+    assert not {
+        a
+        for a in actions
+        if a.startswith("s3:Put") and a not in {"s3:PutObject", "s3:PutBucketCORS"}
+    }
     # Delete is only for the web bucket, never the artifact bucket.
     for s in st.values():
         if "s3:DeleteObject" in s.actions:
@@ -464,7 +468,7 @@ def test_plan_deploy_policy_is_read_only_and_has_no_object_access() -> None:
     for s in _by_sid("plan_deploy_read").values():
         for a in s.actions:
             _, _, name = a.partition(":")
-            assert name.startswith(("Get", "List", "GET")), (s.sid, a)
+            assert name.startswith(("Get", "List", "GET", "Describe")), (s.sid, a)
         assert not any(a.startswith(("s3:", "kms:", "cloudfront:")) for a in s.actions)
 
 
@@ -504,3 +508,43 @@ def test_deploy_object_arns_name_the_bucket_exactly() -> None:
     text = (BOOTSTRAP / "apply_deploy.tf").read_text(encoding="utf-8")
     assert "-artifacts-${local.account_id}-${local.region}/lambda/*" in text
     assert "-web-${local.account_id}-${local.region}/*" in text
+
+
+def test_user_pool_domain_actions_are_tag_scoped_and_describe_is_read_only() -> None:
+    st = _by_sid("apply_deploy")
+    manage = st["ManageTaggedUserPoolDomains"]
+    assert set(manage.actions) == {
+        "cognito-idp:CreateUserPoolDomain",
+        "cognito-idp:DeleteUserPoolDomain",
+        "cognito-idp:UpdateUserPoolDomain",
+    }
+    assert "aws:ResourceTag/Project" in manage.raw and "aws:ResourceTag/Environment" in manage.raw
+    assert all(":userpool/" in r for r in manage.resources)
+    assert st["DescribeUserPoolDomains"].actions == ["cognito-idp:DescribeUserPoolDomain"]
+    plan = _by_sid("plan_deploy_read")["DescribeUserPoolDomains"]
+    assert plan.actions == ["cognito-idp:DescribeUserPoolDomain"]
+
+
+def test_uploads_bucket_cors_is_write_scoped_to_that_one_bucket() -> None:
+    st = _by_sid("apply_deploy")["ManageUploadsBucketCors"]
+    assert st.actions == ["s3:PutBucketCORS"]
+    (resource,) = st.resources
+    assert "-uploads-ACCT-" in resource.replace("UNKNOWN", "").replace(
+        "-uploads--", "-uploads-ACCT-"
+    )
+    assert "*" not in resource
+    text = (BOOTSTRAP / "apply_deploy.tf").read_text(encoding="utf-8")
+    assert "-uploads-${local.account_id}-${local.region}" in text
+    # Reading CORS was already allowed on dev buckets for both roles.
+    for path in ("apply_modules.tf", "github_oidc.tf"):
+        assert "s3:GetBucketCORS" in (BOOTSTRAP / path).read_text(encoding="utf-8")
+
+
+def test_the_boundary_has_no_cognito_or_s3_bucket_configuration_actions() -> None:
+    actions = {a for s in _allows() if s.document == "boundary" for a in s.actions}
+    assert not any(a.startswith("cognito-idp:") for a in actions)
+    assert not {a for a in actions if a.startswith("s3:") and "Bucket" in a} - {
+        "s3:GetBucketNotification",
+        "s3:PutBucketNotification",  # GuardDuty scan role only, by PrincipalArn.
+        "s3:ListBucket",
+    }

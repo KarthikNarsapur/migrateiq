@@ -327,8 +327,22 @@ jobs:
               --cache-control "public,max-age=31536000,immutable"
           fi
           aws s3 sync . "s3://${web_bucket}/" --delete \
-            --exclude "assets/*" --exclude "index.html" \
+            --exclude "assets/*" --exclude "index.html" --exclude "config.json" \
             --cache-control "public,max-age=300"
+          # Runtime configuration: the build job has no AWS access, so the app reads
+          # its endpoints from config.json at start-up. The values come from the dev
+          # stack output frontend_build_env, are validated (exact keys, https or
+          # empty) and are never printed or written to the summary. Skipped while
+          # that output does not exist. The exclusion above also keeps the sync
+          # from deleting an existing config.json.
+          if env_json="$(cd "$GITHUB_WORKSPACE/infra/envs/dev" && terraform output -json frontend_build_env 2>/dev/null)" \
+            && [ "$env_json" != "null" ]; then
+            printf '%s' "$env_json" | python3 "$GITHUB_WORKSPACE/scripts/validate_frontend_config.py" > config.json
+            aws s3 cp config.json "s3://${web_bucket}/config.json" \
+              --cache-control "no-store" --content-type "application/json"
+          else
+            echo "::notice::The dev stack has no frontend_build_env output; not writing config.json."
+          fi
           aws s3 cp index.html "s3://${web_bucket}/index.html" \
             --cache-control "no-cache" --content-type "text/html; charset=utf-8"
           aws cloudfront create-invalidation \
