@@ -105,11 +105,22 @@ def test_uploads_expire_under_incoming() -> None:
     )
 
 
-def test_upload_expiry_is_well_above_the_pending_window_and_queue_retention() -> None:
+def _dev_local(name: str) -> int:
+    body = _block(_code(DEV), r"^locals")
+    match = re.search(rf"^\s*{name}\s*=\s*(\d+)\s*$", body, re.MULTILINE)
+    assert match, name
+    return int(match.group(1))
+
+
+def test_upload_expiry_covers_twice_the_pending_window_and_the_queue_retention() -> None:
+    """An upload can be needed for two pending windows: UPLOAD_PENDING, then again QUEUED."""
     incoming_days = _default(STORAGE, "uploads_incoming_expiration_days")
-    pending_minutes = _default(API, "pending_max_age_minutes")
     queue_days = _default(API, "queue_message_retention_seconds") / 86400
-    assert incoming_days * 24 * 60 > pending_minutes
+    for pending_minutes in (
+        _default(API, "pending_max_age_minutes"),
+        _dev_local("pending_max_age_minutes"),
+    ):
+        assert incoming_days * 1440 >= 2 * pending_minutes
     assert incoming_days > queue_days
     assert incoming_days <= _default(STORAGE, "uploads_expiration_days")
 
@@ -131,16 +142,29 @@ def test_results_expire_under_results_after_retention_plus_margin() -> None:
 def test_results_expiry_is_at_least_the_application_retention() -> None:
     retention = _default(STORAGE, "results_retention_days")
     margin = _default(STORAGE, "results_expiry_margin_days")
-    assert retention == _default(API, "retention_days")
     assert margin >= 1
-    assert retention + margin > _default(API, "retention_days")
+    for app_retention in (_default(API, "retention_days"), _dev_local("retention_days")):
+        assert retention == app_retention
+        assert retention + margin > app_retention
     assert retention + margin <= _default(STORAGE, "reports_expiration_days")
+
+
+def test_noncurrent_versions_expire_after_one_day_on_both_data_buckets() -> None:
+    assert _default(STORAGE, "uploads_noncurrent_expiration_days") == 1
+    assert _default(STORAGE, "reports_noncurrent_expiration_days") == 1
 
 
 def test_dev_passes_one_retention_value_to_storage_and_api() -> None:
     code = _code(DEV)
-    assert re.search(r"^\s*retention_days\s*=\s*\d+\s*$", _block(code, r"^locals"), re.MULTILINE)
+    assert _dev_local("retention_days") >= 1
     storage = _block(code, r'module\s+"storage"')
     api = _block(code, r'module\s+"api"')
-    assert re.search(r"results_retention_days\s*=\s*local\.retention_days", storage)
-    assert re.search(r"retention_days\s*=\s*local\.retention_days", api)
+    assert re.search(
+        r"^\s*results_retention_days\s*=\s*local\.retention_days\s*$", storage, re.MULTILINE
+    )
+    assert re.search(r"^\s*retention_days\s*=\s*local\.retention_days\s*$", api, re.MULTILINE)
+    assert re.search(
+        r"^\s*pending_max_age_minutes\s*=\s*local\.pending_max_age_minutes\s*$",
+        api,
+        re.MULTILINE,
+    )
