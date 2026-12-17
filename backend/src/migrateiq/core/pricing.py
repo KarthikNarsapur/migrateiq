@@ -101,10 +101,95 @@ def _positive_number(value: object, where: str, maximum: int) -> float:
     return float(value)
 
 
+def parse_catalogue(
+    document: Mapping[str, Any], *, optional: set[str]
+) -> tuple[str, Decimal, list[InstanceType], dict[tuple[str, OsFamily], InstancePrice]]:
+    """Strictly validate a price document. `optional` names extra top-level keys the caller owns."""
+    if not isinstance(document, Mapping):
+        raise PricingDataError("pricing document must be an object")
+    _require_keys(
+        document,
+        {"region", "currency", "storage_gp3_gb_month", "instance_types"},
+        optional,
+        "document",
+    )
+    region = document["region"]
+    if not isinstance(region, str) or not _REGION.fullmatch(region):
+        raise PricingDataError("region is invalid")
+    if document["currency"] != "USD":
+        raise PricingDataError("currency must be USD")
+    storage = _price(document["storage_gp3_gb_month"], "storage_gp3_gb_month")
+
+    entries = document["instance_types"]
+    if not isinstance(entries, list) or not entries:
+        raise PricingDataError("instance_types must be a non-empty list")
+
+    types: list[InstanceType] = []
+    prices: dict[tuple[str, OsFamily], InstancePrice] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise PricingDataError("instance entry must be an object")
+        _require_keys(
+            entry,
+            {"name", "family", "category", "architecture", "vcpu", "memory_gb", "prices"},
+            set(),
+            "instance",
+        )
+        name = entry["name"]
+        if not isinstance(name, str) or not _NAME.fullmatch(name):
+            raise PricingDataError("instance name is invalid")
+        if any(t.name == name for t in types):
+            raise PricingDataError("duplicate instance name")
+        family = entry["family"]
+        if not isinstance(family, str) or not _NAME.fullmatch(family):
+            raise PricingDataError("instance family is invalid")
+        try:
+            category = Category(entry["category"])
+            architecture = Architecture(entry["architecture"])
+        except ValueError as error:
+            raise PricingDataError("unknown category or architecture") from error
+        vcpu = entry["vcpu"]
+        if isinstance(vcpu, bool) or not isinstance(vcpu, int) or not 0 < vcpu <= _MAX_VCPU:
+            raise PricingDataError("vcpu must be a positive integer")
+        memory = _positive_number(entry["memory_gb"], "memory_gb", _MAX_MEMORY_GB)
+        types.append(InstanceType(name, family, category, architecture, vcpu, memory))
+
+        raw_prices = entry["prices"]
+        if not isinstance(raw_prices, Mapping) or not raw_prices:
+            raise PricingDataError("an instance needs at least one price")
+        for os_name, raw in raw_prices.items():
+            try:
+                os_family = OsFamily(os_name)
+            except ValueError as error:
+                raise PricingDataError("unknown operating system key") from error
+            if not isinstance(raw, Mapping):
+                raise PricingDataError("price entry must be an object")
+            _require_keys(raw, {"on_demand_hourly"}, {"savings_plan_1yr_hourly"}, "price")
+            on_demand = _price(raw["on_demand_hourly"], "on_demand_hourly")
+            savings = None
+            if "savings_plan_1yr_hourly" in raw:
+                savings = _price(raw["savings_plan_1yr_hourly"], "savings_plan_1yr_hourly")
+                if savings > on_demand:
+                    raise PricingDataError("savings plan price exceeds on-demand price")
+            prices[(name, os_family)] = InstancePrice(on_demand, savings)
+    return region, storage, types, prices
+
+
 class JsonPricingProvider:
     """Prices loaded from a JSON document. Fails closed on anything unexpected."""
 
-    source = FIXTURE_SOURCE
+    # Structural rule 13 guard: the source is a read-only property, not an attribute, and a
+    # subclass may not replace it, so this provider can never report the real price source.
+    __slots__ = ("_prices", "_storage", "_types", "region")
+
+    @property
+    def source(self) -> str:
+        return FIXTURE_SOURCE
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if "source" in cls.__dict__:
+            raise TypeError("the fixture provider's source cannot be overridden")
 
     def __init__(
         self,
@@ -130,73 +215,7 @@ class JsonPricingProvider:
 
     @classmethod
     def from_mapping(cls, document: Mapping[str, Any]) -> JsonPricingProvider:
-        if not isinstance(document, Mapping):
-            raise PricingDataError("pricing document must be an object")
-        _require_keys(
-            document,
-            {"region", "currency", "storage_gp3_gb_month", "instance_types"},
-            {"notice"},
-            "document",
-        )
-        region = document["region"]
-        if not isinstance(region, str) or not _REGION.fullmatch(region):
-            raise PricingDataError("region is invalid")
-        if document["currency"] != "USD":
-            raise PricingDataError("currency must be USD")
-        storage = _price(document["storage_gp3_gb_month"], "storage_gp3_gb_month")
-
-        entries = document["instance_types"]
-        if not isinstance(entries, list) or not entries:
-            raise PricingDataError("instance_types must be a non-empty list")
-
-        types: list[InstanceType] = []
-        prices: dict[tuple[str, OsFamily], InstancePrice] = {}
-        for entry in entries:
-            if not isinstance(entry, Mapping):
-                raise PricingDataError("instance entry must be an object")
-            _require_keys(
-                entry,
-                {"name", "family", "category", "architecture", "vcpu", "memory_gb", "prices"},
-                set(),
-                "instance",
-            )
-            name = entry["name"]
-            if not isinstance(name, str) or not _NAME.fullmatch(name):
-                raise PricingDataError("instance name is invalid")
-            if any(t.name == name for t in types):
-                raise PricingDataError("duplicate instance name")
-            family = entry["family"]
-            if not isinstance(family, str) or not _NAME.fullmatch(family):
-                raise PricingDataError("instance family is invalid")
-            try:
-                category = Category(entry["category"])
-                architecture = Architecture(entry["architecture"])
-            except ValueError as error:
-                raise PricingDataError("unknown category or architecture") from error
-            vcpu = entry["vcpu"]
-            if isinstance(vcpu, bool) or not isinstance(vcpu, int) or not 0 < vcpu <= _MAX_VCPU:
-                raise PricingDataError("vcpu must be a positive integer")
-            memory = _positive_number(entry["memory_gb"], "memory_gb", _MAX_MEMORY_GB)
-            types.append(InstanceType(name, family, category, architecture, vcpu, memory))
-
-            raw_prices = entry["prices"]
-            if not isinstance(raw_prices, Mapping) or not raw_prices:
-                raise PricingDataError("an instance needs at least one price")
-            for os_name, raw in raw_prices.items():
-                try:
-                    os_family = OsFamily(os_name)
-                except ValueError as error:
-                    raise PricingDataError("unknown operating system key") from error
-                if not isinstance(raw, Mapping):
-                    raise PricingDataError("price entry must be an object")
-                _require_keys(raw, {"on_demand_hourly"}, {"savings_plan_1yr_hourly"}, "price")
-                on_demand = _price(raw["on_demand_hourly"], "on_demand_hourly")
-                savings = None
-                if "savings_plan_1yr_hourly" in raw:
-                    savings = _price(raw["savings_plan_1yr_hourly"], "savings_plan_1yr_hourly")
-                    if savings > on_demand:
-                        raise PricingDataError("savings plan price exceeds on-demand price")
-                prices[(name, os_family)] = InstancePrice(on_demand, savings)
+        region, storage, types, prices = parse_catalogue(document, optional={"notice"})
         return cls(region, storage, types, prices)
 
     # -- PricingProvider ----------------------------------------------------
