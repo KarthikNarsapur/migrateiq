@@ -22,14 +22,24 @@ locals {
   scan_status_tag_key = "GuardDutyMalwareScanStatus"
   scan_clean_value    = "NO_THREATS_FOUND"
 
+  # Lifecycle per data bucket. expiration_days is a bucket-wide backstop for
+  # objects outside the prefix the application writes. The prefix rule is the
+  # one that normally removes data: where two expiration rules overlap, S3
+  # honours the shorter one. See "Lifecycle" in README.md for the numbers.
   data_buckets = {
     uploads = {
       expiration_days            = var.uploads_expiration_days
       noncurrent_expiration_days = var.uploads_noncurrent_expiration_days
+      prefix_rule_id             = "expire-abandoned-uploads"
+      prefix                     = "incoming/"
+      prefix_expiration_days     = var.uploads_incoming_expiration_days
     }
     reports = {
       expiration_days            = var.reports_expiration_days
       noncurrent_expiration_days = var.reports_noncurrent_expiration_days
+      prefix_rule_id             = "expire-orphaned-results"
+      prefix                     = "results/"
+      prefix_expiration_days     = var.results_retention_days + var.results_expiry_margin_days
     }
   }
 }
@@ -319,6 +329,24 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
   for_each = local.data_buckets
 
   bucket = aws_s3_bucket.data[each.key].id
+
+  # Uploads: incoming/ holds every upload. The worker reads one only while its
+  # assessment is pending (PENDING_MAX_AGE_MINUTES, 60 by default), and nothing
+  # deletes it afterwards, so this rule removes processed and abandoned uploads
+  # alike. Reports: results/<tenant>/ holds the results. The application keeps
+  # an assessment for RETENTION_DAYS through DynamoDB TTL; this rule is the
+  # backstop that removes a result whose item is gone.
+  rule {
+    id     = each.value.prefix_rule_id
+    status = "Enabled"
+    filter {
+      prefix = each.value.prefix
+    }
+
+    expiration {
+      days = each.value.prefix_expiration_days
+    }
+  }
 
   rule {
     id     = "expire-objects"

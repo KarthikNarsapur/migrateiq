@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +24,7 @@ from core_helpers import csv_row, to_csv
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.handlers import assessment_get, assessment_worker
+from migrateiq.services import results
 from pricing_stub import StaticProvider, make_presentable
 
 PRICE_LIST = "aws-price-list"
@@ -244,6 +247,251 @@ class TestOtherStatuses:
         response = get("tenant-a", assessment.assessment_id)
         assert response["statusCode"] == 500
         assert status not in response["body"] or status == ""
+
+
+def _days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _no_result_reads(env: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record every reports-bucket read so a test can assert that none happened."""
+    reads: list[dict[str, Any]] = []
+    real = env.s3.get_object
+
+    def recording(**kwargs: Any) -> Any:
+        if kwargs.get("Bucket") == REPORTS_BUCKET:
+            reads.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(env.s3, "get_object", recording)
+    return reads
+
+
+class TestRetention:
+    """Past retention the result is gone on purpose. S3 is not asked, because about 30 days after
+    the lifecycle expires a result its delete marker is removed too, and without ListBucket a read
+    then answers AccessDenied, which must stay a 500 and so cannot be the signal."""
+
+    def test_inside_retention_the_result_is_returned(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = complete(api_env, monkeypatch)
+        raw_update(
+            api_env,
+            "tenant-a",
+            assessment,
+            completed_at=_days_ago(29),
+            expires_at=int(time.time()) + 86400,
+        )
+        reads = _no_result_reads(api_env, monkeypatch)
+        response = get("tenant-a", assessment.assessment_id)
+        assert response["statusCode"] == 200
+        assert response_body(response)["status"] == "COMPLETED"
+        assert len(reads) == 1
+
+    @pytest.mark.parametrize("expires_in_days", [None, 30])
+    def test_past_retention_is_410_without_reading_s3(
+        self,
+        api_env: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        log_capture: Any,
+        expires_in_days: int | None,
+    ) -> None:
+        """None: an item whose TTL attribute is missing (written before the attribute was fixed).
+        30: TTL still in the future, for example after RETENTION_DAYS was shortened."""
+        assessment = complete(api_env, monkeypatch)
+        raw_update(api_env, "tenant-a", assessment, completed_at=_days_ago(31))
+        if expires_in_days is None:
+            api_env.table.update_item(
+                Key={"pk": "TENANT#tenant-a", "sk": assessment.sk},
+                UpdateExpression="REMOVE expires_at",
+            )
+        else:
+            raw_update(
+                api_env,
+                "tenant-a",
+                assessment,
+                expires_at=int(time.time()) + expires_in_days * 86400,
+            )
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
+        reads = _no_result_reads(api_env, monkeypatch)
+
+        response = get("tenant-a", assessment.assessment_id)
+
+        assert response["statusCode"] == 410
+        assert response_body(response)["error"]["code"] == "result_expired"
+        assert reads == []
+        assert any(r["message"] == "result_expired" for r in log_capture.records)
+        assert not any(r["level"] == "ERROR" for r in log_capture.records)
+
+    def test_retention_follows_the_configured_days(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = complete(api_env, monkeypatch)
+        raw_update(api_env, "tenant-a", assessment, completed_at=_days_ago(11))
+        assert get("tenant-a", assessment.assessment_id)["statusCode"] == 200
+        monkeypatch.setenv("RETENTION_DAYS", "10")
+        reads = _no_result_reads(api_env, monkeypatch)
+        assert get("tenant-a", assessment.assessment_id)["statusCode"] == 410
+        assert reads == []
+
+    def test_past_retention_never_presentable_is_still_a_503(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = complete(api_env, monkeypatch, source="test-static")
+        raw_update(api_env, "tenant-a", assessment, completed_at=_days_ago(31))
+        assert get("tenant-a", assessment.assessment_id)["statusCode"] == 503
+
+    @pytest.mark.parametrize("completed_at", ["", "yesterday", 5])
+    def test_an_unreadable_completion_time_is_a_500_and_nothing_is_read(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, completed_at: Any
+    ) -> None:
+        assessment = complete(api_env, monkeypatch)
+        raw_update(api_env, "tenant-a", assessment, completed_at=completed_at)
+        reads = _no_result_reads(api_env, monkeypatch)
+        assert get("tenant-a", assessment.assessment_id)["statusCode"] == 500
+        assert reads == []
+
+    def test_access_denied_inside_retention_is_not_reported_as_expired(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
+        assessment = complete(api_env, monkeypatch)
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
+
+        def denied(**kwargs: Any) -> Any:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "GetObject")
+
+        monkeypatch.setattr(api_env.s3, "get_object", denied)
+        assert get("tenant-a", assessment.assessment_id)["statusCode"] == 500
+        assert not any(r["message"] == "result_expired" for r in log_capture.records)
+
+
+class TestTtlLag:
+    """DynamoDB deletes expired items within a few days, not at once. AWS recommends treating an
+    item whose TTL has passed as gone, so it reads as an unknown assessment."""
+
+    @pytest.mark.parametrize("seconds_ago", [1, 86400 * 3])
+    def test_a_completed_item_past_its_ttl_is_404_and_nothing_is_read(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, seconds_ago: int
+    ) -> None:
+        assessment = complete(api_env, monkeypatch)
+        raw_update(api_env, "tenant-a", assessment, expires_at=int(time.time()) - seconds_ago)
+        reads = _no_result_reads(api_env, monkeypatch)
+        response = get("tenant-a", assessment.assessment_id)
+        assert response["statusCode"] == 404
+        assert response_body(response)["error"]["code"] == "not_found"
+        assert reads == []
+
+    @pytest.mark.parametrize("status", ["UPLOAD_PENDING", "QUEUED", "REJECTED", "EXPIRED"])
+    def test_any_status_past_its_ttl_is_404(self, api_env: Any, status: str) -> None:
+        assessment = seed_assessment(
+            api_env, "tenant-a", status=status, extra={"expires_at": int(time.time()) - 60}
+        )
+        assert get("tenant-a", assessment.assessment_id)["statusCode"] == 404
+
+    def test_past_ttl_looks_exactly_like_an_unknown_assessment(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
+        gone = seed_assessment(
+            api_env, "tenant-a", status="REJECTED", extra={"expires_at": int(time.time()) - 60}
+        )
+        monkeypatch.setattr(assessment_get, "logger", log_capture.logger)
+        unknown = get("tenant-a", str(uuid.uuid4()))
+        unknown_logs = list(log_capture.records)
+        expired = get("tenant-a", gone.assessment_id)
+        expired_logs = log_capture.records[len(unknown_logs) :]
+
+        assert expired["statusCode"] == unknown["statusCode"] == 404
+        assert set(expired["headers"]) == set(unknown["headers"])
+        strip = {"correlation_id"}
+        expired_error = {k: v for k, v in response_body(expired)["error"].items() if k not in strip}
+        unknown_error = {k: v for k, v in response_body(unknown)["error"].items() if k not in strip}
+        assert expired_error == unknown_error
+        assert expired_error["code"] == "not_found"
+
+        def failures(records: list[dict[str, Any]]) -> list[tuple[str, str]]:
+            return [
+                (r["level"], r["error_code"]) for r in records if r["message"] == "request_failed"
+            ]
+
+        assert failures(expired_logs) == failures(unknown_logs) == [("WARNING", "not_found")]
+
+    def test_a_future_ttl_is_still_readable(self, api_env: Any) -> None:
+        assessment = seed_assessment(
+            api_env, "tenant-a", extra={"expires_at": int(time.time()) + 3600}
+        )
+        assert response_body(get("tenant-a", assessment.assessment_id)) == {"status": "PENDING"}
+
+
+FROZEN = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+DAY = 86400
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class TestBoundaries:
+    """The clock is frozen so the exact second of expiry can be tested."""
+
+    @pytest.fixture(autouse=True)
+    def _frozen(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(results, "utc_now", lambda: FROZEN)
+
+    def _completed(
+        self, env: Any, monkeypatch: pytest.MonkeyPatch, *, completed: datetime, expires: int
+    ) -> SimpleNamespace:
+        assessment = complete(env, monkeypatch)
+        raw_update(env, "tenant-a", assessment, completed_at=_stamp(completed), expires_at=expires)
+        return assessment
+
+    def test_ttl_equal_to_now_is_gone(self, api_env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = int(FROZEN.timestamp())
+        fresh = FROZEN - timedelta(days=1)
+        at_ttl = self._completed(api_env, monkeypatch, completed=fresh, expires=now)
+        assert get("tenant-a", at_ttl.assessment_id)["statusCode"] == 404
+
+    def test_ttl_one_second_ahead_is_readable(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = int(FROZEN.timestamp())
+        fresh = FROZEN - timedelta(days=1)
+        before = self._completed(api_env, monkeypatch, completed=fresh, expires=now + 1)
+        assert get("tenant-a", before.assessment_id)["statusCode"] == 200
+
+    def test_completed_exactly_retention_ago_is_410(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        far = int(FROZEN.timestamp()) + DAY
+        at_limit = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=30), expires=far
+        )
+        assert get("tenant-a", at_limit.assessment_id)["statusCode"] == 410
+
+    def test_one_second_inside_retention_is_readable(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        far = int(FROZEN.timestamp()) + DAY
+        inside = self._completed(
+            api_env,
+            monkeypatch,
+            completed=FROZEN - timedelta(days=30) + timedelta(seconds=1),
+            expires=far,
+        )
+        assert get("tenant-a", inside.assessment_id)["statusCode"] == 200
+
+    def test_the_ttl_check_comes_before_the_retention_check(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        both = self._completed(
+            api_env,
+            monkeypatch,
+            completed=FROZEN - timedelta(days=40),
+            expires=int(FROZEN.timestamp()) - DAY,
+        )
+        reads = _no_result_reads(api_env, monkeypatch)
+        assert get("tenant-a", both.assessment_id)["statusCode"] == 404
+        assert reads == []
 
 
 class TestStoredResultProblems:

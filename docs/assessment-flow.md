@@ -107,11 +107,26 @@ prefix, the options are:
 
 Neither is built.
 
-**Retention mismatch.** The storage module expires reports bucket objects after 90 days. Completed
-results live in the same bucket, so they disappear after 90 days while the DynamoDB item still says
-`COMPLETED`. `assessment_get` answers that case with **410 Gone**, error code `result_expired`, and
-the logged event `result_expired` (a warning, not an error). Retention for `results/` and a TTL on
-the item still need to be decided together.
+**Retention.** Every item carries `expires_at` (Unix epoch seconds, a Number), the table's
+DynamoDB TTL attribute (`TTL_ATTRIBUTE` in `common/tenancy.py`, pinned to the Terraform table by
+`tests/test_table_schema.py`), and the `retention_days` it was computed from. It is set at creation
+and reset when the assessment finishes, so it is `completed_at` plus `RETENTION_DAYS`. The storage
+module expires `results/` objects after the same retention plus a 7-day margin, and the dev stack
+passes one retention value to both. `assessment_get` then answers, in this order:
+
+1. `expires_at` has passed (at or before now): **404**, exactly like an unknown assessment;
+   `assessment_start` and `report_url` do the same (`past_ttl` in `services/models.py`).
+   DynamoDB deletes expired items within a few days, not at once, so AWS recommends filtering
+   them on read.
+2. `COMPLETED` and `completed_at` plus the configured `RETENTION_DAYS` has passed: **410 Gone**,
+   error code `result_expired`, logged as `result_expired` (a warning), without reading S3. This
+   covers items with no `expires_at` (written before the attribute name was fixed) and a
+   retention that was shortened. S3 is not asked because, once the lifecycle has also removed the
+   delete marker, a read answers `AccessDenied` (the role has no `s3:ListBucket`), which stays a
+   500. `report_url` applies the same check (`past_retention` in `services/models.py`).
+3. Inside retention but the object is missing (`NoSuchKey`): **410**, as before.
+
+A `COMPLETED` item without a readable `completed_at` is a generic 500 and S3 is not read.
 
 Why 410: the result existed and was removed on purpose, so it is permanent and retrying will not
 help; 404 is already used for an unknown or foreign assessment id, and those two must stay
@@ -200,15 +215,18 @@ boto3 in the layer and add it to the runtime lockfile.
 
 ## Open gaps
 
-- **Pending expiry.** `UPLOAD_PENDING` items never expire. Abandoned uploads leave an item behind
-  and an object that the bucket lifecycle removes after 30 days. There is no expiry timestamp.
-- **TTL.** No DynamoDB TTL on any item, and no retention decision for results (see above).
+- **Items written under the old TTL name.** Dev items created before the fix carry `ttl`, not
+  `expires_at`, so DynamoDB never deletes them (reads answer 410 once past retention). They need a
+  one-off cleanup or a backfill of `expires_at`. That is a human decision because it deletes data.
+- **Retention value.** `RETENTION_DAYS` (30) and the lifecycle numbers are pending CloudThat
+  confirmation. Uploads under `incoming/` expire after 7 days (see `infra/modules/storage`).
 - **Rate limiting.** No per-tenant quota on creating assessments or calling start. Needs API
   Gateway usage plans and a cap on pending assessments per tenant.
 - **Pricing provider.** The AWS Price List provider does not exist, so nothing can complete in a
   deployment.
 - **Asynchronous processing** for files that take more than 25 seconds.
-- **Orphaned results** and the **retention mismatch** described above.
+- **Orphaned results** described above: they expire with the `results/` lifecycle (retention plus
+  margin), not sooner.
 - **Alarms.** `tenant_isolation_violation`, `object_version_unavailable` and
   `assessment_rejected` are logged events with no metric filter yet.
 - No Tracer or Metrics from Powertools; logging only.
@@ -242,8 +260,8 @@ or finished; no cross-tenant listing is needed.
 
 Settings: `QUEUE_URL`, `RETENTION_DAYS` (default 30, a business decision still open),
 `PENDING_MAX_AGE_MINUTES` (default 60) and `QUEUE_MAX_RECEIVES` (default 3, must equal the
-queue's redrive `maxReceiveCount`). Items carry `ttl` (epoch seconds) and `retention_days`; the
-table needs TTL enabled on `ttl`.
+queue's redrive `maxReceiveCount`). Items carry `expires_at` (epoch seconds, the table's TTL
+attribute) and `retention_days`.
 
 IAM for T2-3: `assessment_start` and `upload_url` need `sqs:SendMessage` on the queue ARN (and
 `kms:GenerateDataKey` and `kms:Decrypt` on the queue key); `assessment_start` no longer needs

@@ -372,7 +372,18 @@ class TestReplaceAttributeIf:
 
     @pytest.mark.parametrize(
         "attribute",
-        ["pk", "sk", "status", "ttl", "upload_key", "queued_at", "result_key", "Bad-Name", ""],
+        [
+            "pk",
+            "sk",
+            "status",
+            "ttl",
+            "expires_at",
+            "upload_key",
+            "queued_at",
+            "result_key",
+            "Bad-Name",
+            "",
+        ],
     )
     def test_refuses_key_status_and_odd_attribute_names(
         self, repo: TenantRepository, attribute: str

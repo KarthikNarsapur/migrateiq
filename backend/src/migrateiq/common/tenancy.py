@@ -26,6 +26,10 @@ PK_ATTRIBUTE = "pk"
 SK_ATTRIBUTE = "sk"
 # The attribute that conditional transitions compare and set.
 STATUS_ATTRIBUTE = "status"
+# The table's DynamoDB TTL attribute: a Number holding Unix epoch seconds. It must equal the
+# Terraform `ttl { attribute_name }` of the table; tests/test_table_schema.py enforces it. TTL
+# ignores an item whose value has another name, is a string, or is in milliseconds.
+TTL_ATTRIBUTE = "expires_at"
 PARTITION_PREFIX = "TENANT#"
 MAX_SK_LENGTH = 256
 MAX_ITEM_ATTRIBUTES = 100

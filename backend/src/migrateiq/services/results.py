@@ -22,14 +22,21 @@ from migrateiq.common.errors import (
     ServiceUnavailableError,
 )
 from migrateiq.common.settings import Settings
-from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
+from migrateiq.common.tenancy import (
+    STATUS_ATTRIBUTE,
+    VIOLATION_EVENT,
+    TenantRepository,
+)
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.services.models import (
     MAX_RESULT_BYTES,
     AssessmentStatus,
     assessment_sk,
     has_prefix,
+    past_retention,
+    past_ttl,
     result_prefix,
+    utc_now,
 )
 from migrateiq.services.processing import Outcome, outcome_from_item
 
@@ -61,9 +68,12 @@ def get_assessment(
     logger: Any,
     correlation_id: str,
 ) -> Outcome:
+    now = utc_now()
     item = repo.get_item(assessment_sk(assessment_id))
     if item is None:
         raise NotFoundError("assessment_not_found")
+    if past_ttl(item, now):
+        raise NotFoundError("assessment_past_ttl")
 
     status = item.get(STATUS_ATTRIBUTE)
     if status != AssessmentStatus.COMPLETED:
@@ -83,12 +93,16 @@ def get_assessment(
         )
         raise InternalError("foreign_result_key")
 
+    if past_retention(item, settings.retention_days, now):
+        logger.warning("result_expired", assessment_id=assessment_id, reason="retention")
+        raise ResultExpiredError("result_expired")
+
     try:
         stored = s3.get_object(Bucket=settings.reports_bucket, Key=key)
     except ClientError as error:
-        # The key is the right shape for this assessment and the object is simply gone: the
-        # lifecycle expired it. Anything else (access denied, throttling, a missing bucket) is
-        # a fault and stays a generic 500.
+        # The key is the right shape for this assessment and the object is simply gone, inside
+        # retention (removed by hand, or retention was lengthened after S3 expired it). Anything
+        # else (access denied, throttling, a missing bucket) is a fault and stays a generic 500.
         if str(error.response.get("Error", {}).get("Code", "")) in _RESULT_GONE:
             logger.warning("result_expired", assessment_id=assessment_id)
             raise ResultExpiredError("result_expired") from None
