@@ -58,6 +58,26 @@ output "scan_protection_plan_id" {
   value       = module.scan.protection_plan_id
 }
 
+output "api_invoke_url" {
+  description = "Invoke URL of the API stage, or null while the API module is not created."
+  value       = one(module.api[*].api_invoke_url)
+}
+
+output "queue_url" {
+  description = "URL of the assessment work queue, or null while the API module is not created."
+  value       = one(module.api[*].queue_url)
+}
+
+output "usage_plan_id" {
+  description = "ID of the API usage plan, or null when it is not created."
+  value       = one(module.api[*].usage_plan_id)
+}
+
+output "api_function_names" {
+  description = "Lambda function names by key, or null while the API module is not created."
+  value       = one(module.api[*].function_names)
+}
+
 output "web_distribution_id" {
   description = "ID of the CloudFront distribution that serves the app."
   value       = module.web.distribution_id
