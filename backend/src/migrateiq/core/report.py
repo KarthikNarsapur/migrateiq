@@ -1,0 +1,707 @@
+"""Customer reports of a completed assessment: a PDF and a CSV. Pure: no AWS, no I/O.
+
+Input is the result document the worker stores (`assessment_id`, `tco`, `servers`). It is our
+own output, but the server names and operating systems in it come from the customer's file and
+are untrusted, so every string is treated as hostile on the way out.
+
+CLAUDE.md rule 13: `build_reports`, `build_pdf` and `build_csv` refuse (raise ReportRefusedError,
+never produce bytes) unless `tco.customer_presentable` is exactly True and `tco.pricing_source` is
+exactly the AWS Price List. A fixture-priced result can therefore never become a report.
+
+CLAUDE.md rule 6: every CSV cell, labels and headers included, goes through `neutralise_cell`,
+which prefixes a single quote to any cell that starts (after optional whitespace or invisible
+characters) with = + - @ tab or carriage return, or their full-width forms. Negative amounts are
+escaped too: the rule has no exception for numbers, so a negative saving reads '-120.00.
+
+PDF: a small PDF 1.4 writer with the built-in Helvetica fonts (WinAnsiEncoding), no dependency.
+Every piece of text reaches the content stream only through `_pdf_literal`, which emits printable
+ASCII only: ( ) and backslash are escaped, every other byte outside 0x20-0x7e is written as an
+octal escape, and characters that WinAnsi cannot show become "?". A string can therefore never
+end early, so no input can add PDF operators. Output is deterministic for a given input and
+`generated_at` (no timestamps of its own, no compression, no random IDs).
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from migrateiq.core.inventory import MAX_ROWS
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
+
+PDF_CONTENT_TYPE = "application/pdf"
+CSV_CONTENT_TYPE = "text/csv; charset=utf-8"
+MAX_REPORT_SERVERS = MAX_ROWS
+MAX_TEXT_LENGTH = 256
+
+# Characters that make a spreadsheet treat a cell as a formula (OWASP CSV injection), and the
+# full-width forms some spreadsheet programs normalise to them.
+FORMULA_TRIGGERS = frozenset("=+-@\t\r\uff1d\uff0b\uff0d\uff20")
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
+# Decimal.normalize() writes whole numbers such as 10 as "1E+1", so a short exponent is accepted
+# and the figure is printed in plain notation.
+_DECIMAL = re.compile(r"-?[0-9]{1,15}(?:\.[0-9]{1,6})?(?:E[+-]?[0-9]{1,2})?", re.ASCII)
+
+NOTE_TEXT = {
+    "cpu_utilisation_missing": "CPU utilisation missing: sized on allocated vCPU",
+    "memory_utilisation_missing": "Memory utilisation missing: sized on allocated memory",
+    "os_unrecognised": "Operating system not recognised: priced as Linux",
+    "os_licence_not_priced": "Red Hat or SUSE licence premium not included",
+    "sql_licence_not_priced": "SQL Server licence not included",
+    "burstable_for_light_non_production": "Burstable instance: lightly used, not production",
+    "family_fallback": "Preferred instance family too small: next family used",
+    "exceeds_largest_instance": "Larger than the largest instance in the catalogue: not sized",
+    "no_price_for_os": "No price for this operating system: not priced",
+}
+STATUS_TEXT = {"sized": "Sized", "no_fit": "No fit", "unpriced": "Not priced"}
+
+DISCLAIMER = (
+    "Estimates use AWS public On-Demand and 1-year Compute Savings Plan prices for compute and "
+    "gp3 storage only. Licence premiums for Red Hat, SUSE and SQL Server, data transfer, backup "
+    "and support are not included. Servers that could not be sized are excluded from the totals."
+)
+
+
+class ReportRefusedError(ValueError):
+    """The result must not be shown to a customer (rule 13). The message is a fixed slug."""
+
+
+class ReportDataError(ValueError):
+    """The result document is not in the shape the worker writes. The message is a fixed slug."""
+
+
+# ---------------------------------------------------------------------------
+# Input
+
+
+@dataclass(frozen=True, slots=True)
+class _Server:
+    name: str
+    os: str
+    vcpu: str
+    memory_gb: str
+    storage_gb: str
+    status: str
+    instance_type: str
+    category: str
+    architecture: str
+    required_vcpu: str
+    required_memory_gb: str
+    sized_on_allocated: bool
+    confidence: str
+    notes: tuple[str, ...]
+    on_demand_monthly: str
+    one_year_sp_monthly: str
+    storage_monthly: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Report:
+    assessment_id: str
+    tco: Mapping[str, Any]
+    servers: tuple[_Server, ...]
+    generated: str
+
+
+def _require_presentable(document: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Rule 13, checked before anything else is read."""
+    tco = document.get("tco")
+    if not isinstance(tco, Mapping):
+        raise ReportDataError("tco_missing")
+    if tco.get("customer_presentable") is not True:
+        raise ReportRefusedError("not_customer_presentable")
+    source = tco.get("pricing_source")
+    if not isinstance(source, str) or source != AWS_PRICE_LIST_SOURCE:
+        raise ReportRefusedError("not_customer_presentable")
+    return tco
+
+
+def _text(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, int | float):
+        return str(value)
+    if isinstance(value, str):
+        return value[:MAX_TEXT_LENGTH]
+    raise ReportDataError("unexpected_value_type")
+
+
+def _amount(value: object) -> str:
+    """A money or count figure as the worker writes it: a plain decimal string, or nothing."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        raise ReportDataError("unexpected_value_type")
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and _DECIMAL.fullmatch(value):
+        return value if "E" not in value else format(Decimal(value), "f")
+    raise ReportDataError("invalid_amount")
+
+
+def _server(raw: object) -> _Server:
+    if not isinstance(raw, Mapping):
+        raise ReportDataError("server_not_a_mapping")
+    notes = raw.get("notes", [])
+    if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
+        raise ReportDataError("invalid_notes")
+    return _Server(
+        name=_text(raw.get("name")),
+        os=_text(raw.get("os")),
+        vcpu=_amount(raw.get("vcpu")),
+        memory_gb=_text(raw.get("memory_gb")),
+        storage_gb=_text(raw.get("storage_gb")),
+        status=_text(raw.get("status")),
+        instance_type=_text(raw.get("instance_type")),
+        category=_text(raw.get("category")),
+        architecture=_text(raw.get("architecture")),
+        required_vcpu=_amount(raw.get("required_vcpu")),
+        required_memory_gb=_amount(raw.get("required_memory_gb")),
+        sized_on_allocated=raw.get("sized_on_allocated_capacity") is True,
+        confidence=_text(raw.get("confidence")),
+        notes=tuple(n[:64] for n in notes[:32]),
+        on_demand_monthly=_amount(raw.get("on_demand_monthly")),
+        one_year_sp_monthly=_amount(raw.get("one_year_sp_monthly")),
+        storage_monthly=_amount(raw.get("storage_monthly")),
+    )
+
+
+def _load(document: object, generated_at: datetime) -> _Report:
+    if not isinstance(document, Mapping):
+        raise ReportDataError("document_not_a_mapping")
+    tco = _require_presentable(document)
+    assessment_id = document.get("assessment_id")
+    if not isinstance(assessment_id, str) or not _UUID.fullmatch(assessment_id):
+        raise ReportDataError("invalid_assessment_id")
+    servers = document.get("servers")
+    if not isinstance(servers, list):
+        raise ReportDataError("servers_missing")
+    if len(servers) > MAX_REPORT_SERVERS:
+        raise ReportDataError("too_many_servers")
+    if not isinstance(generated_at, datetime) or generated_at.tzinfo is None:
+        raise ReportDataError("generated_at_needs_a_timezone")
+    return _Report(
+        assessment_id=assessment_id,
+        tco=tco,
+        servers=tuple(_server(s) for s in servers),
+        generated=generated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Content shared by both formats
+
+
+def _money(value: str, currency: str) -> str:
+    return f"{value} {currency}" if value else "n/a"
+
+
+def _pct(value: str) -> str:
+    return f"{value} %" if value else "n/a"
+
+
+def _summary_rows(report: _Report) -> list[tuple[str, str]]:
+    tco = report.tco
+    currency = _text(tco.get("currency")) or "USD"
+    amount = {
+        name: _amount(tco.get(name))
+        for name in (
+            "current_monthly",
+            "aws_on_demand_monthly",
+            "aws_one_year_sp_monthly",
+            "saving_on_demand_monthly",
+            "saving_one_year_sp_monthly",
+            "saving_on_demand_annual",
+            "saving_one_year_sp_annual",
+            "saving_on_demand_pct",
+            "saving_one_year_sp_pct",
+            "low_confidence_share_pct",
+            "servers_total",
+            "servers_priced",
+            "servers_unsized",
+            "servers_without_sp_rate",
+            "servers_sized_on_allocated",
+        )
+    }
+    return [
+        ("Current monthly cost", _money(amount["current_monthly"], currency)),
+        ("AWS monthly cost, On-Demand", _money(amount["aws_on_demand_monthly"], currency)),
+        (
+            "AWS monthly cost, 1-year Compute Savings Plan",
+            _money(amount["aws_one_year_sp_monthly"], currency),
+        ),
+        ("Monthly saving, On-Demand", _money(amount["saving_on_demand_monthly"], currency)),
+        (
+            "Monthly saving, 1-year Savings Plan",
+            _money(amount["saving_one_year_sp_monthly"], currency),
+        ),
+        ("Annual saving, On-Demand", _money(amount["saving_on_demand_annual"], currency)),
+        (
+            "Annual saving, 1-year Savings Plan",
+            _money(amount["saving_one_year_sp_annual"], currency),
+        ),
+        ("Saving, On-Demand", _pct(amount["saving_on_demand_pct"])),
+        ("Saving, 1-year Savings Plan", _pct(amount["saving_one_year_sp_pct"])),
+        ("Servers in the inventory", amount["servers_total"]),
+        ("Servers sized and priced", amount["servers_priced"]),
+        ("Servers not sized", amount["servers_unsized"]),
+        ("Servers without a Savings Plan rate", amount["servers_without_sp_rate"]),
+        ("Servers sized on allocated capacity", amount["servers_sized_on_allocated"]),
+        ("Share of AWS cost sized on allocated capacity", _pct(amount["low_confidence_share_pct"])),
+    ]
+
+
+def _note_text(code: str) -> str:
+    return NOTE_TEXT.get(code, code)
+
+
+def _findings(report: _Report) -> list[tuple[str, str]]:
+    """Readiness findings: how many servers each status and note applies to, in a fixed order."""
+    statuses = Counter(s.status for s in report.servers)
+    notes = Counter(code for s in report.servers for code in dict.fromkeys(s.notes))
+    rows = [
+        (f"Servers: {STATUS_TEXT.get(status, status)}", str(statuses[status]))
+        for status in sorted(statuses, key=lambda s: (s not in STATUS_TEXT, s))
+    ]
+    known = [code for code in NOTE_TEXT if code in notes]
+    unknown = sorted(code for code in notes if code not in NOTE_TEXT)
+    rows.extend((_note_text(code), str(notes[code])) for code in known + unknown)
+    if report.tco.get("is_complete") is not True:
+        rows.append(("Totals exclude servers that could not be sized", "yes"))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# CSV
+
+
+def neutralise_cell(value: str) -> str:
+    """Prefix a single quote when a spreadsheet could read the cell as a formula (rule 6)."""
+    if not value:
+        return value
+    if value[0] in FORMULA_TRIGGERS:
+        return "'" + value
+    for char in value:
+        if char in FORMULA_TRIGGERS:
+            return "'" + value
+        if char.isspace() or unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp"):
+            continue
+        break
+    return value
+
+
+def _csv_cell(value: object) -> str:
+    text = neutralise_cell(_text(value))
+    # NUL and other control characters (but not tab, CR, LF, which quoting handles) become "?".
+    return "".join(
+        "?" if unicodedata.category(c) == "Cc" and c not in "\t\r\n" else c for c in text
+    )
+
+
+SERVER_COLUMNS = (
+    "Server",
+    "Operating system",
+    "vCPU",
+    "Memory GiB",
+    "Storage GiB",
+    "Status",
+    "Instance type",
+    "Category",
+    "Architecture",
+    "Required vCPU",
+    "Required memory GiB",
+    "Sized on allocated capacity",
+    "Confidence",
+    "On-Demand monthly",
+    "1-year Savings Plan monthly",
+    "Storage monthly",
+    "Findings",
+)
+
+
+def _server_row(server: _Server) -> list[object]:
+    return [
+        server.name,
+        server.os,
+        server.vcpu,
+        server.memory_gb,
+        server.storage_gb,
+        STATUS_TEXT.get(server.status, server.status),
+        server.instance_type,
+        server.category,
+        server.architecture,
+        server.required_vcpu,
+        server.required_memory_gb,
+        server.sized_on_allocated,
+        server.confidence,
+        server.on_demand_monthly,
+        server.one_year_sp_monthly,
+        server.storage_monthly,
+        "; ".join(_note_text(code) for code in server.notes),
+    ]
+
+
+def _csv_rows(report: _Report) -> Iterable[Sequence[object]]:
+    yield ("MigrateIQ migration assessment",)
+    yield ("Assessment", report.assessment_id)
+    yield ("Generated", report.generated)
+    yield ("Pricing source", "AWS Price List")
+    yield ("Currency", _text(report.tco.get("currency")) or "USD")
+    yield ()
+    yield ("Total cost of ownership", "")
+    yield from _summary_rows(report)
+    yield ()
+    yield ("Readiness finding", "Servers")
+    yield from _findings(report)
+    yield ()
+    yield SERVER_COLUMNS
+    for server in report.servers:
+        yield _server_row(server)
+    yield ()
+    yield ("Note", DISCLAIMER)
+
+
+def _render_csv(report: _Report) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    for row in _csv_rows(report):
+        writer.writerow([_csv_cell(cell) for cell in row])
+    # A byte order mark so that spreadsheet programs read the file as UTF-8.
+    return b"\xef\xbb\xbf" + buffer.getvalue().encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# PDF
+
+PAGE_WIDTH = 595
+PAGE_HEIGHT = 842
+MARGIN = 40
+_CONTENT_WIDTH = PAGE_WIDTH - 2 * MARGIN
+_BOTTOM = MARGIN + 24  # space for the footer
+
+# Helvetica advance widths (1/1000 em) for 0x20-0x7e, from the standard AFM metrics. Bytes from
+# 0x80 up use 1000, at least as wide as any WinAnsi glyph, so a measured string never overflows.
+_HELVETICA_WIDTHS = (
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+)  # fmt: skip
+# Helvetica-Bold is at most 1.34 times as wide as Helvetica for the same character (the double
+# quote, 474 against 355); most characters are 1.0 to 1.25 times.
+_BOLD_FACTOR = 1.34
+
+
+def _winansi(text: str) -> bytes:
+    """Text as WinAnsi bytes. Control, format, private and unassigned characters and anything
+    WinAnsi cannot show become "?"; line and paragraph separators become spaces."""
+    out = bytearray()
+    for char in text:
+        category = unicodedata.category(char)
+        if category in ("Zl", "Zp"):
+            out += b" "
+            continue
+        if category[0] == "C":
+            out += b"?"
+            continue
+        try:
+            out += char.encode("cp1252")
+        except UnicodeEncodeError:
+            out += b"?"
+    return bytes(out)
+
+
+def _width(data: bytes, size: float, bold: bool) -> float:
+    units = sum(_HELVETICA_WIDTHS[b - 0x20] if 0x20 <= b <= 0x7E else 1000 for b in data)
+    return units * size / 1000 * (_BOLD_FACTOR if bold else 1.0)
+
+
+def _fit(text: str, max_width: float, size: float, bold: bool = False) -> bytes:
+    data = _winansi(text)
+    if _width(data, size, bold) <= max_width:
+        return data
+    ellipsis = b"..."
+    while data and _width(data + ellipsis, size, bold) > max_width:
+        data = data[:-1]
+    return data + ellipsis
+
+
+def _pdf_literal(data: bytes) -> str:
+    """A PDF literal string that is printable ASCII only and cannot end early."""
+    parts = ["("]
+    for byte in data:
+        if byte in (0x28, 0x29, 0x5C):  # ( ) \
+            parts.append("\\" + chr(byte))
+        elif 0x20 <= byte <= 0x7E:
+            parts.append(chr(byte))
+        else:
+            parts.append(f"\\{byte:03o}")
+    parts.append(")")
+    return "".join(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class _Column:
+    title: str
+    width: float
+    right: bool = False
+
+
+_TABLE = (
+    _Column("Server", 108),
+    _Column("Operating system", 92),
+    _Column("vCPU", 28, True),
+    _Column("Mem GiB", 40, True),
+    _Column("Instance", 70),
+    _Column("Status", 46),
+    _Column("Conf.", 33),
+    _Column("On-Demand/mo", 49, True),
+    _Column("1-yr SP/mo", 49, True),
+)
+_CELL_PADDING = 3
+
+
+class _Pages:
+    """Lays text out top to bottom and starts a new page when one is full."""
+
+    def __init__(self) -> None:
+        self.pages: list[list[str]] = []
+        self.y = 0.0
+        self._new_page()
+
+    def _new_page(self) -> None:
+        self.pages.append([])
+        self.y = PAGE_HEIGHT - MARGIN
+
+    def ensure(self, height: float) -> bool:
+        """Make room for `height` points. True if a new page was started."""
+        if self.y - height < _BOTTOM:
+            self._new_page()
+            return True
+        return False
+
+    def text(self, x: float, data: bytes, size: float, *, bold: bool = False) -> None:
+        font = "F2" if bold else "F1"
+        self.pages[-1].append(
+            f"BT /{font} {size:g} Tf {x:.2f} {self.y:.2f} Td {_pdf_literal(data)} Tj ET"
+        )
+
+    def shade(self, height: float) -> None:
+        top = self.y + height - 3
+        self.pages[-1].append(
+            f"0.9 g {MARGIN} {top - height:.2f} {_CONTENT_WIDTH} {height:.2f} re f 0 g"
+        )
+
+    def advance(self, height: float) -> None:
+        self.y -= height
+
+
+def _heading(pages: _Pages, title: str) -> None:
+    pages.ensure(34)
+    pages.advance(14)
+    pages.text(MARGIN, _fit(title, _CONTENT_WIDTH, 12, True), 12, bold=True)
+    pages.advance(18)
+
+
+def _paragraph(pages: _Pages, text: str, size: float = 9) -> None:
+    """Wrap on spaces; a word longer than the line is truncated."""
+    line: list[str] = []
+    lines: list[str] = []
+    for word in text.split():
+        candidate = " ".join([*line, word])
+        if line and _width(_winansi(candidate), size, False) > _CONTENT_WIDTH:
+            lines.append(" ".join(line))
+            line = [word]
+        else:
+            line.append(word)
+    if line:
+        lines.append(" ".join(line))
+    for item in lines:
+        pages.ensure(size + 4)
+        pages.text(MARGIN, _fit(item, _CONTENT_WIDTH, size), size)
+        pages.advance(size + 4)
+
+
+def _pairs(pages: _Pages, rows: Iterable[tuple[str, str]], size: float = 9) -> None:
+    label_width = 300
+    for label, value in rows:
+        pages.ensure(size + 4)
+        pages.text(MARGIN, _fit(label, label_width - 6, size), size)
+        pages.text(MARGIN + label_width, _fit(value, _CONTENT_WIDTH - label_width, size), size)
+        pages.advance(size + 4)
+
+
+def _table_header(pages: _Pages, size: float) -> None:
+    pages.shade(size + 5)
+    _table_row(pages, [c.title for c in _TABLE], size, bold=True)
+
+
+def _table_row(pages: _Pages, cells: Sequence[str], size: float, *, bold: bool = False) -> None:
+    x = float(MARGIN)
+    for column, cell in zip(_TABLE, cells, strict=True):
+        room = column.width - 2 * _CELL_PADDING
+        data = _fit(cell, room, size, bold)
+        left = x + _CELL_PADDING
+        if column.right:
+            left = x + column.width - _CELL_PADDING - _width(data, size, bold)
+        pages.text(left, data, size, bold=bold)
+        x += column.width
+    pages.advance(size + 5)
+
+
+def _sizing_table(pages: _Pages, servers: Sequence[_Server]) -> None:
+    size = 7.5
+    pages.ensure(2 * (size + 5))
+    _table_header(pages, size)
+    for server in servers:
+        if pages.ensure(size + 5):
+            _table_header(pages, size)
+        _table_row(
+            pages,
+            [
+                server.name,
+                server.os,
+                server.vcpu,
+                server.memory_gb,
+                server.instance_type or "-",
+                STATUS_TEXT.get(server.status, server.status),
+                server.confidence,
+                server.on_demand_monthly or "-",
+                server.one_year_sp_monthly or "-",
+            ],
+            size,
+        )
+
+
+def _unsized(pages: _Pages, servers: Sequence[_Server]) -> None:
+    missing = [s for s in servers if s.status != "sized"]
+    if not missing:
+        return
+    _heading(pages, "Servers that could not be sized")
+    size = 8.0
+    for server in missing:
+        reasons = [c for c in server.notes if c in ("exceeds_largest_instance", "no_price_for_os")]
+        reason = "; ".join(_note_text(c) for c in reasons) or STATUS_TEXT.get(
+            server.status, server.status
+        )
+        pages.ensure(size + 4)
+        pages.text(MARGIN, _fit(server.name, 180, size), size)
+        pages.text(MARGIN + 186, _fit(reason, _CONTENT_WIDTH - 186, size), size)
+        pages.advance(size + 4)
+
+
+def _layout(report: _Report) -> list[list[str]]:
+    pages = _Pages()
+    pages.text(
+        MARGIN, _fit("MigrateIQ migration assessment", _CONTENT_WIDTH, 16, True), 16, bold=True
+    )
+    pages.advance(24)
+    _pairs(
+        pages,
+        [
+            ("Assessment", report.assessment_id),
+            ("Generated", report.generated),
+            ("Pricing source", "AWS Price List"),
+            ("Servers", str(len(report.servers))),
+        ],
+    )
+    _heading(pages, "Total cost of ownership")
+    _pairs(pages, _summary_rows(report))
+    _heading(pages, "Readiness findings")
+    _pairs(pages, [(label, count) for label, count in _findings(report)])
+    _unsized(pages, report.servers)
+    _heading(pages, "Sizing")
+    _sizing_table(pages, report.servers)
+    _heading(pages, "Notes")
+    _paragraph(pages, DISCLAIMER)
+
+    total = len(pages.pages)
+    for number, operations in enumerate(pages.pages, start=1):
+        footer = f"MigrateIQ assessment {report.assessment_id} - page {number} of {total}"
+        operations.append(
+            f"BT /F1 7 Tf {MARGIN} {MARGIN:.2f} Td {_pdf_literal(_winansi(footer))} Tj ET"
+        )
+    return pages.pages
+
+
+def _assemble(pages: Sequence[Sequence[str]], title: str) -> bytes:
+    """Write the objects, the cross-reference table and the trailer."""
+    page_count = len(pages)
+    first_page = 6
+    kids = " ".join(f"{first_page + 2 * i} 0 R" for i in range(page_count))
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {page_count} >>".encode("ascii"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+        f"<< /Title {_pdf_literal(_winansi(title))} /Producer (MigrateIQ) >>".encode("ascii"),
+    ]
+    for index, operations in enumerate(pages):
+        contents = first_page + 2 * index + 1
+        objects.append(
+            (
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "
+                f"{PAGE_WIDTH} {PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> "
+                f"/Contents {contents} 0 R >>"
+            ).encode("ascii")
+        )
+        stream = ("\n".join(operations) + "\n").encode("ascii")
+        objects.append(
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"endstream"
+        )
+
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode("ascii")
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R /Info 5 0 R >>\n"
+        f"startxref\n{xref}\n%%EOF\n"
+    ).encode("ascii")
+    return bytes(out)
+
+
+def _render_pdf(report: _Report) -> bytes:
+    return _assemble(_layout(report), f"MigrateIQ assessment {report.assessment_id}")
+
+
+# ---------------------------------------------------------------------------
+# Public API
+
+
+@dataclass(frozen=True, slots=True)
+class Reports:
+    pdf: bytes
+    csv: bytes
+
+
+def build_pdf(document: object, *, generated_at: datetime) -> bytes:
+    return _render_pdf(_load(document, generated_at))
+
+
+def build_csv(document: object, *, generated_at: datetime) -> bytes:
+    return _render_csv(_load(document, generated_at))
+
+
+def build_reports(document: object, *, generated_at: datetime) -> Reports:
+    """Both reports, or ReportRefusedError for a result that may not be shown to a customer."""
+    report = _load(document, generated_at)
+    return Reports(pdf=_render_pdf(report), csv=_render_csv(report))

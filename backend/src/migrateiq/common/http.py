@@ -66,6 +66,15 @@ def path_parameter(event: object, name: str) -> str:
     return value
 
 
+def path_choice(event: object, name: str, choices: frozenset[str]) -> str:
+    """A path parameter that must be exactly one of a fixed set of values (case sensitive)."""
+    parameters = event.get("pathParameters") if isinstance(event, Mapping) else None
+    value = parameters.get(name) if isinstance(parameters, Mapping) else None
+    if not isinstance(value, str) or value not in choices:
+        raise ValidationError("invalid_path_parameter")
+    return value
+
+
 def _json_default(value: object) -> Any:
     if isinstance(value, Decimal):
         return int(value) if value == value.to_integral_value() else str(value)

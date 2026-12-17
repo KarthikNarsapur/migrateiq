@@ -16,8 +16,14 @@ DEV = INFRA / "envs" / "dev"
 
 MIN_MEMORY_MB = 1769
 API_TIMEOUT_LIMIT_SECONDS = 29
-EXPECTED_FUNCTIONS = {"upload_url", "assessment_start", "assessment_get", "assessment_worker"}
-API_FUNCTIONS = {"upload_url", "assessment_start", "assessment_get"}
+EXPECTED_FUNCTIONS = {
+    "upload_url",
+    "assessment_start",
+    "assessment_get",
+    "assessment_worker",
+    "report_url",
+}
+API_FUNCTIONS = {"upload_url", "assessment_start", "assessment_get", "report_url"}
 
 
 def _files() -> list[Path]:
@@ -543,6 +549,42 @@ def test_assessment_get_reads_one_item_and_results_only() -> None:
     assert not [a for a in actions if a.startswith("sqs:")]
 
 
+def test_report_url_reads_one_item_and_signs_result_downloads_only() -> None:
+    actions = _allowed_actions("report_url")
+    assert actions == {
+        "xray:PutTelemetryRecords",
+        "xray:PutTraceSegments",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "dynamodb:GetItem",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:GenerateDataKey",  # the table key, through DynamoDB only
+        "s3:GetObject",
+    }
+    assert _statement_actions("report_url", "UseDataKeyThroughS3") == {"kms:Decrypt"}
+    document = _document("report_url")
+    signing = next(s for s in _statements(document) if '"SignReportDownloads"' in s)
+    assert "local.reports_results_objects_arn" in signing
+    assert "upload" not in signing
+    assert "aws_sqs_queue" not in document
+
+
+def test_report_route_is_a_get_with_both_path_parameters() -> None:
+    code = re.sub(r"\s+", " ", _code())
+    assert 'path_part = "report"' in code
+    assert 'path_part = "{report_format}"' in code
+    route = re.search(r"report_url = \{(.*?)\}", code)
+    assert route
+    assert 'method = "GET"' in route.group(1)
+    assert 'path_parameters = ["assessment_id", "report_format"]' in route.group(1)
+    assert 'function = "report_url"' in route.group(1)
+    assert "aws_api_gateway_resource.report_format" in code
+    deployment = _resources("aws_api_gateway_deployment")[0][1]
+    assert "aws_api_gateway_resource.report," in deployment
+    assert "aws_api_gateway_resource.report_format]" in deployment
+
+
 def test_worker_reads_incoming_writes_results_and_resends() -> None:
     actions = _allowed_actions("assessment_worker")
     assert actions >= {"dynamodb:GetItem", "dynamodb:UpdateItem", "s3:GetObjectTagging"}
@@ -568,7 +610,7 @@ def test_queue_senders_can_use_the_queue_key() -> None:
 def test_every_dynamodb_statement_has_leading_keys_and_every_kms_statement_has_via_service() -> (
     None
 ):
-    names = ("upload_url", "assessment_start", "assessment_get", "assessment_worker")
+    names = ("upload_url", "assessment_start", "assessment_get", "assessment_worker", "report_url")
     for name in names:
         dynamo = kms = 0
         for statement in _statements(_document(name)):
@@ -654,7 +696,7 @@ def test_aws_provider_is_6x_and_access_log_ip_is_documented() -> None:
 
 
 def test_every_role_can_write_xray_traces_and_nothing_more_of_xray() -> None:
-    for name in ("upload_url", "assessment_start", "assessment_get", "assessment_worker"):
+    for name in sorted(EXPECTED_FUNCTIONS):
         assert _statement_actions(name, "WriteXRayTraces") == {
             "xray:PutTraceSegments",
             "xray:PutTelemetryRecords",

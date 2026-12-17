@@ -192,6 +192,73 @@ data "aws_iam_policy_document" "assessment_get" {
   }
 }
 
+# report_url signs a pre-signed GET for one report object the worker wrote. A
+# pre-signed URL is authorised as the signer, so this role needs s3:GetObject
+# on results/* (also what HeadObject checks) and kms:Decrypt through S3 for the
+# download itself. It reads one item and never writes anything.
+data "aws_iam_policy_document" "report_url" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
+  statement {
+    sid       = "WriteOwnLogs"
+    effect    = "Allow"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.function["report_url"].arn}:*"]
+  }
+
+  statement {
+    sid       = "ReadAssessmentItem"
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem"]
+    resources = [var.table_arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["TENANT#*"]
+    }
+  }
+
+  statement {
+    sid       = "UseTableKeyThroughDynamoDb"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"]
+    resources = [var.table_kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.${local.region}.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid       = "SignReportDownloads"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = [local.reports_results_objects_arn]
+  }
+
+  statement {
+    sid       = "UseDataKeyThroughS3"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = [var.data_kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${local.region}.amazonaws.com"]
+    }
+  }
+}
+
 # assessment_start validates the request, checks the scan tag and queues the
 # work; the worker does the parse. So it reads the tag only (no object read, no
 # result write, no data key) and never creates items.
@@ -380,6 +447,7 @@ locals {
     assessment_start  = data.aws_iam_policy_document.assessment_start.json
     assessment_get    = data.aws_iam_policy_document.assessment_get.json
     assessment_worker = data.aws_iam_policy_document.assessment_worker.json
+    report_url        = data.aws_iam_policy_document.report_url.json
   }
 }
 

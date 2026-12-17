@@ -105,7 +105,7 @@ variable "pending_max_age_minutes" {
 }
 
 variable "reserved_concurrency" {
-  description = "Reserved concurrency per function key (upload_url, assessment_start, assessment_get, assessment_worker). Empty by default: lambda:PutFunctionConcurrency is not in the apply role, so setting one fails the apply until bootstrap allows it. Stage throttling and the worker mapping's maximum_concurrency bound load meanwhile."
+  description = "Reserved concurrency per function key (upload_url, assessment_start, assessment_get, assessment_worker, report_url). Empty by default: lambda:PutFunctionConcurrency is not in the apply role, so setting one fails the apply until bootstrap allows it. Stage throttling and the worker mapping's maximum_concurrency bound load meanwhile."
   type        = map(number)
   default     = {}
 }

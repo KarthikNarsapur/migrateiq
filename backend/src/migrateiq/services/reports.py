@@ -1,0 +1,119 @@
+"""Issue a short-lived download link for an assessment's PDF or CSV report.
+
+The worker builds both reports when the assessment completes (services/processing.py), so this
+only checks and signs. What a caller can learn:
+
+- 404 for an unknown assessment and for another tenant's: the item is read under the caller's
+  own TENANT# partition, so the two cases are the same lookup and the same answer.
+- 409 while the assessment is not COMPLETED (still waiting, or ended without a result).
+- 503 when the result is not customer presentable (CLAUDE.md rule 13), before any S3 call.
+- 410 when the report object was removed by the bucket lifecycle, as for the result itself.
+- 500 for anything that should not happen: a report key outside this assessment's prefix (also
+  logged as tenant_isolation_violation), a missing key, unexpected object metadata.
+
+The link is a pre-signed GET (CLAUDE.md rule 9): one object key, 5 minutes, a fixed content type
+and an attachment disposition, both enforced through the signed response-header overrides.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from botocore.exceptions import ClientError
+
+from migrateiq.common.auth import TenantContext
+from migrateiq.common.errors import (
+    ConflictError,
+    InternalError,
+    NotFoundError,
+    ResultExpiredError,
+    ServiceUnavailableError,
+)
+from migrateiq.common.settings import Settings
+from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
+from migrateiq.core.report import CSV_CONTENT_TYPE, PDF_CONTENT_TYPE
+from migrateiq.services.models import (
+    REPORT_KEY_ATTRIBUTES,
+    REPORT_URL_EXPIRY_SECONDS,
+    AssessmentStatus,
+    assessment_sk,
+    attachment,
+    has_prefix,
+    result_prefix,
+)
+
+CONTENT_TYPES = {"pdf": PDF_CONTENT_TYPE, "csv": CSV_CONTENT_TYPE}
+_GONE = {"NoSuchKey", "404", "NotFound"}
+
+
+def _presentable(item: dict[str, Any]) -> bool:
+    return (
+        item.get("customer_presentable") is True
+        and item.get("pricing_source") == AWS_PRICE_LIST_SOURCE
+    )
+
+
+def create_report_url(
+    *,
+    tenant: TenantContext,
+    assessment_id: str,
+    report_format: str,
+    repo: TenantRepository,
+    s3: Any,
+    settings: Settings,
+    logger: Any,
+    correlation_id: str,
+) -> dict[str, Any]:
+    if report_format not in REPORT_KEY_ATTRIBUTES:
+        raise InternalError("unknown_report_format")  # the handler validates it first
+    item = repo.get_item(assessment_sk(assessment_id))
+    if item is None:
+        raise NotFoundError("assessment_not_found")
+    if item.get(STATUS_ATTRIBUTE) != AssessmentStatus.COMPLETED:
+        raise ConflictError("report_not_available")
+    if not _presentable(item):
+        raise ServiceUnavailableError("result_not_customer_presentable")
+
+    key = item.get(REPORT_KEY_ATTRIBUTES[report_format])
+    if key is None:
+        raise InternalError("report_key_missing")
+    owned = has_prefix(key, result_prefix(tenant.tenant_id, assessment_id))
+    if not owned or not str(key).endswith(f".{report_format}"):
+        logger.error(
+            VIOLATION_EVENT,
+            tenant_id=tenant.tenant_id,
+            correlation_id=correlation_id,
+            operation="create_report_url",
+        )
+        raise InternalError("foreign_report_key")
+
+    content_type = CONTENT_TYPES[report_format]
+    try:
+        head = s3.head_object(Bucket=settings.reports_bucket, Key=key)
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code", "")) in _GONE:
+            logger.warning("result_expired", assessment_id=assessment_id)
+            raise ResultExpiredError("report_expired") from None
+        raise InternalError("report_unreadable") from None
+    if head.get("ContentType") != content_type:
+        raise InternalError("report_metadata_mismatch")
+
+    url = s3.generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": settings.reports_bucket,
+            "Key": key,
+            "ResponseContentType": content_type,
+            "ResponseContentDisposition": attachment(assessment_id, report_format),
+            "ResponseCacheControl": "no-store",
+        },
+        ExpiresIn=REPORT_URL_EXPIRY_SECONDS,
+        HttpMethod="GET",
+    )
+    return {
+        "assessment_id": assessment_id,
+        "format": report_format,
+        "url": url,
+        "expires_in": REPORT_URL_EXPIRY_SECONDS,
+    }
