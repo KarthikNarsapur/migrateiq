@@ -45,3 +45,12 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 - Keep changes small and focused on one module per session.
 - After implementing, review your own diff against the security rules above and list any rule you could not satisfy.
 - Use moto for AWS mocks in tests; tests must not call real AWS.
+
+## Autonomy policy
+- Decide using the AWS Well-Architected Framework (security first) and log each decision in `docs/decisions.md`.
+- Ask the human ONLY for: bootstrap, IAM or permissions-boundary applies; AWS credentials; CloudThat business decisions (pricing, retention, quotas, company accounts); deleting data or resources; weakening any rule in this file.
+- Start every branch with `git switch -c <name> origin/main`.
+- Before shipping, run a fresh-context review subagent on the diff and fix what it finds.
+- Ship only with `scripts/ship.sh`: it pushes, opens the PR, waits for CI and squash-merges only if every check is green. Never run `git push`, `gh pr create` or `gh pr merge` directly; they are denied in `.claude/settings.json`.
+- A diff touching `infra/bootstrap/`, `.github/`, `.claude/`, `CLAUDE.md` or `scripts/ship.sh` is never auto-merged: `ship.sh` opens the PR and exits 3 with the manual merge command.
+- Never ask the human to run git or gh commands, except that manual merge of a protected-path PR.
