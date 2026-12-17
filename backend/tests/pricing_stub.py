@@ -112,3 +112,20 @@ class StaticProvider:
 
     def storage_gb_month(self) -> Decimal:
         return STORAGE_GB_MONTH
+
+
+class PresentableStaticProvider(StaticProvider):
+    """Stand-in for the real snapshot provider in tests that need a presentable result.
+
+    Presentability comes from the provider TYPE (sizing checks isinstance against the real class),
+    so a test must swap that class name in sizing; see `make_presentable`.
+    """
+
+    presentable = True
+
+
+def make_presentable(monkeypatch: object, source: str = "aws-price-list") -> StaticProvider:
+    from migrateiq.core import sizing
+
+    monkeypatch.setattr(sizing, "SnapshotPricingProvider", PresentableStaticProvider)  # type: ignore[attr-defined]
+    return PresentableStaticProvider(source=source)

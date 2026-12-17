@@ -151,5 +151,5 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         low_confidence_share_pct=share,
         is_complete=unsized == 0,
         pricing_source=report.pricing_source,
-        customer_presentable=report.pricing_source == AWS_PRICE_LIST_SOURCE,
+        customer_presentable=report.presentable and report.pricing_source == AWS_PRICE_LIST_SOURCE,
     )

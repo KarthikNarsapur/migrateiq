@@ -178,9 +178,15 @@ class TestCustomerPresentable:
         assert result.pricing_source == "test-static"
         assert result.customer_presentable is False
 
-    def test_only_the_price_list_source_is_presentable(self) -> None:
+    def test_a_duck_typed_stub_claiming_the_price_list_source_is_not_presentable(self) -> None:
         result = compute_tco("1000", report_for(StaticProvider(source="aws-price-list"), server()))
-        assert result.customer_presentable is True
+        assert result.pricing_source == "aws-price-list"
+        assert result.customer_presentable is False
+
+    def test_a_stub_that_sets_presentable_itself_is_still_not_presentable(self) -> None:
+        stub = StaticProvider(source="aws-price-list")
+        stub.presentable = True  # type: ignore[attr-defined]
+        assert compute_tco("1000", report_for(stub, server())).customer_presentable is False
 
 
 class TestCostValidation:
