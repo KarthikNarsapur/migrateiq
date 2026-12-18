@@ -174,7 +174,20 @@ data "aws_iam_policy_document" "topic" {
       type        = "*"
       identifiers = ["*"]
     }
-    actions   = ["sns:*"]
+    # An SNS topic policy accepts only the topic actions below; "sns:*" is
+    # rejected by SetTopicAttributes ("Policy statement action out of service
+    # scope"). This list is every action a topic policy can name, so the deny
+    # still covers every request to the topic.
+    actions = [
+      "sns:AddPermission",
+      "sns:DeleteTopic",
+      "sns:GetTopicAttributes",
+      "sns:ListSubscriptionsByTopic",
+      "sns:Publish",
+      "sns:RemovePermission",
+      "sns:SetTopicAttributes",
+      "sns:Subscribe",
+    ]
     resources = [aws_sns_topic.alarms.arn]
     condition {
       test     = "Bool"
