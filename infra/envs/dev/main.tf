@@ -11,6 +11,9 @@ locals {
   # bucket policy must name the bucket and the web module needs the log bucket.
   web_bucket_name = "${local.name_prefix}-web-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
+  # Built here for the same reason: the log bucket policy must name it.
+  artifact_bucket_name = "${local.name_prefix}-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+
   # Days an assessment is kept. Pending CloudThat confirmation (a business
   # decision). One value feeds both the application (RETENTION_DAYS, DynamoDB
   # TTL) and the results/ lifecycle backstop, so the two cannot drift.
@@ -38,7 +41,8 @@ module "storage" {
   results_retention_days = local.retention_days
 
   extra_log_source_bucket_arns = {
-    web = "arn:${data.aws_partition.current.partition}:s3:::${local.web_bucket_name}"
+    web       = "arn:${data.aws_partition.current.partition}:s3:::${local.web_bucket_name}"
+    artifacts = "arn:${data.aws_partition.current.partition}:s3:::${local.artifact_bucket_name}"
   }
 }
 
@@ -67,6 +71,22 @@ module "scan" {
   # upload_bucket_name, so the uploads bucket policy exists before the plan.
   # Bootstrap (the scan role) must be applied by hand first; Terraform cannot
   # express that, the runbook states it.
+}
+
+# Lambda package bucket. The deploy workflow (.github/workflows/deploy-dev.yml)
+# applies this module first (-target), uploads the zip, then applies the whole
+# stack with lambda_artifact_bucket, lambda_artifact_key and
+# lambda_artifact_version passed as -var values. They are never committed.
+module "artifacts" {
+  source = "../../modules/artifacts"
+
+  name_prefix     = local.name_prefix
+  bucket_name     = local.artifact_bucket_name
+  log_bucket_name = module.storage.log_bucket_name
+
+  # aws_s3_bucket_logging needs the log bucket policy, which is in the storage
+  # module and is not reachable through log_bucket_name alone.
+  depends_on = [module.storage]
 }
 
 # The API stays out of the plan until the packaging workflow (T2-4) has put a
