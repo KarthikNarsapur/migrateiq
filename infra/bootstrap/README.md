@@ -130,9 +130,17 @@ Apply role:
     `wafv2:AssociateWebACL`/`DisassociateWebACL` are granted on the dev web ACL
     and on the REST API stage ARN (`/restapis/*/stages/*`, the same as
     `apigateway:SetWebACL`), because it is unverified whether WAF also
-    evaluates the protected resource; a wrong guess fails closed. REST APIs are scoped by ARN only, which covers every REST
-    API in the account and region, because API Gateway tag conditions are
-    unverified. That is acceptable only while the account is dev only:
+    evaluates the protected resource. If WAF ignores the stage ARN, that entry
+    is inert. If WAF checks it, `AssociateWebACL` can attach only a
+    `migrateiq-dev-*` web ACL, but to any REST API stage in the account and
+    region, replacing that stage's existing web ACL; `DisassociateWebACL`
+    takes only the stage, so it could remove WAF from any REST API stage in
+    the region. Accepted risk for dev: the account holds only dev, and the
+    role already has `apigateway:SetWebACL` on every stage and DELETE/PATCH on
+    `/restapis/*`. Production must be a separate AWS account, or this must be
+    scoped by API ID. REST APIs are scoped by ARN only, which covers every
+    REST API in the account and region, because API Gateway tag conditions
+    are unverified. That is acceptable only while the account is dev only:
     production must be a separate AWS account.
   - `migrateiq-gha-apply-observability`: log groups for `migrateiq-dev-*`
     functions and the API, metric filters, and alarms named `migrateiq-dev-*`.
@@ -156,8 +164,10 @@ Apply role:
     be tagged, so account scoped), CloudFront-scope WAF web ACLs named
     `migrateiq-dev-*` in us-east-1 (plus `wafv2:CreateWebACL`/`UpdateWebACL` on
     `arn:<partition>:wafv2:us-east-1:<account>:global/managedruleset/*/*`, the
-    same managed rule group reference form as the regional one), and ACM certificates in us-east-1 (plain
-    `StringEquals` tag conditions, so an untagged certificate is out of scope). No Route 53 permission: a person adds DNS validation records.
+    same managed rule group reference form as the regional one), and ACM
+    certificates in us-east-1 (plain `StringEquals` tag conditions, so an
+    untagged certificate is out of scope). No Route 53 permission: a person
+    adds DNS validation records.
   - `migrateiq-gha-apply-deploy` (the deploy workflow, `.github/workflows/deploy-dev.yml`):
     `s3:PutObject` and `s3:GetObject`/`s3:GetObjectVersion` on `lambda/*` of the
     `migrateiq-dev-artifacts-*` bucket (no delete there; reading is what lets

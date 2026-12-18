@@ -675,12 +675,19 @@ data "aws_iam_policy_document" "apply_api" {
 
   # Associating a web ACL with the API stage. It is unverified whether WAF
   # also evaluates the protected resource (the stage) for AssociateWebACL and
-  # DisassociateWebACL, so the stage ARN is listed alongside the web ACL. A
-  # wrong guess fails closed; listing it now saves a second human apply cycle
-  # if WAF does check it. The stage ARN is the same one apigateway:SetWebACL
-  # uses below (REST API IDs are random, so it covers every stage in the
-  # account and region; acceptable only while the account is dev only). The
-  # association also requires apigateway:SetWebACL on the stage (below).
+  # DisassociateWebACL, so the stage ARN is listed alongside the web ACL; this
+  # saves a second human apply cycle if WAF does check it. If WAF ignores the
+  # stage ARN, the entry is inert. If WAF checks it, the effect is:
+  # - AssociateWebACL can attach only a migrateiq-dev-* web ACL, but to any
+  #   REST API stage in the account and region, replacing that stage's
+  #   existing web ACL.
+  # - DisassociateWebACL takes only the stage, so it could remove WAF from any
+  #   REST API stage in the region.
+  # Accepted for dev: the account holds only dev, and this role already has
+  # apigateway:SetWebACL on every stage and DELETE/PATCH on /restapis/*.
+  # Production must be a separate AWS account, or this must be scoped by API
+  # ID. The stage ARN is the same one apigateway:SetWebACL uses below (REST
+  # API IDs are random). The association also requires apigateway:SetWebACL.
   statement {
     sid    = "AssociateDevWebAclsWithApiStages"
     effect = "Allow"
