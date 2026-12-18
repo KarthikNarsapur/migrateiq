@@ -126,10 +126,41 @@ def test_no_eventbridge_grants() -> None:
     assert "events.amazonaws.com" not in _module_code()
 
 
-def test_tls_deny_covers_all_sns_actions() -> None:
+# SNS topic policies accept only these actions. SetTopicAttributes rejects a
+# policy that names any other action, including the wildcard "sns:*", with
+# "Policy statement action out of service scope", which failed the first dev
+# deploy. The TLS deny lists all of them so it still covers every request.
+TOPIC_POLICY_ACTIONS = {
+    "sns:AddPermission",
+    "sns:DeleteTopic",
+    "sns:GetTopicAttributes",
+    "sns:ListSubscriptionsByTopic",
+    "sns:Publish",
+    "sns:RemovePermission",
+    "sns:SetTopicAttributes",
+    "sns:Subscribe",
+}
+
+
+def _statement_actions(policy: str) -> list[set[str]]:
+    blocks = re.findall(r"actions\s*=\s*\[([^\]]*)\]", policy)
+    return [set(re.findall(r'"([^"]+)"', b)) for b in blocks]
+
+
+def test_tls_deny_covers_every_topic_policy_action() -> None:
     policy = _block(_module_code(), 'data "aws_iam_policy_document" "topic"')
     deny = policy[policy.index("DenyInsecureTransport") :]
-    assert re.search(r'actions\s*=\s*\["sns:\*"\]', deny)
+    assert _statement_actions(deny)[0] == TOPIC_POLICY_ACTIONS
+
+
+def test_topic_policy_uses_no_wildcard_or_out_of_scope_action() -> None:
+    policy = _block(_module_code(), 'data "aws_iam_policy_document" "topic"')
+    statements = _statement_actions(policy)
+    assert statements
+    for actions in statements:
+        assert actions
+        assert not any("*" in action for action in actions)
+        assert actions <= TOPIC_POLICY_ACTIONS
 
 
 def test_every_alarm_notifies_the_topic_and_missing_data_is_not_breaching() -> None:
