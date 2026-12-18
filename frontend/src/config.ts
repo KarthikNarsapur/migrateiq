@@ -237,7 +237,8 @@ export async function resolveConfig(
   } catch {
     throw new ConfigError("config.json");
   }
-  // CloudFront answers a missing object with index.html and a 200, so the type matters.
+  // CloudFront (error mapping) and Cloudflare Pages (the `_redirects` fallback) answer a missing
+  // object with index.html and a 200, so the type matters.
   const type = response.headers.get("Content-Type") ?? "";
   if (!response.ok || !/^application\/json(;|$)/i.test(type)) throw new ConfigError("config.json");
   const text = await response.text();

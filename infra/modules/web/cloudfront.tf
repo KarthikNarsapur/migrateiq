@@ -1,21 +1,14 @@
 locals {
-  # Content Security Policy (CLAUDE.md rule 10). No unsafe-inline or
-  # unsafe-eval: the Vite build emits external scripts and stylesheets only.
-  # The API and Cognito origins are added only when set.
+  # The headers shared by every web host (CLAUDE.md rule 10) live in one file,
+  # also read by scripts/render_pages_headers.py and the tests. The CSP has no
+  # unsafe-inline or unsafe-eval: the Vite build emits external scripts and
+  # stylesheets only. The API, upload and Cognito origins are added to
+  # connect-src only when set.
+  security_headers = jsondecode(file("${path.module}/security_headers.json"))
+
   csp_connect_src = join(" ", compact(["'self'", var.api_origin, var.upload_origin, var.cognito_origin]))
 
-  content_security_policy = join("; ", [
-    "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self'",
-    "img-src 'self' data:",
-    "connect-src ${local.csp_connect_src}",
-    "frame-ancestors 'none'",
-    "base-uri 'self'",
-    # The app posts no forms anywhere: sign-in leaves by navigation, not a form.
-    "form-action 'self'",
-    "object-src 'none'",
-  ])
+  content_security_policy = replace(join("; ", local.security_headers.content_security_policy), "{connect_src}", local.csp_connect_src)
 
   # AWS managed cache policy CachingOptimized. The ID is a public constant.
   managed_caching_optimized_policy_id = "658327ea-f89d-4fab-a63d-7e88639e58f6"
@@ -67,7 +60,7 @@ resource "aws_cloudfront_response_headers_policy" "web" {
   custom_headers_config {
     items {
       header   = "Permissions-Policy"
-      value    = "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+      value    = local.security_headers.permissions_policy
       override = true
     }
   }
@@ -97,6 +90,9 @@ resource "aws_cloudfront_response_headers_policy" "web" {
   }
 }
 
+# Count-gated: AWS blocks a first distribution until the account is verified.
+# Nothing else in this module is gated by that, so everything already created
+# stays at its address.
 resource "aws_cloudfront_distribution" "web" {
   #checkov:skip=CKV_AWS_174: With the default cloudfront.net certificate CloudFront ignores minimum_protocol_version, so TLS 1.2+ is enforced only once custom_domain and acm_certificate_arn are given (documented gap). TLSv1.2_2021 is set for that case.
   #checkov:skip=CKV_AWS_310: A second origin for failover is not needed for static assets from one regional bucket.
@@ -104,6 +100,7 @@ resource "aws_cloudfront_distribution" "web" {
   #checkov:skip=CKV2_AWS_32: The response headers policy is attached to the default cache behaviour.
   #checkov:skip=CKV2_AWS_47: The Log4j rule is in AWSManagedRulesKnownBadInputsRuleSet on the attached web ACL.
   #checkov:skip=CKV_AWS_86: Distribution access logging needs an ACL-enabled bucket and is not set in the MVP; S3 access logs and WAF metrics cover the bucket and the edge.
+  count               = var.enable_cloudfront ? 1 : 0
   enabled             = true
   is_ipv6_enabled     = true
   comment             = "${var.name_prefix} web app"

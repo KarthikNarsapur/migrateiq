@@ -96,24 +96,140 @@ def test_deploy_workflow_permissions_are_minimal_and_oidc_only() -> None:
     assert not re.search(r"(contents|packages|actions|pull-requests|issues): write", text)
     assert "concurrency:" in text and "cancel-in-progress: false" in text
     assert "if: ${{ github.ref == 'refs/heads/main' }}" in text
-    for secret in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "secrets."):
+    for secret in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
         assert secret not in text
+    # The only secret is the Cloudflare Pages token. AWS has none: OIDC only.
+    assert set(re.findall(r"secrets\.(\w+)", text)) == {"CLOUDFLARE_API_TOKEN"}
     assert "vars.AWS_APPLY_ROLE_ARN" in text
     # No `environment:` key: the apply role trusts the branch subject only.
     assert not re.search(r"^\s+environment:", text, re.MULTILINE)
 
 
+THIRD_PARTY = re.compile(r"npm |npx |wrangler|pip |setup-python|setup-node|package_lambda\.py")
+
+
 def test_jobs_that_run_third_party_build_code_have_no_id_token() -> None:
     jobs = _jobs()
-    assert set(jobs) == {"build", "deploy"}
+    assert set(jobs) == {"build", "prepare-web", "deploy", "publish-web"}
     for name, job in jobs.items():
-        runs_build_code = bool(re.search(r"npm (ci|run)|package_lambda\.py|pip install", job))
+        runs_build_code = bool(
+            re.search(r"npm (ci|run)|package_lambda\.py|pip install|npx |wrangler", job)
+        )
         has_token = "id-token: write" in job
         assert not (runs_build_code and has_token), f"{name}: build code with an OIDC token"
     assert "id-token" not in jobs["build"]
     assert "id-token: write" in jobs["deploy"] and "contents: read" in jobs["deploy"]
-    assert "needs: build" in jobs["deploy"]
-    assert not re.search(r"npm |pip |setup-python|setup-node", jobs["deploy"])
+    assert "needs: [build, prepare-web]" in jobs["deploy"]
+    assert not THIRD_PARTY.search(jobs["deploy"])
+
+
+def test_only_id_token_free_jobs_hold_the_cloudflare_token_and_only_publish_runs_wrangler() -> None:
+    jobs = _jobs()
+    for name, job in jobs.items():
+        holds_cloudflare = "secrets.CLOUDFLARE_API_TOKEN" in job or "CLOUDFLARE_API_TOKEN" in job
+        if "id-token" in job:
+            assert not holds_cloudflare, f"{name}: OIDC token job sees the Cloudflare token"
+            assert "CLOUDFLARE" not in job.replace("vars.CLOUDFLARE_ACCOUNT_ID", ""), name
+            assert "pages deploy" not in job and "wrangler" not in job, name
+        if holds_cloudflare:
+            assert "id-token" not in job, name
+            assert "contents: read" in job, name
+    assert set(n for n, j in jobs.items() if "secrets.CLOUDFLARE_API_TOKEN" in j) == {
+        "prepare-web",
+        "publish-web",
+    }
+    assert [n for n, j in jobs.items() if "wrangler@" in j] == ["publish-web"]
+    for name in ("prepare-web", "publish-web"):
+        assert "actions/checkout@" not in jobs[name], f"{name}: no repository code needed"
+        assert re.search(r"permissions:\n\s+contents: read", jobs[name]), name
+    # Only the steps that call Cloudflare get the token, never the job as a whole.
+    for name in ("prepare-web", "publish-web"):
+        job_env = re.search(r"\n    env:\n((?:      .*\n)+)", jobs[name])
+        assert "CLOUDFLARE_API_TOKEN" not in (job_env.group(1) if job_env else ""), name
+
+
+def test_cloudflare_token_is_never_printed_or_put_on_a_command_line() -> None:
+    text = DEPLOY.read_text(encoding="utf-8")
+    code = re.sub(r"[ \t]+#[^\n]*", "", _code(DEPLOY))
+    assert "set -x" not in text and "::add-mask::" not in text
+    expansions = [ln for ln in code.splitlines() if re.search(r"\$\{?CLOUDFLARE_API_TOKEN", ln)]
+    assert expansions, "the token is used"
+    for line in expansions:
+        allowed = (
+            r'\[ -z "\$\{CLOUDFLARE_API_TOKEN:-\}" \]'  # presence check
+            r'|=~|printf .header = "Authorization: Bearer %s"'  # shape check; curl stdin
+        )
+        assert re.search(allowed, line), line
+        assert not re.search(r"\b(echo|cat|tee)\b|GITHUB_(STEP_SUMMARY|OUTPUT|ENV)", line), line
+    # curl reads the header from stdin; wrangler reads the environment.
+    assert "--config -" in code
+    assert not re.search(r"curl[^\n]*(Authorization|CLOUDFLARE_API_TOKEN)", code)
+    assert not re.search(r"--(api-)?token", code)
+    # No expression is interpolated into a shell script.
+    for step in re.findall(r"\n        run: \|\n((?:          .*\n|\n)+)", code):
+        assert "${{" not in step, step[:80]
+
+
+def test_pages_publish_verifies_both_hashes_and_the_site_layout_before_wrangler_runs() -> None:
+    job = _jobs()["publish-web"]
+    assert job.index("sha256sum -c") < job.index("wrangler@")
+    assert (
+        "needs.build.outputs.frontend_sha256" in job
+        and "needs.deploy.outputs.web_config_sha256" in job
+    )
+    assert "web-config.tar" in job and "frontend-dist.tar" in job
+    # Nothing that changes what Pages runs or sends may ride in the build output.
+    assert "! -name index.html ! -name assets" in job
+    assert "! -type f ! -type d" in job
+    assert '"_headers _redirects config.json "' in job
+    assert "--branch main" in job and "--project-name" in job
+    assert "WRANGLER_SEND_METRICS" in job
+    assert re.search(r'WRANGLER_VERSION: "\d+\.\d+\.\d+"', DEPLOY.read_text(encoding="utf-8"))
+    assert "wrangler@${WRANGLER_VERSION}" in job
+
+
+def test_deploy_hands_publish_only_validated_non_secret_files() -> None:
+    deploy = _jobs()["deploy"]
+    render = deploy[deploy.index("name: Render Pages config and headers") :]
+    assert render.index("validate_frontend_config.py") < render.index("render_pages_headers.py")
+    assert "tar -C" in render and "_headers _redirects config.json" in render
+    assert "sha256=$(sha256sum" in render
+    assert "web_config_sha256: ${{ steps.web_config.outputs.sha256 }}" in deploy
+    assert "retention-days: 1" in deploy[deploy.index("Upload Pages config") :]
+    for line in render.splitlines():
+        assert "GITHUB_STEP_SUMMARY" not in line, "the config must not reach the job summary"
+    assert "TOKEN" not in render and "secrets." not in render
+
+
+def test_missing_cloudflare_settings_skip_publishing_without_failing_the_aws_apply() -> None:
+    jobs = _jobs()
+    prep = jobs["prepare-web"]
+    assert "Cloudflare Pages publishing skipped" in prep and "::notice::" in prep
+    assert 'if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]' in prep
+    skip = prep[prep.index('if [ -z "${CLOUDFLARE_API_TOKEN:-}"') :]
+    skip = skip[: skip.index("fi\n") + 3]
+    assert "exit 0" in skip and "exit 1" not in skip
+    assert 'emit "$explicit" false' in skip
+    # deploy waits for prepare-web (which succeeds when skipping) and never for publish-web.
+    assert "publish-web" not in jobs["deploy"]
+    assert "needs.prepare-web.outputs.publish == 'true'" in jobs["publish-web"]
+    assert "needs.deploy.outputs.web_config_sha256 != ''" in jobs["publish-web"]
+
+
+def test_pages_origin_is_read_from_the_api_validated_and_passed_as_terraform_input() -> None:
+    prep = _jobs()["prepare-web"]
+    assert "/pages/projects" in prep and "production_branch" in prep
+    assert "jq -r '.result.subdomain // empty'" in prep
+    assert r"\.pages\.dev$" in prep
+    assert "--proto '=https' --tlsv1.2" in prep
+    assert "CLOUDFLARE_ACCOUNT_ID" in prep and r"^[0-9a-f]{32}$" in prep
+    assert re.search(r"\^\[A-Za-z0-9_-\]\{20,128\}\$", prep), (
+        "the token shape is checked before use"
+    )
+    assert 'origin="${explicit:-https://${subdomain}}"' in prep
+    assert "WEB_APP_ORIGIN_VAR" in prep  # explicit override, for a custom domain later
+    deploy = DEPLOY.read_text(encoding="utf-8")
+    assert '"-var=web_app_origin=${origin}"' in deploy
 
 
 def test_deploy_verifies_the_build_output_before_assuming_the_role() -> None:
@@ -181,20 +297,54 @@ def test_runtime_config_is_validated_uploaded_uncached_and_never_summarised() ->
     assert 'echo "$env_json"' not in publish and "cat config.json" not in publish
 
 
-def test_allowed_origin_is_read_from_state_validated_and_passed_in_both_workflows() -> None:
+ORIGIN_RE = r"^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+
+
+def test_web_origin_input_is_validated_and_passed_in_both_workflows() -> None:
     for path in (DEPLOY, WORKFLOWS / "terraform-plan.yml"):
         text = path.read_text(encoding="utf-8")
-        assert "terraform output -raw web_app_origin" in text, path.name
-        assert '[[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]' in text, path.name
-        assert '"-var=allowed_origin=${origin}"' in text, path.name
-        # The origin is a public CloudFront domain, not a secret: it is not
-        # add-masked (semgrep unsafe-add-mask), only redacted in the summary.
-        assert "::add-mask::${origin}" not in text, path.name
+        assert f'[[ "$origin" =~ {ORIGIN_RE} ]]' in text, path.name
+        assert '"-var=web_app_origin=${origin}"' in text, path.name
+        # The origin is a public domain, not a secret: it is not add-masked (semgrep
+        # unsafe-add-mask), only redacted in the summary.
+        assert "::add-mask::" not in text, path.name
         # Only passed when present: an empty origin must not be forwarded.
         assert 'if [ -n "$origin" ]' in text, path.name
-        assert "cloudfront\\.net#https://<web-origin>" in text, "summary masks the origin"
+        assert "cloudfront\\.net|pages\\.dev)#https://<web-origin>" in text, (
+            "summary masks the origin"
+        )
+        # The state read is a fallback for CloudFront and for a missing explicit origin.
+        assert "terraform output -raw web_app_origin" in text, path.name
+        assert '"-var=enable_cloudfront=true"' in text, path.name
+        assert "WEB_HOSTING" in text and "cloudflare-pages | cloudfront" in text, path.name
+        # The CloudFront-only path keeps its old input; nothing else uses allowed_origin.
+        assert text.count('"-var=allowed_origin=${origin}"') == 1, path.name
     assert 'output "web_app_origin"' in (DEV / "outputs.tf").read_text(encoding="utf-8")
     assert 'variable "allowed_origin"' in (DEV / "variables.tf").read_text(encoding="utf-8")
+    assert 'variable "web_app_origin"' in (DEV / "variables.tf").read_text(encoding="utf-8")
+    # The plan workflow holds an OIDC token, so it reads the origin from a variable or state.
+    assert "CLOUDFLARE" not in (WORKFLOWS / "terraform-plan.yml").read_text(encoding="utf-8")
+
+
+def test_cloudfront_is_planned_only_when_hosting_says_so() -> None:
+    for path in (DEPLOY, WORKFLOWS / "terraform-plan.yml"):
+        text = path.read_text(encoding="utf-8")
+        gate = text.index('"-var=enable_cloudfront=true"')
+        assert 'if [ "$WEB_HOSTING" = "cloudfront" ]; then' in text[gate - 120 : gate] or (
+            'if [ "$hosting" = "cloudfront" ]; then' in text[gate - 120 : gate]
+        ), path.name
+        assert "enable_cloudfront=false" not in text
+
+
+def test_the_s3_publish_runs_only_for_cloudfront_hosting() -> None:
+    deploy = _jobs()["deploy"]
+    step = deploy[deploy.index("name: Publish frontend to S3") :]
+    cond = step[: step.index("run:")]
+    assert "needs.prepare-web.outputs.hosting == 'cloudfront'" in cond
+    render = deploy[deploy.index("name: Render Pages config and headers") :]
+    assert (
+        "needs.prepare-web.outputs.hosting == 'cloudflare-pages'" in render[: render.index("run:")]
+    )
 
 
 def test_the_origin_is_read_before_the_deploy_plan_and_never_hardcoded() -> None:
@@ -202,7 +352,8 @@ def test_the_origin_is_read_before_the_deploy_plan_and_never_hardcoded() -> None
     assert text.index("terraform output -raw web_app_origin") < text.index(
         "terraform plan -input=false -no-color -out=tfplan"
     )
-    assert not re.search(r"allowed_origin=https?://", text)
+    assert not re.search(r"(allowed_origin|web_app_origin)=https?://", text)
+    assert not re.search(r"\b[a-z0-9-]+\.pages\.dev\b(?!\$|\\)", text.replace("pages\\.dev", ""))
 
 
 def test_the_origin_check_accepts_only_a_bare_https_origin() -> None:
@@ -210,10 +361,15 @@ def test_the_origin_check_accepts_only_a_bare_https_origin() -> None:
 
     # The same test the workflows use. Bash anchors to the whole string, so a value with a
     # second line cannot slip through the way it would with grep.
-    script = '[[ "$1" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]'
+    script = f'[[ "$1" =~ {ORIGIN_RE} ]]'
     for value, ok in (
         ("https://d123.cloudfront.net", True),
         ("https://app.example.com", True),
+        ("https://migrateiq-dev.pages.dev", True),
+        ("https://A.example.com", False),
+        ("https://-a.example.com", False),
+        ("https://a.example.com.", False),
+        ("https://localhost", False),
         ("http://d123.cloudfront.net", False),
         ("https://d123.cloudfront.net/", False),
         ("https://d123.cloudfront.net/path", False),

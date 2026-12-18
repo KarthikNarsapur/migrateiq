@@ -1,7 +1,8 @@
 # MigrateIQ frontend (T1-5)
 
-React + Vite + TypeScript single-page app. Static build output only (`dist/`), served from the
-private web bucket through CloudFront (`infra/modules/web`).
+React + Vite + TypeScript single-page app. Static build output only (`dist/`), served from
+Cloudflare Pages (dev now) or from CloudFront with a private S3 bucket (`infra/modules/web`); see
+`docs/web-hosting.md`.
 
 ```
 npm ci --ignore-scripts
@@ -40,8 +41,8 @@ API Gateway error responses). React escapes all text; there is no
 - The app checks `iss`, `aud`, `token_use`, `exp`, `iat` and `nonce` for the user experience only.
   It does not verify the signature: API Gateway does, and the backend reads the verified claims.
 - On the callback, the URL is captured and the address bar replaced with `/` **before** the code
-  exchange, so the code never stays in history or the address bar. `index.html` and CloudFront
-  both send `Referrer-Policy: no-referrer`.
+  exchange, so the code never stays in history or the address bar. `index.html` and the web host
+  (CloudFront or Cloudflare Pages) both send `Referrer-Policy: no-referrer`.
 - **Tokens live in module memory only** (`src/auth/tokenStore.ts`). Nothing is written to
   localStorage, cookies or IndexedDB. A reload or an expired token means signing in again (the
   managed login keeps its own session). sessionStorage holds one record during the redirect round
@@ -58,8 +59,8 @@ Two sources, one strict validator (`src/config.ts`):
   so the values cannot be baked in at build time. At startup the app fetches `/config.json` from
   its own origin (`cache: "no-store"`, `credentials: "omit"`; covered by `connect-src 'self'`).
   The deploy workflow writes it from `terraform output -json frontend_build_env` in
-  `infra/envs/dev` (upload it with `Content-Type: application/json`; CloudFront answers a missing
-  file with `index.html`, which the app rejects by its type). Exactly these keys, all strings:
+  `infra/envs/dev` (served with `Content-Type: application/json`; CloudFront and Cloudflare Pages both answer a
+  missing file with `index.html`, which the app rejects by its type). Exactly these keys, all strings:
   `apiBaseUrl`, `cognitoDomain`, `clientId`, `userPoolId`, `region`, `redirectUri`, `logoutUri`,
   `uploadOrigin`, `reportsOrigin`. Unknown or missing keys, `http` URLs, and a `redirectUri` or
   `logoutUri` on another origin than the page are refused.
@@ -83,9 +84,11 @@ A missing or invalid configuration shows a configuration error page; the app doe
 
 ## CSP (CLAUDE.md rule 10)
 
-The policy CloudFront sends (`infra/modules/web/cloudfront.tf`) is the source of truth:
+The policy is defined once, in `infra/modules/web/security_headers.json`, and read by the CloudFront
+response headers policy (`cloudfront.tf`) and by `scripts/render_pages_headers.py`, which renders the
+Cloudflare Pages `_headers` file. It is the source of truth:
 `script-src 'self'`, `style-src 'self'`, no `unsafe-*`, and `connect-src 'self'` plus the API,
-upload and Cognito origins. `tests/csp.test.ts` parses that policy, checks the dev wiring, runs a
+upload and Cognito origins. `tests/csp.test.ts` reads that file, checks the dev wiring, runs a
 production build into a temporary directory and asserts that `index.html` has no inline script,
 style or event handler and loads nothing from another origin, and that the bundle has no `eval`.
 
@@ -96,15 +99,17 @@ The bootstrap stack grants the apply role what these need, so they are on by def
 - **Managed login domain.** The prefix is derived as `<name_prefix>-<first 8 hex of
   sha256(account ID)>`: globally unique, no account ID in code, and hex cannot spell `aws`,
   `amazon` or `cognito`. `cognito_domain_prefix` overrides it (`""` turns the domain and the
-  client's OAuth flow off). The client's callback and logout URLs are the CloudFront origin's
-  `/auth/callback` and `/`.
+  client's OAuth flow off). The client's callback and logout URLs are the app origin's
+  `/auth/callback` and `/` (`web_app_origin`, else the CloudFront origin; with neither, OAuth stays off).
 - **Uploads bucket CORS** (`enable_upload_cors`): POST from the app origin only.
 - **Worker event source mapping** (`enable_worker_event_source_mapping`): without it the queue is
   never consumed.
 
-The deploy workflow passes `allowed_origin` (the API's CORS origin, which must equal
-`web_app_origin`; it cannot be wired inside Terraform without a dependency cycle) and writes
-`config.json` from `frontend_build_env` through `scripts/validate_frontend_config.py`.
+The deploy workflow passes `web_app_origin` (the Cloudflare Pages address; it is also the API's CORS
+origin) or, with CloudFront, `allowed_origin` read from state (the module origin cannot be wired to
+the API without a dependency cycle), and writes `config.json` from `frontend_build_env` through
+`scripts/validate_frontend_config.py`. On Pages it also renders `_headers` and `_redirects`
+(`scripts/render_pages_headers.py`); see `docs/web-hosting.md`.
 `frontend_build_env` never emits null: a missing or switched-off piece is an empty string, which
 the validator accepts and the app answers with its configuration error page.
 
