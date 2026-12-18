@@ -25,6 +25,22 @@ function percent(value: Value): string {
   return `${String(value)}%`;
 }
 
+const SP_UNAVAILABLE_REASON =
+  "AWS publishes Savings Plan rates outside the Price List API; they are not included";
+const NOT_AVAILABLE = "Not available";
+
+/**
+ * Savings Plan figures exist only when every priced server has a rate. The backend withholds them
+ * otherwise; results stored by earlier versions may still carry on-demand numbers under the
+ * Savings Plan names, so a count of servers without a rate also suppresses them here.
+ */
+function savingsPlanAvailable(tco: Readonly<Record<string, Cell>>): boolean {
+  if (tco.savings_plan_available === false) return false;
+  const without = tco.servers_without_sp_rate;
+  if (typeof without === "number" && without > 0) return false;
+  return typeof tco.aws_one_year_sp_monthly === "string" || typeof tco.aws_one_year_sp_monthly === "number";
+}
+
 const TCO_ROWS: ReadonlyArray<readonly [string, string, "money" | "percent"]> = [
   ["Current monthly cost", "current_monthly", "money"],
   ["AWS on-demand, monthly", "aws_on_demand_monthly", "money"],
@@ -43,6 +59,7 @@ const SUMMARY_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["Servers not sized", "servers_unsized"],
   ["Sized on allocated capacity", "servers_sized_on_allocated"],
   ["Low confidence", "low_confidence"],
+  ["Servers without a Savings Plan rate", "servers_without_sp_rate"],
   ["Complete", "is_complete"],
 ];
 
@@ -58,6 +75,7 @@ export function ResultsView({
   const [page, setPage] = useState(0);
   const [downloading, setDownloading] = useState<ReportFormat | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const spAvailable = savingsPlanAvailable(result.tco);
   const currency = typeof result.tco.currency === "string" ? result.tco.currency : "USD";
   const pages = Math.max(1, Math.ceil(result.servers.length / PAGE_SIZE));
   const visible = result.servers.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
@@ -66,7 +84,7 @@ export function ResultsView({
     setError(null);
     setDownloading(format);
     try {
-      // downloadReport opens its window before its first await, inside this click's user gesture.
+      // Same tab: the attachment response downloads without unloading the page or the session.
       await downloadReport(() => getReportLink(config, assessmentId, format));
     } catch (caught) {
       setError(caught);
@@ -95,11 +113,18 @@ export function ResultsView({
           {TCO_ROWS.map(([label, key, kind]) => (
             <tr key={key}>
               <th scope="row">{label}</th>
-              <td>{kind === "money" ? money(result.tco[key], currency) : percent(result.tco[key])}</td>
+              <td>
+                {key.includes("_sp_") && !spAvailable
+                  ? NOT_AVAILABLE
+                  : kind === "money"
+                    ? money(result.tco[key], currency)
+                    : percent(result.tco[key])}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
+      {!spAvailable && <p className="muted">Savings Plan figures: {SP_UNAVAILABLE_REASON}.</p>}
 
       <h3>Summary</h3>
       <table>
@@ -141,7 +166,7 @@ export function ResultsView({
                 <td>{text(server.instance_type)}</td>
                 <td>{text(server.confidence)}</td>
                 <td>{money(server.on_demand_monthly, currency)}</td>
-                <td>{money(server.one_year_sp_monthly, currency)}</td>
+                <td>{spAvailable ? money(server.one_year_sp_monthly, currency) : NOT_AVAILABLE}</td>
                 <td>{text(server.notes)}</td>
               </tr>
             ))}

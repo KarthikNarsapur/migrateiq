@@ -177,7 +177,9 @@ def _tco_document(tco: TcoResult) -> dict[str, Any]:
     return document
 
 
-def _server_document(server: inventory.Server, sizing: ServerSizing) -> dict[str, Any]:
+def _server_document(
+    server: inventory.Server, sizing: ServerSizing, *, savings_plan_available: bool
+) -> dict[str, Any]:
     on_demand = sizing.compute_on_demand_monthly
     savings = sizing.compute_savings_plan_monthly
     return {
@@ -198,9 +200,11 @@ def _server_document(server: inventory.Server, sizing: ServerSizing) -> dict[str
         "on_demand_monthly": None
         if on_demand is None
         else _money(on_demand + sizing.storage_monthly),
+        # Never an on-demand figure under the Savings Plan name; absent unless the whole
+        # estimate has a Savings Plan figure (core/tco.py).
         "one_year_sp_monthly": None
-        if on_demand is None
-        else _money((savings if savings is not None else on_demand) + sizing.storage_monthly),
+        if on_demand is None or savings is None or not savings_plan_available
+        else _money(savings + sizing.storage_monthly),
         "storage_monthly": _money(sizing.storage_monthly),
     }
 
@@ -216,7 +220,7 @@ def result_document(
         "assessment_id": assessment_id,
         "tco": _tco_document(tco),
         "servers": [
-            _server_document(server, sizing)
+            _server_document(server, sizing, savings_plan_available=tco.savings_plan_available)
             for server, sizing in zip(servers, report.results, strict=True)
         ],
     }

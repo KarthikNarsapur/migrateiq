@@ -10,9 +10,12 @@ from migrateiq.core.pricing import JsonPricingProvider
 from migrateiq.core.sizing import size_servers
 from migrateiq.core.tco import (
     MAX_MONTHLY_COST,
+    SP_TCO_FIELDS,
+    SP_UNAVAILABLE_REASON,
     InvalidCostError,
     compute_tco,
     parse_monthly_cost,
+    suppress_unavailable_savings_plan,
 )
 from pricing_stub import StaticProvider
 from test_sizing import LINUX, server
@@ -80,11 +83,72 @@ class TestArithmetic:
         assert result.saving_on_demand_monthly == Decimal("500.00")
         assert result.servers_total == 0
 
-    def test_a_missing_savings_plan_rate_falls_back_to_on_demand_and_says_so(self) -> None:
+    def test_all_servers_lacking_a_rate_gives_no_savings_plan_figures(self) -> None:
         provider = StaticProvider(savings_plan=False)
         result = compute_tco("400", report_for(provider, server(8, 32, 50, 50)))
-        assert result.aws_one_year_sp_monthly == result.aws_on_demand_monthly
+        assert result.savings_plan_available is False
+        assert result.savings_plan_unavailable_reason == SP_UNAVAILABLE_REASON
+        for name in SP_TCO_FIELDS:
+            assert getattr(result, name) is None, name
         assert result.servers_without_sp_rate == 1
+        # On-demand numbers are untouched.
+        assert result.aws_on_demand_monthly == Decimal("290.32")
+        assert result.saving_on_demand_pct == Decimal("27.42")
+
+    def test_a_mixed_estate_gives_no_savings_plan_figures(self) -> None:
+        provider = StaticProvider(no_savings_plan_for=["m.2xlarge"])
+        report = report_for(
+            provider, server(8, 32, 50, 50, name="a"), server(2, 4, 50, 50, name="b")
+        )
+        without = sum(r.compute_savings_plan_monthly is None for r in report.results)
+        assert 0 < without < 2
+        result = compute_tco("400", report)
+        assert result.savings_plan_available is False
+        assert all(getattr(result, name) is None for name in SP_TCO_FIELDS)
+        assert result.servers_without_sp_rate == without
+
+    def test_all_servers_with_a_rate_keeps_the_figures(self, provider: StaticProvider) -> None:
+        result = compute_tco("400", report_for(provider, server(8, 32, 50, 50)))
+        assert result.savings_plan_available is True
+        assert result.savings_plan_unavailable_reason is None
+        assert result.servers_without_sp_rate == 0
+
+    def test_unsized_servers_do_not_count_as_lacking_a_rate(self, provider: StaticProvider) -> None:
+        result = compute_tco(
+            "400",
+            report_for(provider, server(8, 32, 50, 50), server(512, 512, None, None, name="huge")),
+        )
+        assert result.savings_plan_available is True
+
+    def test_customer_presentable_is_unchanged(self) -> None:
+        provider = StaticProvider(savings_plan=False)
+        report = report_for(provider, server(8, 32, 50, 50))
+        assert compute_tco("400", report).customer_presentable is report.presentable
+
+
+class TestStoredResults:
+    def test_legacy_stored_figures_are_suppressed(self) -> None:
+        tco = {
+            "servers_without_sp_rate": 8,
+            "aws_one_year_sp_monthly": "932.41",
+            "saving_one_year_sp_pct": "81.35",
+        }
+        clean, servers = suppress_unavailable_savings_plan(
+            tco, [{"name": "a", "one_year_sp_monthly": "5.00"}]
+        )
+        assert clean["aws_one_year_sp_monthly"] is None
+        assert clean["saving_one_year_sp_pct"] is None
+        assert clean["savings_plan_available"] is False
+        assert clean["servers_without_sp_rate"] == 8
+        assert servers[0]["one_year_sp_monthly"] is None
+        assert tco["aws_one_year_sp_monthly"] == "932.41"  # the input is not mutated
+
+    def test_stored_results_with_every_rate_are_unchanged(self) -> None:
+        tco = {"servers_without_sp_rate": 0, "aws_one_year_sp_monthly": "322.65"}
+        clean, servers = suppress_unavailable_savings_plan(tco, [{"one_year_sp_monthly": "1"}])
+        assert clean["aws_one_year_sp_monthly"] == "322.65"
+        assert clean["savings_plan_available"] is True
+        assert servers == [{"one_year_sp_monthly": "1"}]
 
     def test_money_is_always_decimal(self, provider: StaticProvider) -> None:
         result = compute_tco("400", report_for(provider, server()))

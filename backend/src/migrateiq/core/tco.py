@@ -11,8 +11,10 @@ customer. `customer_presentable` is true only for the real AWS Price List source
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from migrateiq.core.sizing import ServerSizing, SizingReport, SizingStatus
 
@@ -22,6 +24,18 @@ _CENT = Decimal("0.01")
 _HUNDRED = Decimal(100)
 _STRING_COST = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", re.ASCII)
 _MAX_DECIMAL_PLACES = 6
+
+SP_UNAVAILABLE_REASON = (
+    "AWS publishes Savings Plan rates outside the Price List API; they are not included"
+)
+# Fields that carry a Savings Plan figure. Absent (None) whenever any priced server lacks a rate.
+SP_TCO_FIELDS = (
+    "aws_one_year_sp_monthly",
+    "saving_one_year_sp_monthly",
+    "saving_one_year_sp_pct",
+    "saving_one_year_sp_annual",
+    "cheaper_on_aws_one_year_sp",
+)
 
 
 class InvalidCostError(ValueError):
@@ -60,15 +74,15 @@ def parse_monthly_cost(value: object) -> Decimal:
 class TcoResult:
     current_monthly: Decimal
     aws_on_demand_monthly: Decimal
-    aws_one_year_sp_monthly: Decimal
+    aws_one_year_sp_monthly: Decimal | None
     saving_on_demand_monthly: Decimal
-    saving_one_year_sp_monthly: Decimal
+    saving_one_year_sp_monthly: Decimal | None
     saving_on_demand_pct: Decimal | None
     saving_one_year_sp_pct: Decimal | None
     saving_on_demand_annual: Decimal
-    saving_one_year_sp_annual: Decimal
+    saving_one_year_sp_annual: Decimal | None
     cheaper_on_aws_on_demand: bool
-    cheaper_on_aws_one_year_sp: bool
+    cheaper_on_aws_one_year_sp: bool | None
     servers_total: int
     servers_priced: int
     servers_unsized: int
@@ -79,6 +93,8 @@ class TcoResult:
     is_complete: bool
     pricing_source: str
     customer_presentable: bool
+    savings_plan_available: bool
+    savings_plan_unavailable_reason: str | None
     currency: str = CURRENCY
 
 
@@ -119,14 +135,16 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
             flagged_od += server_od
         if result.compute_savings_plan_monthly is None:
             without_sp += 1
-            sp_total += server_od
         else:
             sp_total += result.compute_savings_plan_monthly + result.storage_monthly
 
     od = _cents(od_total)
-    sp = _cents(sp_total)
+    # A Savings Plan total is only honest when every priced server has a rate. Otherwise there is
+    # no figure at all: never an on-demand number presented as a Savings Plan one.
+    sp_available = without_sp == 0
+    sp = _cents(sp_total) if sp_available else None
     saving_od = current - od
-    saving_sp = current - sp
+    saving_sp = None if sp is None else current - sp
     share = None if od_total == 0 else _percentage(flagged_od, od_total)
 
     return TcoResult(
@@ -136,11 +154,11 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         saving_on_demand_monthly=saving_od,
         saving_one_year_sp_monthly=saving_sp,
         saving_on_demand_pct=_percentage(saving_od, current),
-        saving_one_year_sp_pct=_percentage(saving_sp, current),
+        saving_one_year_sp_pct=None if saving_sp is None else _percentage(saving_sp, current),
         saving_on_demand_annual=saving_od * 12,
-        saving_one_year_sp_annual=saving_sp * 12,
+        saving_one_year_sp_annual=None if saving_sp is None else saving_sp * 12,
         cheaper_on_aws_on_demand=saving_od > 0,
-        cheaper_on_aws_one_year_sp=saving_sp > 0,
+        cheaper_on_aws_one_year_sp=None if saving_sp is None else saving_sp > 0,
         servers_total=len(report.results),
         servers_priced=priced,
         servers_unsized=unsized,
@@ -151,4 +169,29 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         is_complete=unsized == 0,
         pricing_source=report.pricing_source,
         customer_presentable=report.presentable,
+        savings_plan_available=sp_available,
+        savings_plan_unavailable_reason=None if sp_available else SP_UNAVAILABLE_REASON,
     )
+
+
+def suppress_unavailable_savings_plan(
+    tco: Mapping[str, Any], servers: Sequence[Any]
+) -> tuple[dict[str, Any], list[Any]]:
+    """Copies of a stored result with every Savings Plan figure removed when any priced server
+    had no rate. Results stored before the figures were withheld carry on-demand numbers under
+    the Savings Plan names; this keeps them from ever being shown. Other results pass unchanged.
+    """
+    without = tco.get("servers_without_sp_rate")
+    clean_tco = dict(tco)
+    if isinstance(without, bool) or not isinstance(without, int) or without <= 0:
+        clean_tco.setdefault("savings_plan_available", True)
+        clean_tco.setdefault("savings_plan_unavailable_reason", None)
+        return clean_tco, list(servers)
+    for name in SP_TCO_FIELDS:
+        clean_tco[name] = None
+    clean_tco["savings_plan_available"] = False
+    clean_tco["savings_plan_unavailable_reason"] = SP_UNAVAILABLE_REASON
+    clean_servers = [
+        {**s, "one_year_sp_monthly": None} if isinstance(s, Mapping) else s for s in servers
+    ]
+    return clean_tco, clean_servers

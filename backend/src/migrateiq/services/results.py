@@ -28,6 +28,7 @@ from migrateiq.common.tenancy import (
     TenantRepository,
 )
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
+from migrateiq.core.tco import suppress_unavailable_savings_plan
 from migrateiq.services.models import (
     MAX_RESULT_BYTES,
     AssessmentStatus,
@@ -126,6 +127,9 @@ def get_assessment(
         raise InternalError("result_corrupt")
     if not _presentable(tco.get("customer_presentable"), tco.get("pricing_source")):
         raise ServiceUnavailableError("result_not_customer_presentable")
+    # Results stored before Savings Plan figures were withheld may hold on-demand numbers under
+    # the Savings Plan names; they are never returned.
+    tco, servers = suppress_unavailable_savings_plan(tco, servers)
 
     return Outcome(
         200,

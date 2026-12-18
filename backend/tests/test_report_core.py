@@ -280,6 +280,87 @@ class TestCsv:
         )
 
 
+class TestSavingsPlanUnavailable:
+    """Servers without a Savings Plan rate: no Savings Plan figure anywhere, only the reason."""
+
+    REASON = "AWS publishes Savings Plan rates outside the Price List API"
+    SP_LABELS = (
+        "AWS monthly cost, 1-year Compute Savings Plan",
+        "Monthly saving, 1-year Savings Plan",
+        "Annual saving, 1-year Savings Plan",
+        "Saving, 1-year Savings Plan",
+    )
+
+    def _unavailable(self) -> dict[str, Any]:
+        return document(
+            [server_doc(f"s{n}", one_year_sp_monthly=None) for n in range(2)],
+            aws_one_year_sp_monthly=None,
+            saving_one_year_sp_monthly=None,
+            saving_one_year_sp_pct=None,
+            saving_one_year_sp_annual=None,
+            cheaper_on_aws_one_year_sp=None,
+            savings_plan_available=False,
+            servers_without_sp_rate=2,
+        )
+
+    def _legacy(self) -> dict[str, Any]:
+        """Stored earlier: on-demand numbers sitting under the Savings Plan names."""
+        return document(
+            [server_doc(f"s{n}", one_year_sp_monthly="123.45") for n in range(2)],
+            aws_one_year_sp_monthly="777.77",
+            saving_one_year_sp_monthly="222.23",
+            saving_one_year_sp_pct="22.22",
+            saving_one_year_sp_annual="2666.76",
+            servers_without_sp_rate=2,
+        )
+
+    @pytest.mark.parametrize("make", ["_unavailable", "_legacy"])
+    def test_csv_says_not_available_and_shows_no_figure(self, make: str) -> None:
+        cells = csv_cells(build_csv(getattr(self, make)(), generated_at=GENERATED_AT))
+        values = {row[0]: row[1] for row in cells if len(row) == 2}
+        for label in self.SP_LABELS:
+            assert values[label] == "Not available", label
+        assert self.REASON in values["Savings Plan figures: not available"]
+        assert values["Servers without a Savings Plan rate"] == "2"
+        flat = "".join(cell for row in cells for cell in row)
+        for figure in ("777.77", "222.23", "22.22", "2666.76", "123.45", "322.65"):
+            assert figure not in flat
+        header = next(row for row in cells if "1-year Savings Plan monthly" in row)
+        column = header.index("1-year Savings Plan monthly")
+        rows = [row for row in cells if row[:1] in (["s0"], ["s1"])]
+        assert rows and all(row[column] == "Not available" for row in rows)
+
+    @pytest.mark.parametrize("make", ["_unavailable", "_legacy"])
+    def test_pdf_says_not_available_and_shows_no_figure(self, make: str) -> None:
+        runs = pdf_text(build_pdf(getattr(self, make)(), generated_at=GENERATED_AT))
+        text = " ".join(runs)
+        assert "Not available" in runs
+        assert self.REASON in text
+        for figure in ("777.77", "222.23", "22.22", "2666.76", "123.45"):
+            assert figure not in text
+
+    def test_available_figures_are_still_shown(self) -> None:
+        doc = document()
+        values = {
+            row[0]: row[1]
+            for row in csv_cells(build_csv(doc, generated_at=GENERATED_AT))
+            if len(row) == 2
+        }
+        assert values["AWS monthly cost, 1-year Compute Savings Plan"] == "322.65 USD"
+        assert values["Saving, 1-year Savings Plan"] == "67.74 %"
+        assert "Savings Plan figures: not available" not in values
+        runs = pdf_text(build_pdf(doc, generated_at=GENERATED_AT))
+        assert "322.65 USD" in runs
+        assert "Not available" not in runs
+
+    def test_a_real_worker_document_without_rates_has_no_savings_plan_numbers(self) -> None:
+        doc = _real_document(StaticProvider(savings_plan=False))
+        assert doc["tco"]["aws_one_year_sp_monthly"] is None
+        assert doc["tco"]["savings_plan_available"] is False
+        assert all(s["one_year_sp_monthly"] is None for s in doc["servers"])
+        assert doc["tco"]["servers_without_sp_rate"] == 3
+
+
 # ---------------------------------------------------------------------------
 # PDF
 

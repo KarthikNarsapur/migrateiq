@@ -61,6 +61,7 @@ class StaticProvider:
         source: str = "test-static",
         windows: bool = True,
         savings_plan: bool = True,
+        no_savings_plan_for: Sequence[str] = (),
         extra: Sequence[tuple[str, Category, Architecture, int, float, Decimal]] = (),
         catalogue: Sequence[tuple[str, Category, Architecture, int, float]] | None = None,
     ) -> None:
@@ -68,6 +69,7 @@ class StaticProvider:
         self.region = "ap-south-1"
         self._windows = windows
         self._savings_plan = savings_plan
+        self._no_savings_plan_for = frozenset(no_savings_plan_for)
         self._types: dict[str, InstanceType] = {}
         self._hourly: dict[str, Decimal] = {}
         for name, category, arch, vcpu, memory in catalogue if catalogue is not None else CATALOGUE:
@@ -107,7 +109,11 @@ class StaticProvider:
             if not self._windows or instance.architecture is Architecture.ARM64:
                 return None
             base = base + WINDOWS_PER_VCPU_HOUR * instance.vcpu
-        savings = base * SAVINGS_PLAN_FACTOR if self._savings_plan else None
+        savings = (
+            base * SAVINGS_PLAN_FACTOR
+            if self._savings_plan and name not in self._no_savings_plan_for
+            else None
+        )
         return InstancePrice(on_demand_hourly=base, savings_plan_1yr_hourly=savings)
 
     def storage_gb_month(self) -> Decimal:

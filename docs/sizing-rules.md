@@ -81,8 +81,12 @@ A month is 730 hours.
   rejected.
 - AWS On-Demand = compute at the On-Demand rate + storage.
 - AWS one-year Savings Plan = compute at the one-year compute Savings Plan rate + storage. The
-  Savings Plan does not discount storage. If an instance has no Savings Plan rate the On-Demand
-  rate is used for it, and `servers_without_sp_rate` counts it.
+  Savings Plan does not discount storage. AWS does not publish Savings Plan rates in the Price
+  List API, so the snapshot has none. If ANY priced server has no rate, the TCO carries no Savings
+  Plan figure at all (the fields are null and `savings_plan_available` is false, with the reason
+  in `savings_plan_unavailable_reason`); an on-demand number is never shown as a Savings Plan one.
+  `servers_without_sp_rate` still counts the servers without a rate. Results stored before this
+  change are suppressed on read when that count is above zero.
 - Totals are summed unrounded, then rounded half up to cents once.
 - Savings = current - AWS, from the rounded figures. A negative value means AWS costs more.
   Percentages and annual figures are derived from the rounded figures and are `None` when the
