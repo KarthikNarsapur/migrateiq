@@ -628,3 +628,15 @@ def test_web_acl_association_covers_the_acl_and_the_api_stage_only() -> None:
     assert re.search(r"resources\s*=\s*\[local\.rest_api_stage_arn\]", set_acl.raw)
     # The remaining web ACL actions stay on the dev web ACL ARN.
     assert re.search(r"resources\s*=\s*\[local\.dev_web_acl_arn\]", st["ManageDevWebAcls"].raw)
+
+
+def test_cognito_may_be_granted_invoke_on_the_pre_token_function_only() -> None:
+    """AddPermission for a non-API-Gateway principal must stay pinned to one function."""
+    text = (BOOTSTRAP / "apply_modules.tf").read_text()
+    index = text.index('sid       = "AllowCognitoToInvokePreTokenFunction"')
+    block = text[index : text.index("\n  }\n", text.index("condition {", index))]
+    assert 'actions   = ["lambda:AddPermission", "lambda:RemovePermission"]' in block
+    assert 'function:${local.dev_prefix}-pre-token"]' in block
+    assert 'values   = ["cognito-idp.amazonaws.com"]' in block
+    assert "dev_function_arn" not in block
+    assert text.count("cognito-idp.amazonaws.com") == 1
