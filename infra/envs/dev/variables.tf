@@ -85,3 +85,9 @@ variable "enable_worker_event_source_mapping" {
   type        = bool
   default     = true
 }
+
+variable "enable_self_signup" {
+  description = "Let customers sign themselves up; each becomes its own tenant (Cognito Pre Token Generation trigger, docs/self-signup.md). Takes effect only once the Lambda package exists (lambda_artifact_bucket is set); until then the pool stays admin-create-only."
+  type        = bool
+  default     = true
+}
