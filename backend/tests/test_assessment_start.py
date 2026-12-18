@@ -475,9 +475,20 @@ class TestCurrentMonthlyCost:
             assert "7391.2" not in str(message)
 
 
+def no_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """Simulate a missing price snapshot whatever is committed (rule 13: no fallback)."""
+    from migrateiq.services import pricing_source
+
+    monkeypatch.setattr(pricing_source, "SNAPSHOT_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr(pricing_source, "_cached", None)
+
+
 class TestPricingAndBudget:
-    def test_without_a_pricing_provider_nothing_is_queued(self, api_env: Any) -> None:
+    def test_without_a_pricing_provider_nothing_is_queued(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
         """Rule 13: work that could not produce a presentable result is not accepted."""
+        no_snapshot(monkeypatch, tmp_path)
         assessment = pending_csv(api_env)
         api_env.calls.clear()
         response = start("tenant-a", assessment.assessment_id)
