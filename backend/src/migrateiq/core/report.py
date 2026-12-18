@@ -37,6 +37,7 @@ from typing import Any
 
 from migrateiq.core.inventory import MAX_ROWS
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
+from migrateiq.core.tco import SP_UNAVAILABLE_REASON, suppress_unavailable_savings_plan
 
 PDF_CONTENT_TYPE = "application/pdf"
 CSV_CONTENT_TYPE = "text/csv; charset=utf-8"
@@ -73,9 +74,10 @@ NOTE_TEXT = {
 STATUS_TEXT = {"sized": "Sized", "no_fit": "No fit", "unpriced": "Not priced"}
 
 DISCLAIMER = (
-    "Estimates use AWS public On-Demand and 1-year Compute Savings Plan prices for compute and "
-    "gp3 storage only. Licence premiums for Red Hat, SUSE and SQL Server, data transfer, backup "
-    "and support are not included. Servers that could not be sized are excluded from the totals."
+    "Estimates use AWS public On-Demand prices for compute and gp3 storage only; 1-year Compute "
+    "Savings Plan figures are shown only when every priced server has a Savings Plan rate. "
+    "Licence premiums for Red Hat, SUSE and SQL Server, data transfer, backup and support are "
+    "not included. Servers that could not be sized are excluded from the totals."
 )
 
 
@@ -224,6 +226,9 @@ def _load(document: object, generated_at: datetime) -> _Report:
         raise ReportDataError("too_many_servers")
     if not isinstance(generated_at, datetime) or generated_at.tzinfo is None:
         raise ReportDataError("generated_at_needs_a_timezone")
+    # Results stored before Savings Plan figures were withheld: never print their on-demand
+    # numbers under the Savings Plan names.
+    tco, servers = suppress_unavailable_savings_plan(tco, servers)
     return _Report(
         assessment_id=assessment_id,
         tco=tco,
@@ -242,6 +247,17 @@ def _money(value: str, currency: str) -> str:
 
 def _pct(value: str) -> str:
     return f"{value} %" if value else "n/a"
+
+
+NOT_AVAILABLE = "Not available"
+
+
+def _sp_money(value: str, currency: str) -> str:
+    return _money(value, currency) if value else NOT_AVAILABLE
+
+
+def _sp_pct(value: str) -> str:
+    return _pct(value) if value else NOT_AVAILABLE
 
 
 def _summary_rows(report: _Report) -> list[tuple[str, str]]:
@@ -267,25 +283,26 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
             "servers_sized_on_allocated",
         )
     }
-    return [
+    sp_available = bool(amount["aws_one_year_sp_monthly"])
+    rows = [
         ("Current monthly cost", _money(amount["current_monthly"], currency)),
         ("AWS monthly cost, On-Demand", _money(amount["aws_on_demand_monthly"], currency)),
         (
             "AWS monthly cost, 1-year Compute Savings Plan",
-            _money(amount["aws_one_year_sp_monthly"], currency),
+            _sp_money(amount["aws_one_year_sp_monthly"], currency),
         ),
         ("Monthly saving, On-Demand", _money(amount["saving_on_demand_monthly"], currency)),
         (
             "Monthly saving, 1-year Savings Plan",
-            _money(amount["saving_one_year_sp_monthly"], currency),
+            _sp_money(amount["saving_one_year_sp_monthly"], currency),
         ),
         ("Annual saving, On-Demand", _money(amount["saving_on_demand_annual"], currency)),
         (
             "Annual saving, 1-year Savings Plan",
-            _money(amount["saving_one_year_sp_annual"], currency),
+            _sp_money(amount["saving_one_year_sp_annual"], currency),
         ),
         ("Saving, On-Demand", _pct(amount["saving_on_demand_pct"])),
-        ("Saving, 1-year Savings Plan", _pct(amount["saving_one_year_sp_pct"])),
+        ("Saving, 1-year Savings Plan", _sp_pct(amount["saving_one_year_sp_pct"])),
         ("Servers in the inventory", amount["servers_total"]),
         ("Servers sized and priced", amount["servers_priced"]),
         ("Servers not sized", amount["servers_unsized"]),
@@ -293,6 +310,9 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
         ("Servers sized on allocated capacity", amount["servers_sized_on_allocated"]),
         ("Share of AWS cost sized on allocated capacity", _pct(amount["low_confidence_share_pct"])),
     ]
+    if not sp_available:
+        rows.insert(9, ("Savings Plan figures: not available", SP_UNAVAILABLE_REASON))
+    return rows
 
 
 def _note_text(code: str) -> str:
@@ -383,7 +403,7 @@ def _server_row(server: _Server) -> list[object]:
         server.sized_on_allocated,
         server.confidence,
         server.on_demand_monthly,
-        server.one_year_sp_monthly,
+        server.one_year_sp_monthly or NOT_AVAILABLE,
         server.storage_monthly,
         "; ".join(_note_text(code) for code in server.notes),
     ]
@@ -622,7 +642,7 @@ def _sizing_table(pages: _Pages, servers: Sequence[_Server]) -> None:
                 STATUS_TEXT.get(server.status, server.status),
                 server.confidence,
                 server.on_demand_monthly or "-",
-                server.one_year_sp_monthly or "-",
+                server.one_year_sp_monthly or "n/a",
             ],
             size,
         )
@@ -668,6 +688,8 @@ def _layout(report: _Report) -> list[list[str]]:
     _heading(pages, "Sizing")
     _sizing_table(pages, report.servers)
     _heading(pages, "Notes")
+    if report.tco.get("savings_plan_available") is False:
+        _paragraph(pages, f"Savings Plan figures are not available: {SP_UNAVAILABLE_REASON}.")
     _paragraph(pages, DISCLAIMER)
 
     total = len(pages.pages)

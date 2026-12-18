@@ -55,40 +55,40 @@ describe("parseReportLink (docs/reports.md contract)", () => {
 });
 
 describe("downloadReport", () => {
-  function fakeWindow() {
-    return { opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() } as unknown as Window & {
-      location: { replace: ReturnType<typeof vi.fn> };
-      close: ReturnType<typeof vi.fn>;
-    };
-  }
-
-  it("opens the window synchronously, cuts the opener, then sets its location", async () => {
-    const win = fakeWindow();
-    const open = vi.fn(() => win);
-    let resolve: (url: string) => void = () => undefined;
-    const pending = downloadReport(() => new Promise<string>((r) => (resolve = r)), { open, assign: vi.fn() });
-    // Before the link arrives, still inside the click's user gesture.
-    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
-    expect(win.opener).toBeNull();
-    resolve(GOOD);
-    await pending;
-    expect(win.location.replace).toHaveBeenCalledWith(GOOD);
-  });
-
-  it("closes the window when the link cannot be fetched", async () => {
-    const win = fakeWindow();
-    const failure = new Error("nope");
-    await expect(
-      downloadReport(() => Promise.reject(failure), { open: () => win, assign: vi.fn() }),
-    ).rejects.toBe(failure);
-    expect(win.close).toHaveBeenCalled();
-    expect(win.location.replace).not.toHaveBeenCalled();
-  });
-
-  it("navigates the current tab when the browser blocks the window", async () => {
+  it("navigates the current tab to the link and opens no window", async () => {
     const assign = vi.fn();
-    await downloadReport(async () => GOOD, { open: () => null, assign });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await downloadReport(async () => GOOD, { assign });
+    expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith(GOOD);
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it("does not navigate when the link cannot be fetched", async () => {
+    const assign = vi.fn();
+    const failure = new Error("nope");
+    await expect(downloadReport(() => Promise.reject(failure), { assign })).rejects.toBe(failure);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate when the link is on the wrong origin", async () => {
+    const assign = vi.fn();
+    const evil = GOOD.replace("example-reports", "attacker-bucket");
+    await expect(
+      downloadReport(async () => parseReportLink(body(evil), config, ID, "pdf"), { assign }),
+    ).rejects.toBeInstanceOf(UnexpectedResponseError);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate to a javascript: URL or another assessment's key", async () => {
+    const assign = vi.fn();
+    for (const url of ["javascript:alert(1)", GOOD.replace(ID, OTHER)]) {
+      await expect(
+        downloadReport(async () => parseReportLink(body(url), config, ID, "pdf"), { assign }),
+      ).rejects.toBeInstanceOf(UnexpectedResponseError);
+    }
+    expect(assign).not.toHaveBeenCalled();
   });
 });
 

@@ -13,7 +13,8 @@
  * The link must point at exactly the configured reports bucket origin (VITE_REPORTS_ORIGIN or
  * config.json reportsOrigin), carry no credentials, name this assessment's key for this format,
  * and be signed. A top-level navigation is not governed by the CSP's connect-src, so the bucket
- * does not need to be listed there.
+ * does not need to be listed there. form-action only restricts form submissions and the
+ * navigate-to directive was dropped from CSP 3, so neither applies to location.assign.
  */
 
 import type { AppConfig } from "../config";
@@ -82,36 +83,24 @@ export async function getReportLink(
   return parseReportLink(response.body, config, assessmentId, format);
 }
 
-export interface DownloadWindowDeps {
-  readonly open: (url: string, target: string) => Window | null;
+export interface DownloadDeps {
   readonly assign: (url: string) => void;
 }
 
-const defaultWindowDeps: DownloadWindowDeps = {
-  open: (url, target) => window.open(url, target),
+const defaultDeps: DownloadDeps = {
   assign: (url) => window.location.assign(url),
 };
 
 /**
- * Download a report without the popup blocker eating it: the new window is opened synchronously
- * inside the click handler (a user gesture), its opener link is cut, and its location is set only
- * once the link has been fetched and checked. If the browser still refuses a window, the current
- * tab navigates instead; the signed response is Content-Disposition: attachment, so the page and
- * its in-memory session stay loaded.
+ * Download a report in the current tab. The signed response is Content-Disposition: attachment,
+ * so navigating to it downloads the file without unloading the page or its in-memory session, and
+ * no blank tab is left behind. The link has already been checked by parseReportLink (configured
+ * reports origin, https, this assessment's key); if fetching it fails nothing is navigated.
  */
 export async function downloadReport(
   fetchLink: () => Promise<string>,
-  deps: DownloadWindowDeps = defaultWindowDeps,
+  deps: DownloadDeps = defaultDeps,
 ): Promise<void> {
-  const target = deps.open("about:blank", "_blank");
-  if (target !== null) target.opener = null;
-  let url: string;
-  try {
-    url = await fetchLink();
-  } catch (error) {
-    target?.close();
-    throw error;
-  }
-  if (target !== null) target.location.replace(url);
-  else deps.assign(url);
+  const url = await fetchLink();
+  deps.assign(url);
 }

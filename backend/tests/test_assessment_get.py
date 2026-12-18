@@ -43,6 +43,7 @@ def complete(
     *,
     source: str = PRICE_LIST,
     servers: int = 3,
+    savings_plan: bool = True,
 ) -> SimpleNamespace:
     """Run a real worker delivery so the stored result is exactly what production code writes."""
     provider = (
@@ -50,6 +51,7 @@ def complete(
         if source == PRICE_LIST
         else StaticProvider(source=source)
     )
+    provider._savings_plan = savings_plan
     monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: provider)
     assessment = seed_queued(env, tenant)
     put_object(env, assessment.key, to_csv([csv_row(f"srv-{n}") for n in range(servers)]))
@@ -86,6 +88,60 @@ class TestCompleted:
         assert body["tco"]["pricing_source"] == PRICE_LIST
         assert [s["name"] for s in body["servers"]] == ["srv-0", "srv-1", "srv-2"]
         assert body["servers"][0]["instance_type"]
+
+    def test_no_savings_plan_rates_means_no_savings_plan_figures(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = complete(api_env, monkeypatch, servers=3, savings_plan=False)
+        body = response_body(get("tenant-a", assessment.assessment_id))
+        tco = body["tco"]
+        assert tco["savings_plan_available"] is False
+        assert "Price List API" in tco["savings_plan_unavailable_reason"]
+        for name in (
+            "aws_one_year_sp_monthly",
+            "saving_one_year_sp_monthly",
+            "saving_one_year_sp_pct",
+            "saving_one_year_sp_annual",
+            "cheaper_on_aws_one_year_sp",
+        ):
+            assert tco[name] is None, name
+        assert tco["servers_without_sp_rate"] == 3
+        assert body["summary"]["servers_without_sp_rate"] == 3
+        assert tco["aws_on_demand_monthly"]
+        assert all(s["one_year_sp_monthly"] is None for s in body["servers"])
+
+    def test_savings_plan_figures_are_kept_when_every_server_has_a_rate(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = complete(api_env, monkeypatch, servers=2)
+        body = response_body(get("tenant-a", assessment.assessment_id))
+        assert body["tco"]["savings_plan_available"] is True
+        assert body["tco"]["aws_one_year_sp_monthly"] is not None
+        assert all(s["one_year_sp_monthly"] for s in body["servers"])
+
+    def test_a_result_stored_with_the_old_fallback_figures_is_suppressed(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = complete(api_env, monkeypatch, servers=2, savings_plan=False)
+        item = TenantRepository(api_env.table, TenantContext("tenant-a")).get_item(assessment.sk)
+        assert item is not None
+        stored = api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=item["result_key"])["Body"].read()
+        document = json.loads(stored)
+        tco = document["tco"]
+        for name in ("savings_plan_available", "savings_plan_unavailable_reason"):
+            tco.pop(name)
+        tco["aws_one_year_sp_monthly"] = tco["aws_on_demand_monthly"]
+        tco["saving_one_year_sp_pct"] = tco["saving_on_demand_pct"]
+        for entry in document["servers"]:
+            entry["one_year_sp_monthly"] = entry["on_demand_monthly"]
+        api_env.s3.put_object(
+            Bucket=REPORTS_BUCKET, Key=item["result_key"], Body=json.dumps(document).encode()
+        )
+        body = response_body(get("tenant-a", assessment.assessment_id))
+        assert body["tco"]["aws_one_year_sp_monthly"] is None
+        assert body["tco"]["saving_one_year_sp_pct"] is None
+        assert body["tco"]["savings_plan_available"] is False
+        assert all(s["one_year_sp_monthly"] is None for s in body["servers"])
 
     def test_response_headers(self, api_env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         assessment = complete(api_env, monkeypatch)

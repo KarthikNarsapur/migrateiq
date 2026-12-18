@@ -63,6 +63,12 @@ a fixed reason slug (no names or figures), marks the assessment `FAILED` (`faile
 `report_data`) on the first delivery and writes nothing. The worker's deadline is checked
 between building the PDF and the CSV.
 
+**Savings Plan figures.** When any priced server has no Savings Plan rate the CSV and PDF show
+"Not available" for every Savings Plan row and column and give the reason (AWS publishes Savings
+Plan rates outside the Price List API; they are not included), alongside the count of servers
+without a rate. Stored results from earlier runs are treated the same way when that count is
+above zero.
+
 **Figures.** Amounts are validated as `Decimal`: finite, magnitude below 10^15, no finer than
 10^-20, at most 40 characters of plain digits (an `E` exponent is allowed because
 `Decimal.normalize()` writes 10 as `1E+1`). Capacities (vCPU, GiB) are rounded half-up to two
