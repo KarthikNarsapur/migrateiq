@@ -68,6 +68,16 @@ module "auth" {
   domain_prefix = local.cognito_domain_prefix
   callback_urls = local.managed_login_enabled && local.web_origin_known ? ["${local.web_app_origin}/auth/callback"] : []
   logout_urls   = local.managed_login_enabled && local.web_origin_known ? ["${local.web_app_origin}/"] : []
+
+  # Self sign-up (docs/self-signup.md): each sign-up becomes its own tenant,
+  # assigned by the Pre Token Generation trigger. It needs the Lambda package,
+  # so without lambda_artifact_bucket (first bootstrap, before the packaging
+  # workflow has run) the pool stays admin-create-only, the safe state.
+  enable_self_signup       = var.enable_self_signup && var.lambda_artifact_bucket != ""
+  permissions_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/${var.project_prefix}-permissions-boundary"
+  lambda_artifact_bucket   = var.lambda_artifact_bucket
+  lambda_artifact_key      = var.lambda_artifact_key
+  lambda_artifact_version  = var.lambda_artifact_version
 }
 
 module "storage" {
