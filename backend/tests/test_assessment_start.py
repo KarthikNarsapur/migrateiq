@@ -467,10 +467,12 @@ class TestCurrentMonthlyCost:
         start("tenant-a", assessment.assessment_id, cost="7391.27")
         start("tenant-a", assessment.assessment_id, cost="not-a-cost-8472.19")
         assert log_capture.records
-        for secret in ("7391", "8472", "not-a-cost"):
+        # Match on the decimal point: random hex service names, correlation ids and
+        # timestamps can contain any four digits, but never "7391.2".
+        for secret in ("7391.2", "8472.1", "not-a-cost"):
             assert secret not in log_capture.text
         for message in queued_messages(api_env):
-            assert "7391" not in str(message)
+            assert "7391.2" not in str(message)
 
 
 class TestPricingAndBudget:

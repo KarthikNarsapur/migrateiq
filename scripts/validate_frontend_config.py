@@ -5,9 +5,11 @@
 
 The deploy workflow writes the result to dist/config.json, which the app loads at start-up. The
 input is the dev stack's `frontend_build_env` output. Refuses (exit 1) anything but exactly these
-keys, each a string: URL keys must be https with no path-less surprises (empty means the feature is
-off), `region` an AWS region name, `clientId` plain alphanumerics, `userPoolId` `<region>_<alphanumeric>`, `cognitoDomain` an https URL or
-a bare host name. Stdlib only. Errors name the key, never the value.
+keys, each a string. Never null: the output emits "" for a piece that is switched off or not
+created yet, and "" passes here (the app then shows its configuration error page). URL keys must
+be https; `region` an AWS region name, `clientId` plain alphanumerics, `userPoolId`
+`<region>_<alphanumeric>`, `cognitoDomain` an https URL or a bare host name. Stdlib only. Errors
+name the key, never the value.
 """
 
 from __future__ import annotations

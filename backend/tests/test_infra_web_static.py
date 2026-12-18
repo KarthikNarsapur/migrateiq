@@ -167,7 +167,7 @@ def test_csp_has_exact_directives_and_no_unsafe_keywords() -> None:
     assert csp["connect-src"] == "${local.csp_connect_src}"
     assert csp["frame-ancestors"] == "'none'"
     assert csp["base-uri"] == "'self'"
-    assert csp["form-action"] == "${local.csp_form_action}"
+    assert csp["form-action"] == "'self'"
     assert csp["object-src"] == "'none'"
     assert set(csp) == {
         "default-src", "script-src", "style-src", "img-src", "connect-src",
@@ -193,9 +193,7 @@ def test_response_headers_policy_has_every_rule_10_header() -> None:
     assert "content_security_policy = local.content_security_policy" in policy
     assert re.search(r'frame_option\s*=\s*"DENY"', policy)
     assert re.search(r"content_type_options \{\s*override = true", policy)
-    assert re.search(
-        r'referrer_policy\s*=\s*"(strict-origin-when-cross-origin|no-referrer)"', policy
-    )
+    assert re.search(r'referrer_policy\s*=\s*"no-referrer"', policy)
     hsts = _block(policy, "strict_transport_security {")
     age = re.search(r"access_control_max_age_sec\s*=\s*(\d+)", hsts)
     assert age and int(age.group(1)) >= 31536000

@@ -332,6 +332,10 @@ class TestFailures:
         assert response["statusCode"] == 500
         assert "UPLOAD_BUCKET" not in response["body"]
         assert "Access-Control-Allow-Origin" in response["headers"]
+        # The browser can read the correlation ID of an error from another origin.
+        assert response["headers"]["Access-Control-Expose-Headers"] == (
+            "X-Correlation-Id, Retry-After"
+        )
 
 
 class TestLogging:
