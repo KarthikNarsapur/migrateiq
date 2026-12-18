@@ -58,6 +58,13 @@ data "aws_iam_policy_document" "pre_token" {
   count = local.self_signup_count
 
   statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
+  statement {
     sid       = "WriteOwnLogs"
     effect    = "Allow"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -88,7 +95,6 @@ resource "aws_lambda_function" "pre_token" {
   #checkov:skip=CKV_AWS_173: There are no environment variables.
   #checkov:skip=CKV_AWS_272: Code signing needs permissions the apply role does not have.
   #checkov:skip=CKV_AWS_115: Reserved concurrency needs lambda:PutFunctionConcurrency, which the apply role does not have; Cognito's own sign-in rate limits bound the load.
-  #checkov:skip=CKV_AWS_50: X-Ray tracing is not enabled; the function has no downstream calls to trace.
   count = local.self_signup_count
 
   function_name = local.pre_token_name
@@ -99,6 +105,10 @@ resource "aws_lambda_function" "pre_token" {
   architectures = ["arm64"]
   memory_size   = 256
   timeout       = 5 # Cognito allows a trigger at most 5 seconds.
+
+  tracing_config {
+    mode = "Active"
+  }
 
   s3_bucket         = var.lambda_artifact_bucket
   s3_key            = var.lambda_artifact_key

@@ -97,9 +97,16 @@ def test_the_trigger_policy_has_no_wildcard_action_and_only_logging() -> None:
     policy = _block(_auth(), 'data "aws_iam_policy_document" "pre_token"')
     actions = re.findall(r"actions\s*=\s*\[(.*?)\]", policy, re.DOTALL)
     flat = [a for group in actions for a in re.findall(r'"([^"]+)"', group)]
-    assert sorted(flat) == ["logs:CreateLogStream", "logs:PutLogEvents"]
-    assert '"*"' not in policy
-    assert policy.count("resources") == 1
+    assert sorted(flat) == [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "xray:PutTelemetryRecords",
+        "xray:PutTraceSegments",
+    ]
+    # The only "*" resource is the X-Ray write API, which has no resource-level permissions.
+    assert policy.count('resources = ["*"] # AWS X-Ray write APIs have no resource-level') == 1
+    assert policy.count('"*"') == 1
+    assert policy.count("resources") == 2
     assert 'resources = ["${aws_cloudwatch_log_group.pre_token[0].arn}:*"]' in policy
 
 
