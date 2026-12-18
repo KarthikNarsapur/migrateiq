@@ -413,6 +413,12 @@ jobs:
             origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
             from_state=true
           fi
+          # A state value is only trusted for the hosting in use: a CloudFront
+          # origin left in state must not become the Pages origin.
+          if [ "$from_state" = "true" ] && [ "$WEB_HOSTING" = "cloudflare-pages" ] \
+            && ! [[ "$origin" =~ \.pages\.dev$ ]]; then
+            origin=""
+          fi
           if [ -n "$origin" ]; then
             if ! [[ "$origin" =~ ^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
               echo "::error::The web app origin is not an https origin without a path."
@@ -582,6 +588,17 @@ jobs:
           echo "${WEB_CONFIG_SHA256}  ${RUNNER_TEMP}/web-config/web-config.tar" | sha256sum -c -
           site="$RUNNER_TEMP/site"
           mkdir -p "$site"
+          # Inspect before extracting: only regular files and directories, no
+          # absolute or parent-relative paths (a symlink followed by a file
+          # under it could otherwise write outside the site directory).
+          if tar -tvf "$RUNNER_TEMP/build/frontend-dist.tar" | grep -Eq '^[^-d]'; then
+            echo "::error::The build output holds something other than files and directories."
+            exit 1
+          fi
+          if tar -tf "$RUNNER_TEMP/build/frontend-dist.tar" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+            echo "::error::The build output holds an absolute or parent-relative path."
+            exit 1
+          fi
           tar -xf "$RUNNER_TEMP/build/frontend-dist.tar" -C "$site" --no-same-owner --no-same-permissions
           if find "$site" ! -type f ! -type d | grep -q .; then
             echo "::error::The build output holds something other than files and directories."

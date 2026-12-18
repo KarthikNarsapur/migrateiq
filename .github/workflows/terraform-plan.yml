@@ -101,6 +101,12 @@ jobs:
             origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
             from_state=true
           fi
+          # A state value is only trusted for the hosting in use: a CloudFront
+          # origin left in state must not become the Pages origin.
+          if [ "$from_state" = "true" ] && [ "$hosting" = "cloudflare-pages" ] \
+            && ! [[ "$origin" =~ \.pages\.dev$ ]]; then
+            origin=""
+          fi
           if [ -n "$origin" ]; then
             if ! [[ "$origin" =~ ^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
               echo "::error::The web app origin is not an https origin without a path."

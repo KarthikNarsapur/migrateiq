@@ -33,7 +33,9 @@ DEFAULT_HEADERS_JSON = ROOT / "infra" / "modules" / "web" / "security_headers.js
 CONNECT_SRC_KEYS = ("apiBaseUrl", "cognitoDomain", "uploadOrigin")
 
 # Lowercase https origin with no path, as the web module's variable validations require.
-_ORIGIN = re.compile(r"https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?")
+_ORIGIN = re.compile(
+    r"https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?"
+)
 _ORIGIN_OF = re.compile(r"(https://)?([^/?#]+)(?:[/?#].*)?", re.DOTALL)
 
 # Cloudflare Pages limits (docs): 100 rules, 2000 characters per line.
@@ -57,7 +59,8 @@ class HeaderError(ValueError):
 
 def _load_validator() -> Any:
     spec = importlib.util.spec_from_file_location(
-        "validate_frontend_config", Path(__file__).with_name("validate_frontend_config.py")
+        "validate_frontend_config",
+        Path(__file__).with_name("validate_frontend_config.py"),
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
@@ -96,7 +99,9 @@ def load_headers(path: Path = DEFAULT_HEADERS_JSON) -> dict[str, Any]:
 def content_security_policy(headers: dict[str, Any], config: dict[str, Any]) -> str:
     csp = "; ".join(headers["content_security_policy"])
     if csp.count("{connect_src}") != 1:
-        raise HeaderError("security headers file: connect-src placeholder is not used exactly once")
+        raise HeaderError(
+            "security headers file: connect-src placeholder is not used exactly once"
+        )
     return csp.replace("{connect_src}", connect_src(config))
 
 
@@ -147,7 +152,9 @@ def render(config: Any, headers_json: Path = DEFAULT_HEADERS_JSON) -> tuple[str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", required=True, type=Path, help="validated config.json")
+    parser.add_argument(
+        "--config", required=True, type=Path, help="validated config.json"
+    )
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--headers-json", type=Path, default=DEFAULT_HEADERS_JSON)
     args = parser.parse_args(argv)
@@ -155,7 +162,9 @@ def main(argv: list[str] | None = None) -> int:
         config = json.loads(args.config.read_text(encoding="utf-8"))
         headers_text, redirects_text = render(config, args.headers_json)
     except (OSError, json.JSONDecodeError):
-        print("ERROR: cannot read the configuration or the headers file", file=sys.stderr)
+        print(
+            "ERROR: cannot read the configuration or the headers file", file=sys.stderr
+        )
         return 1
     except HeaderError as err:
         print(f"ERROR: {err}", file=sys.stderr)
