@@ -1,14 +1,18 @@
 # Regional web ACL for the API stage: AWS managed rule groups plus a rate-based
 # rule per source IP. The name matches migrateiq-dev-*, which is all the apply
-# role may create, and the three groups below are the AWSManagedRules* groups
-# its policy references.
+# role may create; the apply role may reference AWS managed rule groups from it.
 #
-# No WAF logging configuration: the apply role has no
-# wafv2:PutLoggingConfiguration (bootstrap gap), so request logs come from the
-# API access log group and the WAF metrics instead.
+# No WAF logging configuration yet. The apply role has
+# wafv2:PutLoggingConfiguration on dev web ACLs, but no module owns a log
+# destination. A CloudWatch Logs destination must be a log group whose name
+# starts with "aws-waf-logs-" (a WAF requirement), which the apply role's dev
+# log group ARNs (migrateiq-dev-*) do not cover, and it also needs the
+# account-wide logs:CreateLogDelivery and logs:PutResourcePolicy, which are not
+# granted. Until a reviewed bootstrap change adds that, request logs come from
+# the API access log group and the WAF metrics.
 
 resource "aws_wafv2_web_acl" "api" {
-  #checkov:skip=CKV2_AWS_31: The apply role has no wafv2:PutLoggingConfiguration yet; API access logs and WAF metrics cover this until bootstrap allows it.
+  #checkov:skip=CKV2_AWS_31: No module owns an aws-waf-logs-* destination and the apply role cannot create one yet; API access logs and WAF metrics cover this until bootstrap allows it.
   name        = "${var.name_prefix}-api"
   description = "Protects the ${var.name_prefix} REST API"
   scope       = "REGIONAL"
@@ -137,8 +141,8 @@ resource "aws_wafv2_web_acl" "api" {
   }
 }
 
-# Needs wafv2:AssociateWebACL on the ACL and apigateway:SetWebACL on the stage;
-# the apply role has both.
+# Needs wafv2:AssociateWebACL on the ACL (and possibly on the stage, which is
+# unverified) and apigateway:SetWebACL on the stage.
 resource "aws_wafv2_web_acl_association" "api" {
   resource_arn = aws_api_gateway_stage.this.arn
   web_acl_arn  = aws_wafv2_web_acl.api.arn
