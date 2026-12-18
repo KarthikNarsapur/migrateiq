@@ -17,7 +17,8 @@ pipeline (`.github/workflows/deploy-dev.yml`) and the committed price snapshot.
   console or `AWS_PROFILE=<your-profile>` points anywhere but the dev account, stop.
 - **Read-only AWS commands only**, always with `AWS_PROFILE=<your-profile>`. The only changes this
   runbook makes are the clearly marked *dev-only test-data changes* in step 4b and step 5, made in
-  the console on items that this run created, and restored afterwards.
+  the console on items that this run created and restored afterwards, plus the optional SNS
+  subscription in 0.3 and the writes in 0.6, which are checks that they are denied.
 - **Nothing sensitive in evidence or in this repository.** No tokens, pre-signed URLs, passwords,
   TOTP secrets or QR codes, email addresses, account IDs or ARNs. Correlation IDs, assessment IDs
   and alarm names are fine. Crop or blur screenshots before you store them. Evidence goes in the
@@ -221,8 +222,8 @@ In DevTools of the signed-in window:
 
 ### Check the tenant claim
 
-Take A's ID token as in step 4 ("Getting B's ID token without storing it"; read it into
-`ID_TOKEN_A` the same way), then decode the
+Take A's ID token with the procedure in step 4 ("Getting B's ID token without storing it"),
+run in A's signed-in window and read into `ID_TOKEN_A` instead of `ID_TOKEN_B`, then decode the
 payload **locally** (never in an online decoder), for example in a terminal:
 
 ```
@@ -534,7 +535,7 @@ curl -sS -i -X POST "<api-base-url>/assessments/<assessment-a-id>/start" \
   -d '{"current_monthly_cost":"100.00"}'
 ```
 
-Expected for **every** call: `HTTP/2 404`, body
+Expected for **every** call: a `404` status line, body
 `{"error":{"code":"not_found","message":"Resource not found","correlation_id":"<id>"}}`,
 `Cache-Control: no-store`, `X-Correlation-Id` equal to the body's. The answer for A's ID and for
 the random ID differ only in the correlation ID. Nothing about A's assessment changes (A still
