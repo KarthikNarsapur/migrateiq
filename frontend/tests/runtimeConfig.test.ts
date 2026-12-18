@@ -1,0 +1,117 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ConfigError, RUNTIME_CONFIG_KEYS, parseRuntimeConfig, resolveConfig } from "../src/config";
+import { loadAppConfig } from "../src/startup";
+import { VALID_ENV, testConfig } from "./helpers";
+
+const APP_ORIGIN = "https://d1234example.cloudfront.net";
+const RUNTIME = {
+  apiBaseUrl: VALID_ENV.VITE_API_BASE_URL,
+  cognitoDomain: VALID_ENV.VITE_COGNITO_DOMAIN,
+  clientId: VALID_ENV.VITE_COGNITO_CLIENT_ID,
+  userPoolId: VALID_ENV.VITE_COGNITO_USER_POOL_ID,
+  region: VALID_ENV.VITE_AWS_REGION,
+  redirectUri: VALID_ENV.VITE_REDIRECT_URI,
+  logoutUri: `${APP_ORIGIN}/`,
+  uploadOrigin: VALID_ENV.VITE_UPLOAD_ORIGIN,
+  reportsOrigin: VALID_ENV.VITE_REPORTS_ORIGIN,
+};
+
+function jsonFile(body: unknown, status = 200, type = "application/json"): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": type } });
+}
+
+afterEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
+
+describe("runtime config (/config.json)", () => {
+  it("loads, validates and matches the build-time result", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonFile(RUNTIME));
+    const config = await resolveConfig({}, APP_ORIGIN, fetchMock);
+    expect(config).toEqual(testConfig());
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe("/config.json");
+    expect(init).toMatchObject({ cache: "no-store", credentials: "omit", redirect: "error" });
+  });
+
+  it("prefers build-time VITE_* values when present and does not fetch", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    await expect(resolveConfig(VALID_ENV, APP_ORIGIN, fetchMock)).resolves.toEqual(testConfig());
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects unknown and missing keys", () => {
+    expect(() => parseRuntimeConfig({ ...RUNTIME, extra: "x" }, APP_ORIGIN)).toThrow(ConfigError);
+    const missing: Record<string, string> = { ...RUNTIME };
+    delete missing.clientId;
+    expect(() => parseRuntimeConfig(missing, APP_ORIGIN)).toThrow(ConfigError);
+    expect(() => parseRuntimeConfig([RUNTIME], APP_ORIGIN)).toThrow(ConfigError);
+    expect(() => parseRuntimeConfig({ ...RUNTIME, clientId: 7 }, APP_ORIGIN)).toThrow(ConfigError);
+  });
+
+  it.each([
+    ["apiBaseUrl", "http://abc123defg.execute-api.ap-south-1.amazonaws.com/dev"],
+    ["cognitoDomain", "http://example-dev.auth.ap-south-1.amazoncognito.com"],
+    ["redirectUri", "http://d1234example.cloudfront.net/auth/callback"],
+    ["redirectUri", "http://localhost:5173/auth/callback"],
+    ["logoutUri", "http://d1234example.cloudfront.net/"],
+    ["uploadOrigin", "http://example-uploads.s3.ap-south-1.amazonaws.com"],
+    ["reportsOrigin", "http://example-reports.s3.ap-south-1.amazonaws.com"],
+  ])("rejects http for %s", (key, value) => {
+    expect(() => parseRuntimeConfig({ ...RUNTIME, [key]: value }, APP_ORIGIN)).toThrow(ConfigError);
+  });
+
+  it("rejects a logout URI or callback on another origin than the app", () => {
+    expect(() => parseRuntimeConfig({ ...RUNTIME, logoutUri: "https://evil.example.com/" }, APP_ORIGIN)).toThrow(
+      ConfigError,
+    );
+    expect(() => parseRuntimeConfig(RUNTIME, "https://other.cloudfront.net")).toThrow(ConfigError);
+  });
+
+  it.each([
+    ["a missing file", () => new Response("not found", { status: 404 })],
+    ["the SPA fallback (index.html with 200)", () => new Response("<!doctype html>", { status: 200, headers: { "Content-Type": "text/html" } })],
+    ["invalid JSON", () => new Response("{", { status: 200, headers: { "Content-Type": "application/json" } })],
+    ["an http value", () => jsonFile({ ...RUNTIME, apiBaseUrl: "http://x.example.com/dev" })],
+  ])("shows the configuration error page for %s", async (_label, respond) => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const root = document.createElement("div");
+    const config = await loadAppConfig(root, {}, APP_ORIGIN, vi.fn<typeof fetch>().mockResolvedValue(respond()));
+    expect(config).toBeNull();
+    expect(root.textContent).toContain("MigrateIQ is not configured");
+    expect(root.querySelector("script")).toBeNull();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it("shows the configuration error page when the fetch itself fails", async () => {
+    const root = document.createElement("div");
+    const config = await loadAppConfig(root, {}, APP_ORIGIN, vi.fn<typeof fetch>().mockRejectedValue(new TypeError("x")));
+    expect(config).toBeNull();
+    expect(root.textContent).toContain("config.json");
+  });
+
+  it("writes nothing to web storage on success", async () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const root = document.createElement("div");
+    await loadAppConfig(root, {}, APP_ORIGIN, vi.fn<typeof fetch>().mockResolvedValue(jsonFile(RUNTIME)));
+    expect(setItem).not.toHaveBeenCalled();
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("has exactly the keys of the dev stack's frontend_build_env output", () => {
+    const outputs = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), "../../infra/envs/dev/outputs.tf"),
+      "utf8",
+    );
+    const block = outputs.slice(outputs.indexOf('output "frontend_build_env"'));
+    const value = block.slice(block.indexOf("value = {"), block.indexOf("\n  }\n"));
+    const keys = [...value.matchAll(/^\s{4}([A-Za-z]+)\s+=/gm)].map((m) => m[1]);
+    expect([...keys].sort()).toEqual([...RUNTIME_CONFIG_KEYS].sort());
+    expect(Object.keys(RUNTIME).sort()).toEqual([...RUNTIME_CONFIG_KEYS].sort());
+  });
+});

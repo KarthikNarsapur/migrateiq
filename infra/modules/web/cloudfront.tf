@@ -3,7 +3,6 @@ locals {
   # unsafe-eval: the Vite build emits external scripts and stylesheets only.
   # The API and Cognito origins are added only when set.
   csp_connect_src = join(" ", compact(["'self'", var.api_origin, var.upload_origin, var.cognito_origin]))
-  csp_form_action = join(" ", compact(["'self'", var.cognito_origin]))
 
   content_security_policy = join("; ", [
     "default-src 'self'",
@@ -13,7 +12,8 @@ locals {
     "connect-src ${local.csp_connect_src}",
     "frame-ancestors 'none'",
     "base-uri 'self'",
-    "form-action ${local.csp_form_action}",
+    # The app posts no forms anywhere: sign-in leaves by navigation, not a form.
+    "form-action 'self'",
     "object-src 'none'",
   ])
 
@@ -50,7 +50,9 @@ resource "aws_cloudfront_response_headers_policy" "web" {
     }
 
     referrer_policy {
-      referrer_policy = "strict-origin-when-cross-origin"
+      # The app needs no Referer anywhere; no-referrer also keeps the sign-in
+      # callback URL out of every request (index.html sets the same).
+      referrer_policy = "no-referrer"
       override        = true
     }
 

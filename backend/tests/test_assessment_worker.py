@@ -652,7 +652,9 @@ class TestLogs:
             sqs_record(process_body("tenant-b", second.assessment_id)),
         )
         assessment_worker.handler(event, FakeContext(300_000))
-        for secret in ("CONFIDENTIAL-HOST-NAME", "calc", "7391", "8472"):
+        # Costs are matched with their decimal point: random hex ids can contain
+        # any four digits, but never "7391.2".
+        for secret in ("CONFIDENTIAL-HOST-NAME", "calc", "7391.2", "8472.1"):
             assert secret not in log_capture.text
         by_tenant = {
             r["assessment_id"]: r["tenant_id"] for r in log_capture.records if "assessment_id" in r

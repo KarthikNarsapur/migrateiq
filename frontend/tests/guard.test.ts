@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+import {
+  CSV_TYPE,
+  MAX_CSV_BYTES,
+  MAX_XLSX_BYTES,
+  XLSX_TYPE,
+  checkFile,
+  normaliseMonthlyCost,
+  type FileLike,
+} from "../src/upload/guard";
+
+const ZIP = [0x50, 0x4b, 0x03, 0x04];
+const TEXT = [0x56, 0x4d, 0x2c, 0x43]; // "VM,C"
+
+function fakeFile(name: string, size: number, type: string, head: number[]): FileLike {
+  return {
+    name,
+    size,
+    type,
+    slice: (start = 0, end = size) => ({
+      arrayBuffer: async () => new Uint8Array(head.slice(start, Math.min(end, head.length))).buffer,
+    }),
+  };
+}
+
+describe("checkFile", () => {
+  it("accepts an xlsx and a csv within their limits and fixes the content type", async () => {
+    await expect(checkFile(fakeFile("RVTools.xlsx", MAX_XLSX_BYTES, "", ZIP))).resolves.toEqual({
+      ok: true,
+      contentType: XLSX_TYPE,
+      fileName: "RVTools.xlsx",
+    });
+    await expect(checkFile(fakeFile("servers.CSV", MAX_CSV_BYTES, "application/vnd.ms-excel", TEXT))).resolves.toEqual({
+      ok: true,
+      contentType: CSV_TYPE,
+      fileName: "servers.CSV",
+    });
+  });
+
+  it.each([
+    ["servers.csv", MAX_CSV_BYTES + 1, "text/csv", TEXT, "too_large"],
+    ["rv.xlsx", MAX_XLSX_BYTES + 1, XLSX_TYPE, ZIP, "too_large"],
+    ["rv.xlsx", 0, XLSX_TYPE, ZIP, "empty_file"],
+    ["rv.xls", 100, "application/vnd.ms-excel", ZIP, "unsupported_type"],
+    ["rv.xlsm", 100, "", ZIP, "unsupported_type"],
+    ["rv.zip", 100, "application/zip", ZIP, "unsupported_type"],
+    ["rv.xlsx", 100, "application/zip", ZIP, "unsupported_type"],
+    ["servers.csv", 100, "text/html", TEXT, "unsupported_type"],
+    [".csv", 100, "text/csv", TEXT, "unsupported_type"],
+    ["rv.xlsx", 100, XLSX_TYPE, TEXT, "unsupported_type"],
+    ["servers.csv", 100, "text/csv", ZIP, "unsupported_type"],
+    ["=cmd.csv", 100, "text/csv", TEXT, "invalid_file_name"],
+    ["@SUM.csv", 100, "text/csv", TEXT, "invalid_file_name"],
+    ["a\u0000b.csv", 100, "text/csv", TEXT, "invalid_file_name"],
+    ["a\u202eb.csv", 100, "text/csv", TEXT, "invalid_file_name"],
+    [`${"a".repeat(252)}.csv`, 100, "text/csv", TEXT, "invalid_file_name"],
+  ])("rejects %s (size %i, type %s)", async (name, size, type, head, reason) => {
+    await expect(checkFile(fakeFile(name, size, type, head))).resolves.toEqual({ ok: false, reason });
+  });
+});
+
+describe("normaliseMonthlyCost", () => {
+  it.each(["0", "12500", "12500.5", "12500.50", "100000000"])("accepts %s", (value) => {
+    expect(normaliseMonthlyCost(value)).toBe(value);
+  });
+
+  it.each(["", "-1", "1e5", "1,000", "12.345", "100000000.01", "NaN", "Infinity", " ", "0x10"])(
+    "rejects %s",
+    (value) => {
+      expect(normaliseMonthlyCost(value)).toBeNull();
+    },
+  );
+});

@@ -1,3 +1,9 @@
+locals {
+  oauth_enabled = length(var.callback_urls) > 0
+}
+
+data "aws_region" "current" {}
+
 # The Project and Environment tags that the apply role's create permissions
 # require come from the provider default_tags in the calling stack. The AWS
 # provider sends them on CreateUserPool itself, so no explicit tags are set here.
@@ -101,6 +107,17 @@ resource "aws_cognito_user_pool_client" "web" {
     refresh_token = "days"
   }
 
+  # OAuth 2.0 authorization code flow for the web app's managed login (T1-5).
+  # Code flow only (no implicit flow), no client secret, and the app always
+  # sends a PKCE S256 challenge. Off while callback_urls is empty, so the
+  # client stays SRP-only until the stack passes the app's callback URL.
+  allowed_oauth_flows_user_pool_client = local.oauth_enabled
+  allowed_oauth_flows                  = local.oauth_enabled ? ["code"] : null
+  allowed_oauth_scopes                 = local.oauth_enabled ? ["openid", "email"] : null
+  supported_identity_providers         = local.oauth_enabled ? ["COGNITO"] : null
+  callback_urls                        = local.oauth_enabled ? var.callback_urls : null
+  logout_urls                          = local.oauth_enabled ? var.logout_urls : null
+
   # The client can read custom:tenant_id so that it appears in the tokens,
   # and can never write it. Only an administrator sets it.
   read_attributes = [
@@ -111,4 +128,19 @@ resource "aws_cognito_user_pool_client" "web" {
   write_attributes = [
     "email",
   ]
+}
+
+# Managed login (hosted UI) domain on the Cognito prefix domain. Created only
+# when domain_prefix is set. The apply role needs cognito-idp:CreateUserPoolDomain,
+# DescribeUserPoolDomain, UpdateUserPoolDomain and DeleteUserPoolDomain, which the
+# bootstrap stack does not grant yet; see docs and the frontend README.
+# managed_login_version 1 is the classic hosted UI, which needs no branding
+# resource. MFA is enforced by the user pool (mfa_configuration = ON) whichever
+# UI is used.
+resource "aws_cognito_user_pool_domain" "this" {
+  count = var.domain_prefix == "" ? 0 : 1
+
+  domain                = var.domain_prefix
+  user_pool_id          = aws_cognito_user_pool.this.id
+  managed_login_version = 1
 }
