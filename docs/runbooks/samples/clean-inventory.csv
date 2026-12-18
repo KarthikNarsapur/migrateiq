@@ -1,0 +1,9 @@
+name,os,vcpu,memory_gb,storage_gb,cpu_utilisation_pct,memory_utilisation_pct,environment
+sample-web-01,Ubuntu Linux 22.04,2,4,50,35,60,production
+sample-web-02,Ubuntu Linux 22.04,2,4,50,30,55,production
+sample-app-01,Amazon Linux 2023,4,16,100,45,70,production
+sample-db-01,Windows Server 2019,8,32,500,55,80,production
+sample-batch-01,Red Hat Enterprise Linux 8,4,8,200,20,40,staging
+sample-dev-01,Ubuntu Linux 20.04,2,8,80,10,25,dev
+sample-test-01,Windows Server 2022,2,8,120,,,test
+sample-dr-01,Amazon Linux 2023,4,16,100,5,15,dr
