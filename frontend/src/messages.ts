@@ -1,0 +1,66 @@
+/**
+ * Fixed, generic messages for every failure. Server text is never shown (CLAUDE.md rule 7);
+ * only a correlation ID is, so support can find the full detail in the structured logs.
+ */
+
+import { UnexpectedResponseError, UploadFailedError } from "./api/assessments";
+import { ApiError, SessionExpiredError } from "./api/client";
+import { SignInError } from "./auth/oauth";
+import { IdTokenError } from "./auth/idToken";
+
+export interface UserMessage {
+  readonly text: string;
+  readonly correlationId: string | null;
+}
+
+export function describeError(error: unknown, context: "default" | "report" = "default"): UserMessage {
+  if (context === "report" && error instanceof ApiError && error.status === 409) {
+    return {
+      text: "The report for this assessment is not available. Run a new assessment to get one.",
+      correlationId: error.correlationId,
+    };
+  }
+  if (error instanceof SessionExpiredError) {
+    return { text: "Your session has ended. Sign in again to continue.", correlationId: null };
+  }
+  if (error instanceof SignInError || error instanceof IdTokenError) {
+    return { text: "Sign-in could not be completed. Try again.", correlationId: null };
+  }
+  if (error instanceof UploadFailedError) {
+    return {
+      text: "The file could not be uploaded. Check the file and try again.",
+      correlationId: null,
+    };
+  }
+  if (error instanceof UnexpectedResponseError) {
+    return { text: "The service returned an unexpected answer. Try again later.", correlationId: null };
+  }
+  if (error instanceof ApiError) {
+    const text =
+      error.status === 400
+        ? "The request was not accepted. Check the file and the monthly cost, then try again."
+        : error.status === 403 || error.status === 404
+          ? "This assessment was not found."
+          : error.status === 409
+            ? "The assessment changed while this request was running. Reload it to see its state."
+            : error.status === 410
+              ? "The result is no longer available. Upload the file again to run a new assessment."
+              : error.status === 413
+                ? "The file is too large."
+                : error.status === 429
+                  ? "Too many requests. Wait a moment and try again."
+                  : error.status === 503
+                    ? "The service is temporarily unavailable. Try again shortly."
+                    : "Something went wrong. Try again later.";
+    return { text, correlationId: error.correlationId };
+  }
+  return { text: "Something went wrong. Try again later.", correlationId: null };
+}
+
+export const UPLOAD_GUARD_MESSAGES = {
+  unsupported_type: "Choose an RVTools .xlsx export or a .csv file.",
+  empty_file: "The file is empty.",
+  too_large: "The file is too large. The limit is 5 MiB for CSV and 10 MiB for .xlsx.",
+  invalid_file_name:
+    "Rename the file: the name must not contain slashes or control characters, or start with = + - @.",
+} as const;

@@ -34,6 +34,23 @@ def test_a_complete_https_config_passes_and_empty_values_are_allowed() -> None:
     assert mod.errors({k: "" for k in GOOD}) == []
 
 
+@pytest.mark.parametrize("key", sorted(GOOD))
+def test_a_gated_off_empty_value_passes_and_null_is_refused(key: str) -> None:
+    assert mod.errors({**GOOD, key: ""}) == []
+    assert mod.errors({**GOOD, key: None}) == [f"{key}: not a string"]
+
+
+def test_the_dev_output_never_emits_null() -> None:
+    outputs = (SCRIPT.parents[1] / "infra" / "envs" / "dev" / "outputs.tf").read_text("utf-8")
+    start = outputs.index('output "frontend_build_env"')
+    block = outputs[start : outputs.index("\n}\n", start)]
+    value = block[block.index("value = {") :]
+    assert "null" not in value
+    assert "one(" not in value
+    keys = {line.split("=")[0].strip() for line in value.splitlines()[1:] if "=" in line}
+    assert keys == mod.KEYS
+
+
 @pytest.mark.parametrize(
     "change",
     [

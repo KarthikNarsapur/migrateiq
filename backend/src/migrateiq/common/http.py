@@ -17,6 +17,8 @@ from migrateiq.common.errors import AppError, ValidationError, error_response
 from migrateiq.common.settings import Settings, allowed_origin_only
 
 MAX_BODY_BYTES = 4096
+# Lets the browser read these on a cross-origin response (CORS hides them otherwise).
+EXPOSE_HEADERS = "X-Correlation-Id, Retry-After"
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
 
 
@@ -93,6 +95,7 @@ def _headers(
         headers["X-Correlation-Id"] = correlation_id
     if settings is not None:
         headers["Access-Control-Allow-Origin"] = settings.allowed_origin
+        headers["Access-Control-Expose-Headers"] = EXPOSE_HEADERS
         headers["Vary"] = "Origin"
     headers.update(extra or {})
     return headers
@@ -131,5 +134,6 @@ def fail(
     origin = settings.allowed_origin if settings is not None else allowed_origin_only()
     if origin is not None:
         response["headers"]["Access-Control-Allow-Origin"] = origin
+        response["headers"]["Access-Control-Expose-Headers"] = EXPOSE_HEADERS
         response["headers"]["Vary"] = "Origin"
     return response

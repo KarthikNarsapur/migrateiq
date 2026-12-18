@@ -296,6 +296,19 @@ resource "aws_api_gateway_integration_response" "options" {
 # Lambda runs. Generic body plus a correlation ID, never the default message
 # that can echo the reason (rule 7).
 
+# The correlation ID is also sent as a header, and both it and Retry-After are
+# exposed so the browser app (another origin) can read them.
+locals {
+  gateway_error_headers = merge(
+    { "gatewayresponse.header.X-Correlation-Id" = "context.requestId" },
+    local.cors_enabled ? {
+      "gatewayresponse.header.Access-Control-Allow-Origin"   = "'${var.allowed_origin}'"
+      "gatewayresponse.header.Access-Control-Expose-Headers" = "'X-Correlation-Id, Retry-After'"
+      "gatewayresponse.header.Vary"                          = "'Origin'"
+    } : {},
+  )
+}
+
 resource "aws_api_gateway_gateway_response" "client_error" {
   rest_api_id   = aws_api_gateway_rest_api.this.id
   response_type = "DEFAULT_4XX"
@@ -304,9 +317,7 @@ resource "aws_api_gateway_gateway_response" "client_error" {
     "application/json" = "{\"error\":\"request_rejected\",\"correlation_id\":\"$context.requestId\"}"
   }
 
-  response_parameters = local.cors_enabled ? {
-    "gatewayresponse.header.Access-Control-Allow-Origin" = "'${var.allowed_origin}'"
-  } : {}
+  response_parameters = local.gateway_error_headers
 }
 
 resource "aws_api_gateway_gateway_response" "server_error" {
@@ -317,9 +328,7 @@ resource "aws_api_gateway_gateway_response" "server_error" {
     "application/json" = "{\"error\":\"internal_error\",\"correlation_id\":\"$context.requestId\"}"
   }
 
-  response_parameters = local.cors_enabled ? {
-    "gatewayresponse.header.Access-Control-Allow-Origin" = "'${var.allowed_origin}'"
-  } : {}
+  response_parameters = local.gateway_error_headers
 }
 
 # --- Deployment and stage ---------------------------------------------------
