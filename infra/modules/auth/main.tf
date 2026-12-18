@@ -40,10 +40,25 @@ resource "aws_cognito_user_pool" "this" {
     advanced_security_mode = "ENFORCED"
   }
 
-  # Users are created by an administrator. Self sign-up is disabled, so a
-  # client cannot create an account or choose its own tenant.
+  # Without enable_self_signup users are created by an administrator only.
+  # With it, anyone can sign up, and the Pre Token Generation trigger below
+  # gives each sign-up its own tenant (the client still cannot choose or write
+  # custom:tenant_id: write_attributes is only email).
   admin_create_user_config {
-    allow_admin_create_user_only = true
+    allow_admin_create_user_only = !var.enable_self_signup
+  }
+
+  # V2_0 (Essentials or Plus tier; this pool is Plus). Attached exactly when
+  # self sign-up is on, and the precondition below stops a plan that turns
+  # self sign-up on without the function's inputs.
+  dynamic "lambda_config" {
+    for_each = var.enable_self_signup ? [1] : []
+    content {
+      pre_token_generation_config {
+        lambda_arn     = aws_lambda_function.pre_token[0].arn
+        lambda_version = "V2_0"
+      }
+    }
   }
 
   account_recovery_setting {
@@ -81,6 +96,11 @@ resource "aws_cognito_user_pool" "this" {
 
   lifecycle {
     prevent_destroy = true
+
+    precondition {
+      condition     = !var.enable_self_signup || local.trigger_configured
+      error_message = "enable_self_signup requires the tenant trigger Lambda inputs (lambda_artifact_bucket, lambda_artifact_key, permissions_boundary_arn). Self sign-up is never allowed without the trigger."
+    }
   }
 }
 
@@ -119,7 +139,9 @@ resource "aws_cognito_user_pool_client" "web" {
   logout_urls                          = local.oauth_enabled ? var.logout_urls : null
 
   # The client can read custom:tenant_id so that it appears in the tokens,
-  # and can never write it. Only an administrator sets it.
+  # and can never write it. An administrator sets it, or, with self sign-up,
+  # the trigger adds it to the ID token (docs/self-signup.md). Keep this list
+  # to email: tests/test_infra_self_signup_static.py enforces it.
   read_attributes = [
     "email",
     "email_verified",

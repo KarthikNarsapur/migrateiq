@@ -2,8 +2,8 @@
 /**
  * Acceptance (T1-5): the CSP is asserted against the built index.html.
  *
- * 1. The Content-Security-Policy that CloudFront sends is defined once, in
- *    infra/modules/web/cloudfront.tf. It is parsed here and must stay strict: no
+ * 1. The Content-Security-Policy that CloudFront and Cloudflare Pages send is defined once, in
+ *    infra/modules/web/security_headers.json. It is read here and must stay strict: no
  *    'unsafe-inline' or 'unsafe-eval', scripts and styles from 'self' only, and connect-src
  *    built from the API, upload and Cognito origins the app calls.
  * 2. A real production build is run into a temporary directory, and its index.html and every
@@ -27,17 +27,21 @@ function stripComments(code: string): string {
     .join("\n");
 }
 
-/** The CSP directives as written in the web module, keyed by directive name. */
+/**
+ * The CSP directives as defined once for every web host: infra/modules/web/security_headers.json.
+ * CloudFront (the response headers policy) and Cloudflare Pages (scripts/render_pages_headers.py)
+ * both read it.
+ */
 function webModuleCsp(): { directives: Map<string, string>; code: string } {
-  const code = stripComments(readFileSync(join(INFRA, "modules", "web", "cloudfront.tf"), "utf8"));
-  const start = code.indexOf("content_security_policy = join(");
-  expect(start, "content_security_policy local not found").toBeGreaterThan(-1);
-  const end = code.indexOf("])", start);
-  const block = code.slice(start, end);
+  const shared = JSON.parse(readFileSync(join(INFRA, "modules", "web", "security_headers.json"), "utf8")) as {
+    content_security_policy: string[];
+  };
   const directives = new Map<string, string>();
-  for (const match of block.matchAll(/"([a-z-]+) ([^"]*)"/g)) {
-    directives.set(match[1] ?? "", match[2] ?? "");
+  for (const entry of shared.content_security_policy) {
+    const space = entry.indexOf(" ");
+    directives.set(entry.slice(0, space), entry.slice(space + 1));
   }
+  const code = stripComments(readFileSync(join(INFRA, "modules", "web", "cloudfront.tf"), "utf8"));
   return { directives, code };
 }
 
@@ -59,7 +63,9 @@ describe("CSP in infra/modules/web", () => {
   });
 
   it("builds connect-src from 'self' and the API, upload and Cognito origins", () => {
-    expect(directives.get("connect-src")).toBe("${local.csp_connect_src}");
+    expect(directives.get("connect-src")).toBe("{connect_src}");
+    expect(code).toContain('jsondecode(file("${path.module}/security_headers.json"))');
+    expect(code).toContain('"{connect_src}", local.csp_connect_src)');
     const connect = /csp_connect_src\s*=\s*join\(" ", compact\(\[([^\]]*)\]\)\)/.exec(code);
     expect(connect, "csp_connect_src local").not.toBeNull();
     const parts = (connect?.[1] ?? "").split(",").map((p) => p.trim());
@@ -82,7 +88,7 @@ describe("CSP in infra/modules/web", () => {
     // The managed login domain prefix is derived from a hash of the account ID, never written out.
     expect(dev).toMatch(/substr\(sha256\(data\.aws_caller_identity\.current\.account_id\), 0, 8\)/);
     expect(dev).toMatch(/domain_prefix\s*=\s*local\.cognito_domain_prefix/);
-    expect(dev).toMatch(/"\$\{module\.web\.app_origin\}\/auth\/callback"/);
+    expect(dev).toMatch(/"\$\{local\.web_app_origin\}\/auth\/callback"/);
   });
 });
 

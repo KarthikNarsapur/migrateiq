@@ -22,9 +22,26 @@ variable "tags" {
 }
 
 variable "allowed_origin" {
-  description = "The one origin allowed by CORS for the API, for example https://app.example.com. Empty means CORS is off."
+  description = "Fallback for the API CORS origin when web_app_origin is empty: the deploy workflow passes the CloudFront origin it read from state (the module output cannot be wired in without a dependency cycle). Empty means CORS is off. Prefer web_app_origin."
   type        = string
   default     = ""
+}
+
+variable "enable_cloudfront" {
+  description = "Create the CloudFront distribution for the web app and what depends on it (module.web). Off until AWS has verified the account; the app is then served from the origin in web_app_origin (Cloudflare Pages, docs/web-hosting.md). Every other web resource exists either way."
+  type        = bool
+  default     = false
+}
+
+variable "web_app_origin" {
+  description = "Origin the browser loads the app from, for example https://<project>.pages.dev. Empty or exactly https://<lowercase host>, no path, port, wildcard or trailing slash. When set it feeds the Cognito callback and logout URLs, the API CORS allowed origin, the uploads bucket CORS rule and frontend_build_env. When empty and enable_cloudfront is true the CloudFront origin is used for all of them except the API CORS origin (allowed_origin, a dependency cycle otherwise)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.web_app_origin == "" || can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.web_app_origin))
+    error_message = "web_app_origin must be empty or an https origin on a lowercase host name: no path, port, wildcard or trailing slash."
+  }
 }
 
 variable "lambda_artifact_bucket" {
@@ -65,6 +82,12 @@ variable "enable_upload_cors" {
 
 variable "enable_worker_event_source_mapping" {
   description = "Connect the work queue to the worker Lambda (lambda:CreateEventSourceMapping, granted in bootstrap). Without it no assessment is ever processed."
+  type        = bool
+  default     = true
+}
+
+variable "enable_self_signup" {
+  description = "Let customers sign themselves up; each becomes its own tenant (Cognito Pre Token Generation trigger, docs/self-signup.md). Takes effect only once the Lambda package exists (lambda_artifact_bucket is set); until then the pool stays admin-create-only."
   type        = bool
   default     = true
 }

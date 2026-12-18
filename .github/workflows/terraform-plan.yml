@@ -65,6 +65,9 @@ jobs:
       # from state, so a plan does not show the API module as destroyed. Before
       # the first deploy the outputs are null and no variable is passed.
       - name: Terraform plan
+        env:
+          WEB_HOSTING: ${{ vars.WEB_HOSTING }}
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
         run: |
           set -o pipefail
           args=()
@@ -75,17 +78,44 @@ jobs:
               args+=("-var=lambda_artifact_version=${version}")
             fi
           fi
-          # The web origin the API's CORS must allow. It is not known to Terraform
-          # without a cycle (the web CSP needs the API origin), so it is read from
-          # the state of the previous deploy. On the first deploy there is no web
-          # output yet; the second deploy applies it.
-          origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
+          # Where the app is served from, as in deploy-dev.yml. This job holds an
+          # OIDC token, so it never sees the Cloudflare token: the origin is the
+          # repository variable WEB_APP_ORIGIN, else the origin of the last
+          # apply read back from state (the same value the deploy computed).
+          # CloudFront is planned only when WEB_HOSTING is cloudfront, so by
+          # default a plan adds no distribution and destroys nothing in web.
+          hosting="${WEB_HOSTING:-cloudflare-pages}"
+          case "$hosting" in
+            cloudflare-pages | cloudfront) ;;
+            *)
+              echo "::error::The repository variable WEB_HOSTING must be cloudflare-pages or cloudfront."
+              exit 1
+              ;;
+          esac
+          if [ "$hosting" = "cloudfront" ]; then
+            args+=("-var=enable_cloudfront=true")
+          fi
+          origin="${WEB_APP_ORIGIN:-}"
+          from_state=false
+          if [ -z "$origin" ]; then
+            origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
+            from_state=true
+          fi
+          # A state value is only trusted for the hosting in use: a CloudFront
+          # origin left in state must not become the Pages origin.
+          if [ "$from_state" = "true" ] && [ "$hosting" = "cloudflare-pages" ] \
+            && ! [[ "$origin" =~ \.pages\.dev$ ]]; then
+            origin=""
+          fi
           if [ -n "$origin" ]; then
-            if [[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+            if ! [[ "$origin" =~ ^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+              echo "::error::The web app origin is not an https origin without a path."
+              exit 1
+            fi
+            if [ "$hosting" = "cloudfront" ] && [ "$from_state" = "true" ]; then
               args+=("-var=allowed_origin=${origin}")
             else
-              echo "::error::web_app_origin is not an https origin without a path."
-              exit 1
+              args+=("-var=web_app_origin=${origin}")
             fi
           fi
           terraform plan -lock=false -input=false -no-color "${args[@]}" | tee "$RUNNER_TEMP/plan.txt"
@@ -100,7 +130,7 @@ jobs:
               echo "### Terraform plan (dev)"
               echo
               echo '```'
-              head -c 900000 "$RUNNER_TEMP/plan.txt" | sed -E -e 's/[0-9]{12}/************/g' -e 's#https://[a-z0-9]+\.cloudfront\.net#https://<web-origin>#g'
+              head -c 900000 "$RUNNER_TEMP/plan.txt" | sed -E -e 's/[0-9]{12}/************/g' -e 's#https://[a-z0-9-]+\.(cloudfront\.net|pages\.dev)#https://<web-origin>#g'
               echo
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"

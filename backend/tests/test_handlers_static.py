@@ -44,6 +44,12 @@ FORBIDDEN_DIRECT_IMPORTS = {"boto3", "botocore"}
 # must read its records and tenant only through common.queue_message, which validates the tenant
 # with the same rules as the JWT claim; all the other handler rules above still apply to them.
 QUEUE_HANDLERS = {"assessment_worker.py"}
+# Cognito trigger handlers run inside sign-in, before any token exists, so there are no authorizer
+# claims to read: they produce the claim instead. Listed by name for the same reason. They read the
+# trigger event only through common.cognito_trigger (which validates it and the tenant with the
+# common.auth rules) and every other handler rule above still applies to them.
+TRIGGER_HANDLERS = {"pre_token_generation.py"}
+NON_API_HANDLERS = QUEUE_HANDLERS | TRIGGER_HANDLERS
 
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
@@ -161,12 +167,49 @@ def test_the_expected_handlers_exist_and_expose_a_handler_function() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", [p for p in HANDLERS if p.name not in QUEUE_HANDLERS], ids=lambda p: p.name
+    "path", [p for p in HANDLERS if p.name not in NON_API_HANDLERS], ids=lambda p: p.name
 )
 def test_every_handler_takes_the_tenant_from_common_auth(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     assert "from migrateiq.common.auth import get_tenant_context" in text
     assert "get_tenant_context(event)" in text
+
+
+def trigger_handler_problems(source: str) -> list[str]:
+    """AST check: calls add_tenant_claim; never uses get_tenant_context or the body helpers."""
+    tree = ast.parse(source)
+    called: set[str] = set()
+    problems: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            called.add(func.id if isinstance(func, ast.Name) else getattr(func, "attr", ""))
+        if isinstance(node, ast.Name | ast.Attribute):
+            ident = node.id if isinstance(node, ast.Name) else node.attr
+            if ident in {"get_tenant_context", "parse_json_body", "path_parameter"}:
+                problems.append(f"line {node.lineno}: uses {ident}")
+    if "add_tenant_claim" not in called:
+        problems.append("no call to add_tenant_claim")
+    return problems
+
+
+@pytest.mark.parametrize(
+    "path", [p for p in HANDLERS if p.name in TRIGGER_HANDLERS], ids=lambda p: p.name
+)
+def test_trigger_handlers_delegate_to_the_trigger_module(path: Path) -> None:
+    assert trigger_handler_problems(path.read_text(encoding="utf-8")) == []
+
+
+def test_the_trigger_handler_checker_fails_on_bad_snippets() -> None:
+    assert trigger_handler_problems("def handler(event, context):\n    return event\n")
+    assert trigger_handler_problems(
+        "def handler(event, context):\n    add_tenant_claim(event)\n"
+        "    return get_tenant_context(event)\n"
+    )
+
+
+def test_the_trigger_handler_list_names_only_files_that_exist() -> None:
+    assert {p.name for p in HANDLERS} >= TRIGGER_HANDLERS
 
 
 def queue_handler_problems(source: str) -> list[str]:

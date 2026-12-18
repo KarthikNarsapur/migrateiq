@@ -115,6 +115,14 @@ class TestAcceptance:
         assert len(result_keys(api_env)) == 1
 
 
+def no_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """Simulate a missing price snapshot whatever is committed (rule 13: no fallback)."""
+    from migrateiq.services import pricing_source
+
+    monkeypatch.setattr(pricing_source, "SNAPSHOT_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr(pricing_source, "_cached", None)
+
+
 class TestRecoverability:
     def test_a_crash_while_storing_the_result_leaves_the_item_queued_and_redelivers(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
@@ -221,9 +229,10 @@ class TestRecoverability:
         assert item_of(api_env, "tenant-a", bad)["status"] == "QUEUED"
 
     def test_without_a_pricing_provider_nothing_is_stored_and_the_message_is_retried(
-        self, api_env: Any
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
         """Rule 13: the fixture is never a fallback. The item waits, then fails, unpriced."""
+        no_snapshot(monkeypatch, tmp_path)
         assessment = queued_csv(api_env)
         result = run_worker("tenant-a", assessment.assessment_id)
         assert len(result["batchItemFailures"]) == 1
@@ -714,9 +723,10 @@ class TestCrashLoggingAndTransientPricing:
         assert "SECRET-GIVE-UP-TEXT" not in log_capture.text
 
     def test_a_missing_price_source_is_retried_even_on_the_last_delivery_without_failing_it(
-        self, api_env: Any
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
         """Not the message's fault: it must not burn the item. The DLQ redrive still bounds it."""
+        no_snapshot(monkeypatch, tmp_path)
         assessment = queued_csv(api_env)
         last = api_env.settings.queue_max_receives
         result = run_worker("tenant-a", assessment.assessment_id, receive_count=last)

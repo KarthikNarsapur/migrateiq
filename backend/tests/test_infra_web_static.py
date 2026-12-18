@@ -6,6 +6,7 @@ OAC, and the exact security headers.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -31,10 +32,9 @@ def _block(code: str, header: str) -> str:
 
 
 def _csp() -> dict[str, str]:
-    code = (WEB / "cloudfront.tf").read_text(encoding="utf-8")
-    block = _block(code, "content_security_policy = join(")
-    parts = re.findall(r'"([a-z-]+) ([^"]*)"', block)
-    return dict(parts)
+    """The CSP directives from the file that CloudFront, Pages and the tests share."""
+    shared = json.loads((WEB / "security_headers.json").read_text(encoding="utf-8"))
+    return dict(d.split(" ", 1) for d in shared["content_security_policy"])
 
 
 def test_module_exists_and_is_wired_into_dev() -> None:
@@ -74,11 +74,15 @@ def test_bucket_policy_denies_non_tls_and_allows_only_cloudfront_by_source_arn()
     assert re.search(
         r'variable\s*=\s*"aws:SecureTransport"\s*\n\s*values\s*=\s*\["false"\]', policy
     )
-    allow = _block(policy, 'sid    = "AllowCloudFrontReadOnly"')
+    # The TLS deny is unconditional; the CloudFront read grant exists only with the distribution.
+    allow = _block(policy, 'dynamic "statement"')
+    assert "for_each = var.enable_cloudfront ? [1] : []" in allow
+    assert 'sid    = "AllowCloudFrontReadOnly"' in allow
     assert 'identifiers = ["cloudfront.amazonaws.com"]' in allow
     assert 'variable = "aws:SourceArn"' in allow
-    assert "aws_cloudfront_distribution.web.arn" in allow
+    assert "local.distribution_arn" in allow
     assert allow.count("s3:") == 1 and '"s3:GetObject"' in allow
+    assert policy.count('dynamic "statement"') == 1
     # The only principal "*" statement is the TLS deny.
     for stmt in re.findall(r"statement \{.*?\n  \}\n", policy, re.DOTALL):
         if re.search(r'identifiers\s*=\s*\["\*"\]', stmt):
@@ -122,18 +126,21 @@ def test_web_key_policy() -> None:
     code = _web_code()
     policy = _block(code, 'data "aws_iam_policy_document" "web_key"')
     statements = re.findall(r"\n  statement \{.*?\n  \}\n", policy, re.DOTALL)
-    assert len(statements) == 3
+    assert len(statements) == 2  # administration and use through S3 in this account
     wildcard = [x for x in statements if re.search(r'identifiers\s*=\s*\["\*"\]', x)]
     assert wildcard
     for stmt in wildcard:
         assert 'variable = "kms:ViaService"' in stmt, stmt
         assert 'variable = "kms:CallerAccount"' in stmt, stmt
-    cf = next(x for x in statements if 'sid    = "AllowCloudFrontToDecrypt"' in x)
+    cf = _block(policy, 'dynamic "statement"')
+    assert "for_each = var.enable_cloudfront ? [1] : []" in cf
+    assert 'sid    = "AllowCloudFrontToDecrypt"' in cf
     assert re.search(
         r'test\s*=\s*"StringEquals"\s*\n\s*variable = "aws:SourceArn"\s*\n'
-        r"\s*values\s*=\s*\[aws_cloudfront_distribution\.web\.arn\]",
+        r"\s*values\s*=\s*\[local\.distribution_arn\]",
         cf,
     )
+    assert policy.count('dynamic "statement"') == 1
     assert not re.search(r'"kms:\*"', policy)
     key = _block(code, 'resource "aws_kms_key" "web"')
     assert re.search(r"enable_key_rotation\s*=\s*true", key)
@@ -164,7 +171,7 @@ def test_csp_has_exact_directives_and_no_unsafe_keywords() -> None:
     assert csp["script-src"] == "'self'"
     assert csp["style-src"] == "'self'"
     assert csp["img-src"] == "'self' data:"
-    assert csp["connect-src"] == "${local.csp_connect_src}"
+    assert csp["connect-src"] == "{connect_src}"
     assert csp["frame-ancestors"] == "'none'"
     assert csp["base-uri"] == "'self'"
     assert csp["form-action"] == "'self'"
@@ -174,10 +181,20 @@ def test_csp_has_exact_directives_and_no_unsafe_keywords() -> None:
         "frame-ancestors", "base-uri", "form-action", "object-src",
     }  # fmt: skip
     code = _web_code()
-    assert "unsafe-inline" not in code
-    assert "unsafe-eval" not in code
+    shared = (WEB / "security_headers.json").read_text(encoding="utf-8")
+    for text in (code, shared):
+        assert "unsafe-inline" not in text
+        assert "unsafe-eval" not in text
+        assert "https://*" not in text
     assert "'self'" in re.search(r"csp_connect_src\s*=\s*(.*)", code).group(1)  # type: ignore[union-attr]
-    assert "https://*" not in code
+    # The Terraform side builds the policy from the shared file and nothing else.
+    assert 'jsondecode(file("${path.module}/security_headers.json"))' in code
+    assert re.search(
+        r"content_security_policy\s*=\s*replace\("
+        r'join\("; ", local\.security_headers\.content_security_policy\), '
+        r'"\{connect_src\}", local\.csp_connect_src\)',
+        code,
+    )
 
 
 def test_csp_origins_come_only_from_variables_that_default_empty() -> None:
@@ -263,3 +280,132 @@ def test_logs_bucket_policy_admits_the_web_bucket() -> None:
     storage = _code(INFRA / "modules" / "storage" / "main.tf")
     assert "extra_log_source_bucket_arns" in storage
     assert "extra_log_source_bucket_arns" in _code(DEV / "main.tf")
+
+
+# ---------------------------------------------------------------------------
+# The CloudFront switch (docs/web-hosting.md): the AWS account is not verified yet, so only
+# what that blocks is gated. Everything already in the state must keep its address.
+# ---------------------------------------------------------------------------
+
+# module.web.* addresses that exist in the dev state after the failed first deploy (read from its
+# "Refreshing state" and "Creation complete" lines). None of them may gain count or for_each.
+EXISTING_WEB_RESOURCES = (
+    ("aws_cloudfront_origin_access_control", "web"),
+    ("aws_cloudfront_response_headers_policy", "web"),
+    ("aws_s3_bucket", "web"),
+    ("aws_s3_bucket_ownership_controls", "web"),
+    ("aws_s3_bucket_versioning", "web"),
+    ("aws_s3_bucket_public_access_block", "web"),
+    ("aws_s3_bucket_logging", "web"),
+    ("aws_s3_bucket_lifecycle_configuration", "web"),
+    ("aws_wafv2_web_acl", "web"),
+)
+
+
+def test_only_the_distribution_is_count_gated_and_existing_resources_keep_their_address() -> None:
+    code = _web_code()
+    gated = re.findall(r'resource "(\w+)" "(\w+)" \{\s*(?:#[^\n]*\n\s*)*(count|for_each)\b', code)
+    assert gated == [("aws_cloudfront_distribution", "web", "count")]
+    for kind, name in EXISTING_WEB_RESOURCES:
+        block = _block(code, f'resource "{kind}" "{name}"')
+        assert not re.search(r"^  (count|for_each)\s*=", block, re.MULTILINE), (kind, name)
+    dist = _block(code, 'resource "aws_cloudfront_distribution" "web"')
+    assert re.search(r"count\s*=\s*var\.enable_cloudfront \? 1 : 0", dist)
+
+
+def test_no_moved_block_and_nothing_destroys_on_the_switch() -> None:
+    code = _web_code() + _code(DEV / "main.tf")
+    assert "moved {" not in code
+    for path in sorted(WEB.glob("*.tf")):
+        text = path.read_text(encoding="utf-8")
+        assert "removed {" not in text
+        assert "create_before_destroy" not in text
+    # The key is protected, and the flag does not reach it.
+    key = _block(_web_code(), 'resource "aws_kms_key" "web"')
+    assert "prevent_destroy = true" in key
+    assert "enable_cloudfront" not in key
+
+
+def test_the_switch_defaults_off_in_the_module_and_the_stack() -> None:
+    for path in (WEB / "variables.tf", DEV / "variables.tf"):
+        block = _block(path.read_text(encoding="utf-8"), 'variable "enable_cloudfront"')
+        assert "type        = bool" in block
+        assert re.search(r"default\s*=\s*false", block)
+    assert "enable_cloudfront = var.enable_cloudfront" in _block(
+        _code(DEV / "main.tf"), 'module "web"'
+    )
+
+
+def test_everything_that_reads_the_distribution_goes_through_one_or_a_gated_block() -> None:
+    code = _web_code()
+    # No bare reference to the now-counted resource: an index into an empty tuple is an error.
+    refs = re.findall(r"aws_cloudfront_distribution\.web(?!\[\*\])", code)
+    assert refs == [], refs
+    assert "distribution_arn         = one(aws_cloudfront_distribution.web[*].arn)" in code
+    outputs = _code(WEB / "outputs.tf")
+    for name in ("distribution_id", "distribution_arn", "distribution_domain_name"):
+        assert re.search(
+            rf'output "{name}" \{{.*?value\s*=\s*(one\(|local\.distribution_)', outputs, re.DOTALL
+        )
+    assert re.search(r"app_origin\s*=\s*var\.enable_cloudfront \? ", code)
+
+
+def test_the_web_origin_input_is_validated_and_replaces_the_module_origin() -> None:
+    dev_vars = (DEV / "variables.tf").read_text(encoding="utf-8")
+    block = _block(dev_vars, 'variable "web_app_origin"')
+    assert re.search(r'default\s*=\s*""', block)
+    pattern = re.search(r'regex\("(.+?)", var\.web_app_origin\)', block)
+    assert pattern
+    rx = re.compile(pattern.group(1).replace("\\\\.", "\\."))
+    for ok in ("https://migrateiq-dev.pages.dev", "https://app.example.com"):
+        assert rx.fullmatch(ok), ok
+    for bad in (
+        "http://a.pages.dev",
+        "https://a.pages.dev/",
+        "https://a.pages.dev/x",
+        "https://a.pages.dev:8443",
+        "https://*.pages.dev",
+        "https://A.pages.dev",
+        "https://localhost",
+        "https://a.pages.dev\nx",
+        "a.pages.dev",
+    ):
+        assert not rx.fullmatch(bad), bad
+    dev = _code(DEV / "main.tf")
+    assert (
+        'web_app_origin   = var.web_app_origin != "" ? var.web_app_origin : module.web.app_origin'
+        in dev
+    )
+    assert (
+        'api_allowed_origin = var.web_app_origin != "" ? var.web_app_origin : var.allowed_origin'
+        in dev
+    )
+    assert "allowed_origin          = local.api_allowed_origin" in dev
+    assert '"${local.web_app_origin}/auth/callback"' in dev
+    assert '"${local.web_app_origin}/"' in dev
+    assert "allowed_origins = [local.web_app_origin]" in dev
+    assert "module.web.app_origin" not in dev.replace(": module.web.app_origin\n", "\n").replace(
+        " : module.web.app_origin", ""
+    )
+    outputs = _code(DEV / "outputs.tf")
+    assert "module.web.app_origin" not in outputs
+    assert "${local.web_app_origin}/auth/callback" in outputs
+
+
+def test_gated_consumers_depend_only_on_plan_time_values() -> None:
+    dev = _code(DEV / "main.tf")
+    assert 'web_origin_known = var.web_app_origin != "" || var.enable_cloudfront' in dev
+    cors = _block(dev, 'resource "aws_s3_bucket_cors_configuration" "uploads"')
+    assert "count = var.enable_upload_cors && local.web_origin_known ? 1 : 0" in cors
+    assert (
+        "local.web_origin_known ? [" in dev
+    )  # callback and logout URLs stay empty without an origin
+
+
+def test_no_cloudfront_distribution_is_created_by_default() -> None:
+    # With the defaults the plan can add no aws_cloudfront_distribution, so AWS's account
+    # verification block cannot fail the apply.
+    assert re.search(
+        r"default\s*=\s*false",
+        _block((DEV / "variables.tf").read_text(encoding="utf-8"), 'variable "enable_cloudfront"'),
+    )

@@ -95,3 +95,57 @@ variable "logout_urls" {
     error_message = "logout_urls must be exact https URLs (http only for localhost) with no wildcard, query or fragment."
   }
 }
+
+# --- Self sign-up -------------------------------------------------------------
+
+variable "enable_self_signup" {
+  description = "Let customers create their own account. Each sign-up becomes its own tenant: a Pre Token Generation Lambda sets custom:tenant_id from the verified sub (never from anything the client sends). False keeps the pool admin-create-only, exactly as before. True requires the trigger Lambda inputs below, and the pool refuses to plan without them."
+  type        = bool
+  default     = false
+}
+
+variable "permissions_boundary_arn" {
+  description = "ARN of the project permissions boundary policy, carried by the trigger Lambda's role (CLAUDE.md rule 3). Needed only with enable_self_signup."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.permissions_boundary_arn == "" || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_-]+$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be empty or an IAM policy ARN."
+  }
+}
+
+variable "lambda_artifact_bucket" {
+  description = "S3 bucket that holds the Lambda package (the same zip the API functions use). Needed only with enable_self_signup."
+  type        = string
+  default     = ""
+}
+
+variable "lambda_artifact_key" {
+  description = "Object key of the Lambda package zip. Needed only with enable_self_signup."
+  type        = string
+  default     = ""
+}
+
+variable "lambda_artifact_version" {
+  description = "S3 object version ID of the package. Null uses the latest version."
+  type        = string
+  default     = null
+}
+
+variable "log_retention_days" {
+  description = "Retention of the trigger Lambda's log group, in days. One year, as Checkov expects and as the API log groups."
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "log_retention_days must be a value CloudWatch Logs supports."
+  }
+}
+
+variable "logs_kms_key_arn" {
+  description = "ARN of a customer managed key for the trigger's log group. Empty by default: logs:AssociateKmsKey is not in the apply role, so a key here fails the apply until bootstrap allows it. The log group is then encrypted with the CloudWatch Logs service key."
+  type        = string
+  default     = ""
+}
