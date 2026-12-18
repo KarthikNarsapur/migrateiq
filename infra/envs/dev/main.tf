@@ -14,8 +14,15 @@ locals {
   # Browser-facing origins for the web app's CSP connect-src (T1-5). Built from
   # variables and the API module, never from module.auth or module.web, so the
   # web module does not depend on modules that depend on it.
-  managed_login_enabled = var.cognito_domain_prefix != ""
-  cognito_origin        = local.managed_login_enabled ? "https://${var.cognito_domain_prefix}.auth.${var.aws_region}.amazoncognito.com" : ""
+  #
+  # The managed login prefix is global across AWS, so it carries a short hash of
+  # the account ID: unique per account, and the account ID itself is never in
+  # code. Hex digits cannot spell "aws", "amazon" or "cognito", which Cognito
+  # forbids in a prefix; the auth module validates the whole prefix.
+  # (coalesce() would also skip "", so the off switch is an explicit null test.)
+  cognito_domain_prefix = var.cognito_domain_prefix == null ? "${local.name_prefix}-${substr(sha256(data.aws_caller_identity.current.account_id), 0, 8)}" : var.cognito_domain_prefix
+  managed_login_enabled = local.cognito_domain_prefix != ""
+  cognito_origin        = local.managed_login_enabled ? "https://${local.cognito_domain_prefix}.auth.${var.aws_region}.amazoncognito.com" : ""
   api_origin            = try(regex("^https://[a-z0-9.-]+", module.api[0].api_invoke_url), "")
   upload_origin         = "https://${module.storage.upload_bucket_name}.s3.${var.aws_region}.amazonaws.com"
 
@@ -38,12 +45,13 @@ module "auth" {
 
   name_prefix = local.name_prefix
 
-  # Managed login for the web app (T1-5): authorization code flow with PKCE.
-  # Off until cognito_domain_prefix is set, because the apply role cannot yet
-  # create a user pool domain (bootstrap change needed, see frontend/README.md).
-  # The URLs come from the web module; the web module takes nothing from this
-  # module (cognito_origin is built from the variable below), so no cycle.
-  domain_prefix = var.cognito_domain_prefix
+  # Managed login for the web app (T1-5): authorization code flow with PKCE,
+  # on by default (bootstrap grants cognito-idp:*UserPoolDomain). The callback
+  # and logout URLs come from the web module's CloudFront origin. No cycle: the
+  # web module takes nothing from this module (its cognito_origin is built from
+  # local.cognito_domain_prefix), and the API module takes only the pool ARN,
+  # not the client, so the client can wait for the distribution.
+  domain_prefix = local.cognito_domain_prefix
   callback_urls = local.managed_login_enabled ? ["${module.web.app_origin}/auth/callback"] : []
   logout_urls   = local.managed_login_enabled ? ["${module.web.app_origin}/"] : []
 }
@@ -134,8 +142,14 @@ module "api" {
   retention_days          = local.retention_days
   pending_max_age_minutes = local.pending_max_age_minutes
 
-  # Left at the module defaults until bootstrap allows them: reserved
-  # concurrency, KMS on log groups, the usage plan and the worker mapping.
+  # The queue is consumed only with the event source mapping (batch size 1,
+  # ReportBatchItemFailures, maximum concurrency and the queue's 6x visibility
+  # timeout and redrive come from the module defaults).
+  enable_worker_event_source_mapping = var.enable_worker_event_source_mapping
+
+  # Still at the module defaults: reserved concurrency (a reservation can fail
+  # on an account whose concurrency quota is low, and the mapping's maximum
+  # concurrency already bounds the worker), KMS on log groups and the usage plan.
 }
 
 module "alarms" {
@@ -186,8 +200,7 @@ module "web" {
 # S3's answer. Only the app origin, only POST, no credentials. Declared here
 # rather than in the storage module because it needs the web module's origin
 # and the web module already depends on the storage module.
-# Off until enable_upload_cors is set: the apply role needs s3:PutBucketCORS
-# on the uploads bucket, which the bootstrap stack does not grant yet.
+# On by default; the apply role holds s3:PutBucketCORS on the uploads bucket.
 resource "aws_s3_bucket_cors_configuration" "uploads" {
   count = var.enable_upload_cors ? 1 : 0
 

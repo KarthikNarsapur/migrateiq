@@ -106,9 +106,10 @@ output "managed_login_origin" {
 # Runtime configuration for the frontend: the deploy workflow writes this map,
 # as is, to /config.json in the web bucket (terraform output -json
 # frontend_build_env). The keys are exactly the ones src/config.ts accepts; any
-# other key makes the app refuse the file. None of these is a secret. A null
-# value means the piece does not exist yet, and the app shows its configuration
-# error page until it does.
+# other key makes the app refuse the file. None of these is a secret. No value
+# is ever null (scripts/validate_frontend_config.py requires strings): a piece
+# that does not exist yet, or is switched off, is an empty string, and the app
+# shows its configuration error page until it is set.
 # The API only answers the browser if var.allowed_origin equals web_app_origin.
 # It cannot be wired from module.web here: the web CSP takes the API origin and
 # the API's gateway responses (part of its deployment) take allowed_origin,
@@ -116,8 +117,8 @@ output "managed_login_origin" {
 output "frontend_build_env" {
   description = "Frontend runtime configuration (config.json). The API's allowed_origin must equal web_app_origin."
   value = {
-    apiBaseUrl    = one(module.api[*].api_invoke_url)
-    cognitoDomain = local.cognito_origin == "" ? null : local.cognito_origin
+    apiBaseUrl    = try(module.api[0].api_invoke_url, "")
+    cognitoDomain = local.cognito_origin
     clientId      = module.auth.user_pool_client_id
     userPoolId    = module.auth.user_pool_id
     region        = var.aws_region

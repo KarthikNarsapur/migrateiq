@@ -52,13 +52,19 @@ variable "alarm_email" {
 }
 
 variable "cognito_domain_prefix" {
-  description = "Prefix of the Cognito managed login domain for the web app. Empty (the default) creates no domain and leaves the app client SRP-only. Needs cognito-idp:*UserPoolDomain in the apply role first."
+  description = "Override for the prefix of the Cognito managed login domain. Null (the default) derives a globally unique prefix from the name prefix and a hash of the account ID; an empty string creates no domain and leaves the app client SRP-only."
   type        = string
-  default     = ""
+  default     = null
 }
 
 variable "enable_upload_cors" {
-  description = "Whether to put a CORS rule on the uploads bucket that lets the app origin POST pre-signed uploads. Needs s3:PutBucketCORS in the apply role first."
+  description = "Whether to put a CORS rule on the uploads bucket that lets the app origin POST pre-signed uploads (s3:PutBucketCORS, granted in bootstrap)."
   type        = bool
-  default     = false
+  default     = true
+}
+
+variable "enable_worker_event_source_mapping" {
+  description = "Connect the work queue to the worker Lambda (lambda:CreateEventSourceMapping, granted in bootstrap). Without it no assessment is ever processed."
+  type        = bool
+  default     = true
 }

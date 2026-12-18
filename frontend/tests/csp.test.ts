@@ -78,7 +78,10 @@ describe("CSP in infra/modules/web", () => {
     expect(block).toMatch(/cognito_origin\s*=\s*local\.cognito_origin/);
     // The same origins the app is configured with (src/config.ts).
     expect(dev).toMatch(/upload_origin\s*=\s*"https:\/\/\$\{module\.storage\.upload_bucket_name\}\.s3\.\$\{var\.aws_region\}\.amazonaws\.com"/);
-    expect(dev).toMatch(/cognito_origin\s*=.*"https:\/\/\$\{var\.cognito_domain_prefix\}\.auth\.\$\{var\.aws_region\}\.amazoncognito\.com"/);
+    expect(dev).toMatch(/cognito_origin\s*=.*"https:\/\/\$\{local\.cognito_domain_prefix\}\.auth\.\$\{var\.aws_region\}\.amazoncognito\.com"/);
+    // The managed login domain prefix is derived from a hash of the account ID, never written out.
+    expect(dev).toMatch(/substr\(sha256\(data\.aws_caller_identity\.current\.account_id\), 0, 8\)/);
+    expect(dev).toMatch(/domain_prefix\s*=\s*local\.cognito_domain_prefix/);
     expect(dev).toMatch(/"\$\{module\.web\.app_origin\}\/auth\/callback"/);
   });
 });

@@ -89,24 +89,24 @@ upload and Cognito origins. `tests/csp.test.ts` parses that policy, checks the d
 production build into a temporary directory and asserts that `index.html` has no inline script,
 style or event handler and loads nothing from another origin, and that the bundle has no `eval`.
 
-## What still has to happen before an end-to-end sign-in works
+## Dev stack switches (`infra/envs/dev`)
 
-These are infra steps outside this PR's reach (the apply role lacks the permissions, or the path
-is protected):
+The bootstrap stack grants the apply role what these need, so they are on by default:
 
-1. **Bootstrap (human apply):** grant the apply role `cognito-idp:CreateUserPoolDomain`,
-   `DescribeUserPoolDomain`, `UpdateUserPoolDomain`, `DeleteUserPoolDomain` on the pool, and
-   `s3:PutBucketCORS` (and `s3:DeleteBucketCORS`) on the uploads bucket.
-2. Then set `cognito_domain_prefix` (enables the managed login domain and the client's OAuth code
-   flow with the CloudFront callback and logout URLs) and `enable_upload_cors = true` in
-   `infra/envs/dev`.
-3. Set the API's `allowed_origin` to the `web_app_origin` output (CORS on the API); it **must
-   equal the web app origin** or the browser cannot read any API answer. It is not wired from
-   `module.web` in dev because that would be a dependency cycle (web CSP <- API origin, API
-   gateway responses <- allowed_origin <- CloudFront domain).
-4. **Deploy workflow (protected path):** write `terraform output -json frontend_build_env` to
-   `config.json` next to `index.html` (Content-Type `application/json`, `Cache-Control: no-cache`,
-   and not removed by `s3 sync --delete`).
+- **Managed login domain.** The prefix is derived as `<name_prefix>-<first 8 hex of
+  sha256(account ID)>`: globally unique, no account ID in code, and hex cannot spell `aws`,
+  `amazon` or `cognito`. `cognito_domain_prefix` overrides it (`""` turns the domain and the
+  client's OAuth flow off). The client's callback and logout URLs are the CloudFront origin's
+  `/auth/callback` and `/`.
+- **Uploads bucket CORS** (`enable_upload_cors`): POST from the app origin only.
+- **Worker event source mapping** (`enable_worker_event_source_mapping`): without it the queue is
+  never consumed.
+
+The deploy workflow passes `allowed_origin` (the API's CORS origin, which must equal
+`web_app_origin`; it cannot be wired inside Terraform without a dependency cycle) and writes
+`config.json` from `frontend_build_env` through `scripts/validate_frontend_config.py`.
+`frontend_build_env` never emits null: a missing or switched-off piece is an empty string, which
+the validator accepts and the app answers with its configuration error page.
 
 Local development against dev needs `http://localhost:5173/auth/callback` added to the client's
 callback URLs; it is not added by default.
