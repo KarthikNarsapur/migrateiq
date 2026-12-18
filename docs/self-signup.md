@@ -37,3 +37,25 @@ Customers create their own account. Each sign-up becomes its own tenant.
   clean-up of confirmed but unused accounts.
 - Managed login shows the "Sign up" link only after the pool update is applied.
 - Pre-existing users keep the tenant they have. Admin-created users are unaffected.
+- The `t-` tenant prefix is reserved for derived tenants. The trigger refuses a stored tenant that starts
+  with `t-` unless it equals `t-` plus that user's own sub. Admins must never assign `t-` ids.
+- Cost scales with the number of accounts: there are no per-account or global caps on uploads,
+  assessments or storage, and the API usage plan is off (WAF rate limit and stage throttle only). Set an
+  AWS budget alarm before opening sign-up to real customers.
+- Email abuse: an attacker can exhaust the default sender's daily quota (SignUp, ResendConfirmationCode,
+  ForgotPassword), which also blocks password resets for admin-created users, and can send confirmation
+  mail to third parties. SES plus a CAPTCHA or WAF in front of Cognito is required before production.
+- A deleted and re-created user gets a new sub, so a new tenant; the old tenant's data is orphaned until
+  retention removes it.
+- With the dev switch `enable_self_signup && lambda_artifact_bucket != ""`, a plan run without the
+  artifact values turns self sign-up off (safe direction).
+
+## Rollout order and acceptance
+
+1. Merge and apply the bootstrap PR (Lambda permission for the Cognito principal) first. Applying the
+   pool update without the invoke permission makes every sign-in fail closed until it exists.
+2. Run the dev deploy. Expect an in-place update of the user pool plus five creates (function, role,
+   role policy, log group, permission), and no replacement of the pool.
+3. Acceptance: sign up, confirm the email, enrol MFA, sign in, decode the ID token and check that
+   `custom:tenant_id` equals `t-` plus the `sub`. If the claim is absent the API rejects the request
+   (`missing_tenant_claim`), so this fails closed.

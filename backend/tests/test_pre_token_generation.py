@@ -201,3 +201,24 @@ class TestNoPersonalDataInLogs:
         for line in text.splitlines():
             if line.startswith("{"):
                 json.loads(line)
+
+
+def test_a_stored_tenant_in_the_derived_namespace_must_be_the_users_own() -> None:
+    from migrateiq.common import cognito_trigger
+    from migrateiq.common.errors import ForbiddenError
+
+    own = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+    other = "ffffffff-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+
+    def event(stored: str) -> dict[str, object]:
+        return {
+            "triggerSource": "TokenGeneration_Authentication",
+            "request": {"userAttributes": {"sub": own, "custom:tenant_id": stored}},
+            "response": {},
+        }
+
+    result = cognito_trigger.add_tenant_claim(event(f"t-{own}"))
+    claims = result["response"]["claimsAndScopeOverrideDetails"]["idTokenGeneration"]
+    assert claims["claimsToAddOrOverride"]["custom:tenant_id"] == f"t-{own}"
+    with pytest.raises(ForbiddenError):
+        cognito_trigger.add_tenant_claim(event(f"t-{other}"))

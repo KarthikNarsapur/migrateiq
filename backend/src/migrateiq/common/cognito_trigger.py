@@ -39,11 +39,16 @@ def _mapping_at(parent: Mapping[str, Any], key: str, reason: str) -> Mapping[str
 
 def _tenant_for(attributes: Mapping[str, Any]) -> str:
     existing = attributes.get(TENANT_CLAIM)
-    if existing is not None and existing != "":
-        return validate_tenant_id(existing)
     sub = attributes.get("sub")
     if not isinstance(sub, str) or not _SUB.fullmatch(sub):
         raise ForbiddenError("invalid_sub")
+    if existing is not None and existing != "":
+        tenant = validate_tenant_id(existing)
+        # The derived namespace is reserved: an admin-assigned id that looks
+        # derived must be this user's own, never another sign-up's tenant.
+        if tenant.startswith(DERIVED_PREFIX) and tenant != DERIVED_PREFIX + sub:
+            raise ForbiddenError("reserved_tenant_prefix")
+        return tenant
     return validate_tenant_id(DERIVED_PREFIX + sub)
 
 
