@@ -63,9 +63,10 @@ variable "lambda_artifact_version" {
 }
 
 variable "alarm_email" {
-  description = "Address that receives alarm notifications. Empty creates no subscription. Personal data: supply it at apply time (TF_VAR_alarm_email), never commit it. A person confirms the subscription from the email SNS sends."
+  description = "Address that receives alarm notifications. Empty creates no subscription. Personal data: the deploy workflow supplies it from the GitHub secret ALARM_EMAIL (TF_VAR_alarm_email), never commit it. A person confirms the subscription from the email SNS sends."
   type        = string
   default     = ""
+  sensitive   = true
 }
 
 variable "cognito_domain_prefix" {

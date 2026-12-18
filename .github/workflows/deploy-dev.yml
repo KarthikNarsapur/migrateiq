@@ -386,6 +386,10 @@ jobs:
           ARTIFACT_BUCKET: ${{ steps.upload.outputs.bucket }}
           ARTIFACT_KEY: ${{ steps.upload.outputs.key }}
           ARTIFACT_VERSION: ${{ steps.upload.outputs.version }}
+          # Alarm recipient (personal data, so a secret, never committed). Empty
+          # creates no subscription. The variable is sensitive, so plan and apply
+          # output, and the job summary, show "(sensitive value)".
+          TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}
         run: |
           set -o pipefail
           args=(
