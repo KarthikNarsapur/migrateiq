@@ -612,6 +612,21 @@ data "aws_iam_policy_document" "apply_api" {
     }
   }
 
+  # Cognito may invoke the pre-token-generation trigger and nothing else. One
+  # function ARN, one principal, so this cannot grant invoke rights on the API
+  # functions or let Cognito invoke any other dev function.
+  statement {
+    sid       = "AllowCognitoToInvokePreTokenFunction"
+    effect    = "Allow"
+    actions   = ["lambda:AddPermission", "lambda:RemovePermission"]
+    resources = ["${local.arn_base}:lambda:${local.region}:${local.account_id}:function:${local.dev_prefix}-pre-token"]
+    condition {
+      test     = "StringEquals"
+      variable = "lambda:Principal"
+      values   = ["cognito-idp.amazonaws.com"]
+    }
+  }
+
   # --- API Gateway (REST) ---------------------------------------------------
 
   # Scoped by ARN only. REST API IDs are random, and the AWS documentation
