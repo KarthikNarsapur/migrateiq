@@ -3,12 +3,15 @@
 Evidence for the AWS Foundational Technical Review (work item T1-6 in `docs/product-plan.md`).
 
 - Generated: 2026-12-18
-- Reflects: `main` at commit `50ebba7fa5b719fc98984558f9d98db7acb47807`
-  ("Download reports in the same tab; withhold Savings Plan figures without rates (#41)")
-- Status: **second draft, refreshed against `main`.** Every row cites a file and a test or a CI
-  job. Nothing here records an observation of the running AWS account: the end-to-end run (T2-8,
-  G-PEND-4) and the 12 "Needs human evidence" controls are the owner's. Re-run this refresh after
+- Reflects: `main` at commit `019bc406825f4812318efc8185b7b084ef4e4ac0`
+  ("docs: refresh the end-to-end dev runbook for the live stack (#43)")
+- Status: **second draft, refreshed against `main`.** Every Met row cites a file and a test or CI
+  job. Nothing here records an observation of the running AWS account: the end-to-end run (the runbook
+  `docs/runbooks/e2e-dev.md` is on `main` but has not been run by a person, G-PEND-4) and the 12 "Needs human evidence" controls are the owner's. Re-run this refresh after
   the runbook is executed.
+
+Control counts (checked by the test): 98 controls, of which 49 Met, 19 Partially met, 17 Gap,
+12 Needs human evidence and 1 Not applicable.
 
 ## Contents
 

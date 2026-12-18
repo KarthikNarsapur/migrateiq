@@ -18,7 +18,7 @@ does not exist.
 
 | Id | Gap or risk | Source | Severity | Closes by |
 |---|---|---|---|---|
-| G-ACC-1 | No separate production account and no production environment, approval gate or environment-scoped role. Everything runs in one standalone dev account, and several apply-role permissions are accepted only because of that (G-IAM-3 to G-IAM-11, G-IAM-15). | `docs/product-plan.md` (sections 1, 2, 7), `infra/bootstrap/README.md`, `docs/decisions.md` | High | CloudThat (company account, ask Sana and IT), then Code (prod stack with its own boundary and environment-scoped role) |
+| G-ACC-1 | No separate production account and no production environment, approval gate or environment-scoped role. Everything runs in one standalone dev account, and several apply-role permissions are accepted only because of that (G-IAM-3 to G-IAM-11, G-IAM-15). | `docs/product-plan.md` (sections 1, 2, 7), `infra/bootstrap/README.md`, `docs/decisions.md` | High | CloudThat (company account; ask the account owner and IT), then Code (prod stack with its own boundary and environment-scoped role) |
 | G-ACC-2 | Root user: MFA, no root access keys, use only by exception. Not evidenced by anything in the repository. | `docs/product-plan.md` (section 6) | High | Human: IAM credential report and account summary screenshot |
 | G-ACC-3 | Account alternate contacts (security, operations, billing) not evidenced; the security mailbox in SECURITY.md is still a TODO. | `SECURITY.md` | Medium | Human: set alternate contacts to monitored distribution lists; CloudThat: the mailbox |
 | G-ACC-4 | No CloudTrail trail is defined in this repository. Whether an account or organisation trail exists (multi-region, log file validation, encrypted, retained) is unknown. | `infra/envs/dev/main.tf` (no trail) | High | Human evidence of an existing trail, or Code (a trail module plus bootstrap permissions) |
@@ -146,7 +146,7 @@ does not exist.
 
 | Id | Item | Source | Severity | Closes by |
 |---|---|---|---|---|
-| G-PEND-4 | The end-to-end runbook (T2-8) is not on `main` and has not been run against dev by a person: clean file to report, EICAR through the real upload flow, cross-tenant attempt, expired result, MFA sign-in, alarm delivery, the sign-up acceptance steps, the worker consuming the queue, and the live response headers. Until it is run, every control marked Met is proven by code and tests only, not by an observation of the running account. | `docs/product-plan.md` (section 8), `docs/e2e-runbook-notes.md`, `docs/backlog.md` | High | Code (runbook) + Human (run it) |
+| G-PEND-4 | The end-to-end runbook is on `main` (`docs/runbooks/e2e-dev.md`) but has not been run against dev by a person: clean file to report, EICAR through the real upload flow, cross-tenant attempt, expired result, MFA sign-in, alarm delivery, the sign-up acceptance steps, the worker consuming the queue, and the live response headers. Until it is run, every control marked Met is proven by code and tests only, not by an observation of the running account. | `docs/product-plan.md` (section 8), `docs/runbooks/e2e-dev.md`, `docs/backlog.md` | High | Human (run it and record the results) |
 
 ## Stale documentation found while building this pack
 

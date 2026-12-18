@@ -34,6 +34,13 @@ BARE_TEST = re.compile(r"^test_[a-z0-9_]+$")
 # The owner's list: controls that only a person can show from the AWS account or a process. The
 # pack must keep every one of them as "Needs human evidence" and must not count them as met.
 HUMAN_EVIDENCE_CONTROLS = 12
+STATUS_COUNTS = {
+    "Met": 49,
+    "Partially met": 19,
+    "Gap": 17,
+    "Needs human evidence": HUMAN_EVIDENCE_CONTROLS,
+    "Not applicable": 1,
+}
 # Proof for a Met row: a test, or a CI workflow job. A Terraform address alone is not proof.
 PROOF_PATHS = ("backend/tests/", "frontend/tests/", ".github/workflows/")
 
@@ -215,6 +222,18 @@ def test_a_met_row_cites_a_test_or_a_workflow_not_only_a_terraform_address() -> 
         assert proofs, f"{control}: a Met row must cite a test or a CI workflow, not only a file"
 
 
+def test_the_status_counts_in_the_readme_match_the_control_table() -> None:
+    from collections import Counter
+
+    counts = Counter(r[1] for r in _table_rows(_read("controls.md"), 4))
+    assert dict(counts) == STATUS_COUNTS, "update STATUS_COUNTS and docs/ftr/README.md together"
+    total = sum(STATUS_COUNTS.values())
+    assert (
+        f"{total} controls, of which {STATUS_COUNTS['Met']} Met, "
+        f"{STATUS_COUNTS['Partially met']} Partially met, {STATUS_COUNTS['Gap']} Gap"
+    ) in " ".join(_read("README.md").split())
+
+
 def test_the_human_evidence_controls_are_kept_and_never_counted_as_met() -> None:
     rows = _table_rows(_read("controls.md"), 4)
     human = [r[0] for r in rows if r[1] == "Needs human evidence"]
@@ -231,6 +250,7 @@ def test_the_end_to_end_run_stays_an_open_gap_until_a_person_has_done_it() -> No
     gaps = _read("gaps.md")
     assert "G-PEND-4" in gaps
     assert "has not been run against dev by a person" in gaps
+    assert "docs/runbooks/e2e-dev.md" in gaps
 
 
 def test_closed_gaps_are_not_also_listed_as_open() -> None:
@@ -253,6 +273,22 @@ def test_no_iam_user_or_access_key_resource_exists_under_infra() -> None:
         )
     ]
     assert not offenders, f"IAM users or access keys are declared in {offenders}"
+
+
+def test_no_vpc_or_network_attached_resources_exist_under_infra() -> None:
+    """The proof for "security groups and public subnets are not applicable"."""
+    pattern = re.compile(
+        r'^\s*(?:resource\s+"aws_(?:vpc|subnet|security_group|instance|db_instance|'
+        r'rds_cluster|nat_gateway|internet_gateway|network_interface|lb|elasticache_cluster)"'
+        r"|vpc_config\s*\{)",
+        re.M,
+    )
+    offenders = [
+        str(p.relative_to(REPO))
+        for p in (REPO / "infra").rglob("*.tf")
+        if pattern.search(p.read_text(encoding="utf-8"))
+    ]
+    assert not offenders, f"network-attached resources or vpc_config in {offenders}"
 
 
 # --- The checker catches what it should --------------------------------------------------------

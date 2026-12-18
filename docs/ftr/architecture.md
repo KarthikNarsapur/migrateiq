@@ -2,7 +2,7 @@
 
 Part of the FTR evidence pack (`docs/ftr/README.md`). Every component below links to the
 Terraform, workflow or code that defines it. A component that exists in code but is switched off
-in dev (CloudFront) is drawn with a dashed outline and named "off"; it is not counted as evidence
+in dev (CloudFront) is named "off" in the diagram and drawn with a dashed outline (the `off` style); it is not counted as evidence
 of a running control in `docs/ftr/controls.md`. The diagrams show the design on `main`; nothing in
 this pack records that a person has seen the deployed system behave this way (G-PEND-4).
 
@@ -92,6 +92,8 @@ flowchart LR
   CW --> SNS -- email --> OPS["Operator (human)"]
   S3U & S3R & S3W --> S3L
   GH --> PLAN & APPLY --> STATE
+  classDef off stroke-dasharray: 5 5,color:#666
+  class CF,WAFW off
   GH -- "package, sha256 checked" --> S3A
   S3A --> L1 & L2 & L3 & L4 & W & PTG
   GH -- "publish job, no AWS credentials" --> CFP
@@ -131,8 +133,8 @@ Where each component is defined:
 | Environment wiring | `infra/envs/dev/main.tf` |
 | Lambda code | `backend/src/migrateiq/handlers/`, `backend/src/migrateiq/services/`, `backend/src/migrateiq/core/`, `backend/src/migrateiq/common/` |
 
-Not built, and therefore not drawn: a production account and stack, the end-to-end runbook
-(T2-8, G-PEND-4), any WAF or access log for the Pages host (G-HOST-1, G-HOST-2), and a CAPTCHA for
+Not built, and therefore not drawn: a production account and stack, an observed run of the
+end-to-end runbook (`docs/runbooks/e2e-dev.md` exists; nobody has run it, G-PEND-4), any WAF or access log for the Pages host (G-HOST-1, G-HOST-2), and a CAPTCHA for
 sign-up (G-AUTH-2). `infra/envs/dev/main.tf` instantiates `module.api` only when the deploy
 workflow supplies the Lambda package (`lambda_artifact_bucket`), so a plain `terraform apply`
 without those values creates no API; the dev pipeline always supplies them.
@@ -144,7 +146,7 @@ without those values creates no API; the dev pipeline always supplies them.
 | TB0 to TB1 | Internet to AWS edge | Browser HTTPS to API Gateway; managed-login sign-in to Cognito | WAF managed rules and a per-IP rate rule on the API; Cognito threat protection. Sign-up is open, with no CAPTCHA (G-AUTH-2). | `infra/modules/api/waf.tf::aws_wafv2_web_acl.api`, `infra/modules/auth/main.tf::aws_cognito_user_pool.this` |
 | TB0 to TB6 | Internet to the static web host | Browser HTTPS to `pages.dev` for HTML, JavaScript, CSS and the public `config.json` | Strict CSP, HSTS and the other rule 10 headers from one shared file, rendered into `_headers`; no customer data passes through the host. No WAF, rate limit or access log, and the TLS floor is Cloudflare-managed (G-HOST-1, G-HOST-2, G-HOST-4). The CloudFront option (off) has a WAF and a response headers policy built from the same file. | `infra/modules/web/security_headers.json`, `scripts/render_pages_headers.py`, `infra/modules/web/waf.tf::aws_wafv2_web_acl.web`, `infra/modules/web/cloudfront.tf::aws_cloudfront_response_headers_policy.web` |
 | TB1 to TB2 | API Gateway to Lambda | Requests that carry a Cognito ID token that API Gateway verified | `COGNITO_USER_POOLS` authorizer on every non-OPTIONS method; request models reject unknown fields; each function re-reads the tenant only from the verified `custom:tenant_id` claim via `common.auth`; Lambda invoke permission limited to this API's execution ARN | `infra/modules/api/api.tf::aws_api_gateway_authorizer.cognito`, `backend/src/migrateiq/common/auth.py::get_tenant_context`, `infra/modules/api/lambda.tf::aws_lambda_permission.api` |
-| TB0 to TB3 (direct) | Browser to S3 uploads and reports | A pre-signed POST (upload) and a pre-signed GET (report) | 5 minute expiry, one exact key, fixed content type, `content-length-range`, required SSE-KMS key; bucket policy denies non-TLS and TLS below 1.2 | `backend/src/migrateiq/services/uploads.py`, `backend/src/migrateiq/services/reports.py`, `infra/modules/storage/main.tf::data.aws_iam_policy_document.data_bucket` |
+| TB0 to TB3 (direct) | Browser to S3 uploads and reports | A pre-signed POST (upload) and a pre-signed GET (report) | 5 minute expiry, one exact key, fixed content type, `content-length-range`, required SSE-KMS key; the uploads and reports bucket policy denies non-TLS and TLS below 1.2 (the web and artifact buckets deny non-TLS only) | `backend/src/migrateiq/services/uploads.py`, `backend/src/migrateiq/services/reports.py`, `infra/modules/storage/main.tf::data.aws_iam_policy_document.data_bucket`, `backend/tests/test_infra_storage_static.py::test_data_bucket_policy_denies_non_tls_and_tls_below_1_2` |
 | TB3 untrusted to trusted | Uploaded object to parser | Customer file bytes | Readable only after GuardDuty tags the version `NO_THREATS_FOUND` (bucket policy `NoReadUnlessClean`); read pinned to the tagged `VersionId`; size and type checked before reading; parser rejects formulas, macros, archive bombs | `infra/modules/storage/main.tf`, `backend/src/migrateiq/services/processing.py`, `backend/src/migrateiq/core/_xlsx_safety.py` |
 | TB2 to TB3 | Lambda to data stores | DynamoDB items, S3 objects | One role per function under the permissions boundary; DynamoDB through `TenantRepository` only (`TENANT#<id>` keys); KMS use only via the owning service (`kms:ViaService`). The IAM `dynamodb:LeadingKeys` condition is `TENANT#*` and does not separate tenants (gap). | `infra/modules/api/iam.tf::aws_iam_role.function`, `backend/src/migrateiq/common/tenancy.py::TenantRepository`, `infra/bootstrap/boundary.tf::aws_iam_policy.boundary` |
 | TB4 into TB3 | GuardDuty to uploads bucket | The scan-result tag | Only the scan role may set `GuardDutyMalwareScanStatus` (bucket policy `OnlyGuardDutyCanTagScanStatus`, `DenyScanTagOnUpload`); the role is created by a person and is outside the pipeline's reach | `infra/bootstrap/scan_role.tf::aws_iam_role.scan`, `infra/modules/scan/main.tf::aws_guardduty_malware_protection_plan.uploads` |
@@ -175,9 +177,9 @@ sequenceDiagram
   B->>A: POST /assessments/upload-url {file_name,size,content_type} + ID token
   A->>UL: verified claims
   UL->>UL: strict body schema, size per type
-  UL->>D: put UPLOAD_PENDING under TENANT#<id>
+  UL->>D: put UPLOAD_PENDING under TENANT#&lt;id&gt;
   UL->>Q: expire message (delayed)
-  UL-->>B: pre-signed POST, key incoming/<tenant>/<assessment>/<uuid>, 5 min
+  UL-->>B: pre-signed POST, key incoming/&lt;tenant&gt;/&lt;assessment&gt;/&lt;uuid&gt;, 5 min
   B->>U: POST object (SSE-KMS with the data key, exact type and size)
   U->>GD: object created under incoming/
   GD->>U: tag version GuardDutyMalwareScanStatus
@@ -198,7 +200,7 @@ sequenceDiagram
   WK->>D: re-read item for that tenant (QUEUED, key under tenant prefix)
   WK->>U: GetObjectTagging, then GetObject pinned to that VersionId
   WK->>WK: parse (limits, formula and macro rejection), size, price, TCO
-  WK->>R: results/<tenant>/<assessment>/<attempt>.json (+ .pdf, .csv if presentable)
+  WK->>R: results/&lt;tenant&gt;/&lt;assessment&gt;/&lt;attempt&gt;.json (+ .pdf, .csv if presentable)
   WK->>D: QUEUED -> COMPLETED (conditional, records keys)
   B->>A: GET /assessments/{id}
   A->>GT: verified claims
@@ -261,7 +263,7 @@ sequenceDiagram
   L->>Auth: get_tenant_context(event)
   Auth-->>L: TenantContext or 403 (claim missing or malformed)
   L->>Repo: TenantRepository(table, TenantContext)
-  Repo->>Repo: every key = TENANT#<tenant>#..., foreign items refused
+  Repo->>Repo: every key = TENANT#&lt;tenant&gt;#..., foreign items refused
   Repo-->>L: items of this tenant only (else tenant_isolation_violation logged, alarm)
 ```
 
