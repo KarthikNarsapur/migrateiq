@@ -134,7 +134,18 @@ variable "lambda_artifact_version" {
 }
 
 variable "log_retention_days" {
-  description = "Retention of the trigger Lambda's log group, in days (a value CloudWatch Logs accepts)."
+  description = "Retention of the trigger Lambda's log group, in days. One year, as Checkov expects and as the API log groups."
   type        = number
-  default     = 30
+  default     = 365
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "log_retention_days must be a value CloudWatch Logs supports."
+  }
+}
+
+variable "logs_kms_key_arn" {
+  description = "ARN of a customer managed key for the trigger's log group. Empty by default: logs:AssociateKmsKey is not in the apply role, so a key here fails the apply until bootstrap allows it. The log group is then encrypted with the CloudWatch Logs service key."
+  type        = string
+  default     = ""
 }

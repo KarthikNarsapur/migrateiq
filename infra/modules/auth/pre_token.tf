@@ -79,6 +79,7 @@ resource "aws_cloudwatch_log_group" "pre_token" {
 
   name              = "/aws/lambda/${local.pre_token_name}"
   retention_in_days = var.log_retention_days
+  kms_key_id        = var.logs_kms_key_arn == "" ? null : var.logs_kms_key_arn
 }
 
 resource "aws_lambda_function" "pre_token" {
