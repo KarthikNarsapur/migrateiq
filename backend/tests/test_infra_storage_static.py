@@ -168,3 +168,15 @@ def test_dev_passes_one_retention_value_to_storage_and_api() -> None:
         api,
         re.MULTILINE,
     )
+
+
+def test_data_bucket_policy_denies_non_tls_and_tls_below_1_2() -> None:
+    policy = _block(_code(STORAGE / "main.tf"), r'data\s+"aws_iam_policy_document"\s+"data_bucket"')
+    insecure = _block(policy, r'statement(?=\s*\{\s*sid\s*=\s*"DenyInsecureTransport")')
+    assert 'effect = "Deny"' in insecure.replace("    ", " ")
+    assert re.search(
+        r'variable\s*=\s*"aws:SecureTransport"\s*\n\s*values\s*=\s*\["false"\]', insecure
+    )
+    old = _block(policy, r'statement(?=\s*\{\s*sid\s*=\s*"DenyOldTlsVersions")')
+    assert re.search(r'test\s*=\s*"NumericLessThan"', old)
+    assert re.search(r'variable\s*=\s*"s3:TlsVersion"\s*\n\s*values\s*=\s*\["1\.2"\]', old)
