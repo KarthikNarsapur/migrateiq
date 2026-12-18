@@ -79,18 +79,18 @@ output "api_function_names" {
 }
 
 output "web_distribution_id" {
-  description = "ID of the CloudFront distribution that serves the app."
+  description = "ID of the CloudFront distribution that serves the app. Null while enable_cloudfront is false."
   value       = module.web.distribution_id
 }
 
 output "web_distribution_domain_name" {
-  description = "Default cloudfront.net domain of the app."
+  description = "Default cloudfront.net domain of the app. Null while enable_cloudfront is false."
   value       = module.web.distribution_domain_name
 }
 
 output "web_app_origin" {
-  description = "Origin the app is served from. Use it as the API CORS allowed origin."
-  value       = module.web.app_origin
+  description = "Origin the app is served from (web_app_origin, else the CloudFront origin). Empty while neither exists."
+  value       = local.web_app_origin
 }
 
 output "web_bucket_name" {
@@ -110,10 +110,11 @@ output "managed_login_origin" {
 # is ever null (scripts/validate_frontend_config.py requires strings): a piece
 # that does not exist yet, or is switched off, is an empty string, and the app
 # shows its configuration error page until it is set.
-# The API only answers the browser if var.allowed_origin equals web_app_origin.
-# It cannot be wired from module.web here: the web CSP takes the API origin and
-# the API's gateway responses (part of its deployment) take allowed_origin,
-# so wiring both ways is a dependency cycle. Pass it as -var allowed_origin.
+# The API only answers the browser if its allowed origin equals web_app_origin.
+# With var.web_app_origin that holds by construction. With CloudFront and no
+# web_app_origin it cannot be wired from module.web here: the web CSP takes the
+# API origin and the API's gateway responses (part of its deployment) take the
+# origin, so wiring both ways is a dependency cycle. Pass -var allowed_origin.
 output "frontend_build_env" {
   description = "Frontend runtime configuration (config.json). The API's allowed_origin must equal web_app_origin."
   value = {
@@ -122,8 +123,8 @@ output "frontend_build_env" {
     clientId      = module.auth.user_pool_client_id
     userPoolId    = module.auth.user_pool_id
     region        = var.aws_region
-    redirectUri   = "${module.web.app_origin}/auth/callback"
-    logoutUri     = "${module.web.app_origin}/"
+    redirectUri   = local.web_origin_known ? "${local.web_app_origin}/auth/callback" : ""
+    logoutUri     = local.web_origin_known ? "${local.web_app_origin}/" : ""
     uploadOrigin  = local.upload_origin
     reportsOrigin = "https://${module.storage.reports_bucket_name}.s3.${var.aws_region}.amazonaws.com"
   }

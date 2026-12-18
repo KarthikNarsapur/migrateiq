@@ -7,7 +7,7 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 ## Stack
 - Infra: Terraform (infra/), S3 backend with native lockfile, AWS regions ap-south-1 (+ us-east-1 for CloudFront/ACM/WAF)
 - Backend: Python 3.12 on AWS Lambda (arm64), Powertools for AWS Lambda, Step Functions, DynamoDB single table, S3, KMS, Cognito, API Gateway REST
-- Frontend: React + Vite + TypeScript, served from private S3 via CloudFront (OAC)
+- Frontend: React + Vite + TypeScript, served from CloudFront (private S3, OAC) or Cloudflare Pages (static)
 - CI/CD: GitHub Actions with OIDC to AWS (no stored keys); main -> dev auto, prod behind environment approval
 
 ## Layout
@@ -34,7 +34,7 @@ AWS Foundational Technical Review (FTR). Security is the top priority; speed is 
 7. Errors returned to clients are generic with a correlation ID. Full detail goes to structured logs only; never log tokens, file contents or PII.
 8. All S3 buckets: Block Public Access, SSE-KMS with customer-managed keys, bucket policy denying non-TLS. All DynamoDB tables: KMS, PITR, deletion protection.
 9. Pre-signed URLs: shortest practical expiry (minutes), single object key, fixed content type and size limit.
-10. Security headers on CloudFront: strict CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy. CORS allows only the app domain.
+10. Security headers on the web host (CloudFront response headers policy or Cloudflare Pages `_headers`): strict CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy. CORS allows only the app domain.
 11. GitHub Actions: pin third-party actions to full commit SHAs, set minimal `permissions`, use OIDC roles scoped to this repo + branch + environment.
 12. Add dependencies only when necessary; pin versions; prefer the standard library.
 13. No cost figure derived from the test pricing fixture (`backend/tests/fixtures/pricing_fixture.json`, source `fixture`) may ever be shown to a customer, and the real AWS Price List provider (source `aws-price-list`) must land before any report is generated. Reports and API responses must refuse any result whose `customer_presentable` is false.

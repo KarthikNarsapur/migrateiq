@@ -1,9 +1,136 @@
 # Web hosting
 
-Module: `infra/modules/web`, wired into `infra/envs/dev`. It serves the React build from a private S3 bucket
-through CloudFront.
+The single-page app (`frontend/`, a static build) has two possible hosts. Dev runs on the first; the second is
+built, tested and switched off until AWS verifies the account.
 
-## What it creates
+| | A. Cloudflare Pages (dev now) | B. CloudFront + private S3 |
+|---|---|---|
+| Address | `https://<project>.pages.dev` (no custom domain yet) | `https://<id>.cloudfront.net` or a custom domain |
+| Switch | `WEB_HOSTING` unset or `cloudflare-pages` | repository variable `WEB_HOSTING=cloudfront` |
+| Published by | `publish-web` job (wrangler) | `deploy` job (`aws s3 sync`, invalidation) |
+| Headers | `_headers` file from `scripts/render_pages_headers.py` | CloudFront response headers policy |
+| Edge WAF, rate limit | none (see gaps) | AWS WAF web ACL (already created, us-east-1) |
+
+Why Pages and not S3 behind Cloudflare: CloudFront's private-origin access (OAC) does not work with Cloudflare, and
+CLAUDE.md rule 8 forbids a public bucket. Pages stores the static files itself.
+
+## The switch
+
+Two layers, both default to Pages and off for CloudFront:
+
+- Terraform: `enable_cloudfront` (module `web` and `infra/envs/dev`, default `false`). It gates only
+  `aws_cloudfront_distribution.web` (a `count`) and what needs the distribution: the `AllowCloudFrontReadOnly`
+  statement of the bucket policy and the `AllowCloudFrontToDecrypt` statement of the key policy (both `dynamic`
+  blocks), and the distribution outputs (`null` while off). Everything that already exists in state keeps its
+  address and is untouched: the bucket and its settings, the origin access control, the response headers policy and the
+  us-east-1 web ACL. No `moved` block, no destroy. The KMS key, its alias, the bucket's SSE-KMS configuration and
+  the bucket policy (the TLS deny) are not gated: they were never created because they waited for the distribution, and
+  they now exist with or without it.
+- Workflows: the repository variable `WEB_HOSTING` (`cloudflare-pages`, the default, or `cloudfront`) makes
+  `deploy-dev.yml` and `terraform-plan.yml` pass `-var=enable_cloudfront=true` and makes the `deploy` job publish to S3
+  instead of handing a bundle to `publish-web`.
+
+To move to CloudFront after AWS verifies the account: set `WEB_HOSTING=cloudfront` (and leave `WEB_APP_ORIGIN` empty),
+merge nothing else, and run the dev deploy twice. The first creates the distribution and the S3 content; the API CORS
+origin cannot be wired to the distribution inside Terraform without a dependency cycle (the web CSP needs the API
+origin), so the second deploy reads the origin from state and applies it. Nothing in Cloudflare or the old web
+resources is deleted by the switch. Switching back is the same in reverse; Terraform would then destroy the
+distribution, which is a deliberate step the owner approves.
+
+## `web_app_origin`: where the browser loads the app from
+
+Terraform input `web_app_origin` in `infra/envs/dev` (empty, or `https://<lowercase host>` with no path, port or
+wildcard; validated). When set it feeds the Cognito callback and logout URLs, the API CORS origin, the uploads
+bucket CORS rule, `frontend_build_env` (`redirectUri`, `logoutUri`) and the `web_app_origin` output. When empty and
+CloudFront is on, the module's CloudFront origin is used instead (the API CORS origin takes `allowed_origin`, the
+state value, as before). With neither, OAuth and CORS stay off until an origin exists: the plan never fails on it.
+
+The deploy workflow sets it, in this order: the repository variable `WEB_APP_ORIGIN` if present (use it for a custom
+domain later), otherwise the project's `subdomain` read from the Cloudflare API by the `prepare-web` job (curl and jq).
+Reading it, rather than hard-coding `<project>.pages.dev`, is deliberate: Cloudflare appends a suffix when a project
+name is taken globally, and the API is the only reliable source. If neither is available the origin of the last
+apply is read back from state, so removing a Cloudflare setting does not unset a working Cognito or CORS
+configuration. The pull-request plan job holds an OIDC token and so never sees the Cloudflare token: it uses
+`WEB_APP_ORIGIN` or the state value, which is the same value the last deploy applied.
+
+## Option A: Cloudflare Pages
+
+Workflow `deploy-dev.yml` has four jobs, arranged so that no job holds both an AWS OIDC token and anything
+third-party:
+
+1. `build`: pip and npm. `contents: read`, no `id-token`, no secret. Packs `frontend/dist` into one tar and reports its
+   SHA-256.
+2. `prepare-web`: curl and jq only, no checkout. Holds `CLOUDFLARE_API_TOKEN`. Creates the Pages project if missing
+   (idempotent, `production_branch: main`) and reads its `*.pages.dev` subdomain, then outputs the validated origin.
+   The token goes to curl on stdin, is shape-checked first and is never printed.
+3. `deploy`: holds `id-token: write` and assumes the apply role. Runs no npm, wrangler or Cloudflare call. After the
+   Terraform apply it renders `config.json` from `frontend_build_env` through `scripts/validate_frontend_config.py`,
+   renders `_headers` and `_redirects` with `scripts/render_pages_headers.py`, tars the three files and hands them
+   over as an artifact with their SHA-256 as a job output. The bundle holds only public endpoints.
+4. `publish-web`: `contents: read`, no `id-token`, no checkout. Verifies both hashes, refuses a site that holds
+   anything but `index.html` and `assets/` (a `_worker.js`, `_routes.json`, `functions/` or a foreign `_headers`
+   would change what Pages runs or sends), lays the verified bundle over it and runs
+   `npx wrangler@<exact version> pages deploy` to the project's production branch.
+
+A static test (`backend/tests/test_infra_deploy_static.py`) fails the build if a job with `id-token: write` also sees
+the Cloudflare token or runs npm, npx or wrangler, or if a job that holds the token has an `id-token`.
+
+If `CLOUDFLARE_API_TOKEN` (secret) or `CLOUDFLARE_ACCOUNT_ID` (variable) is missing, `prepare-web` prints a notice and
+`publish-web` is skipped; the AWS apply still runs, so the API stays deployable. If they are set but Cloudflare
+answers an error, the run fails before the AWS apply rather than apply an origin it could not confirm.
+
+### Headers on Pages
+
+`infra/modules/web/security_headers.json` is the single source for the CSP directives, HSTS, X-Frame-Options,
+X-Content-Type-Options, Referrer-Policy and Permissions-Policy. The CloudFront response headers policy reads it with
+`jsondecode(file(...))` (the CSP string it produces is byte-identical to the one already applied, so the existing
+policy does not change), `scripts/render_pages_headers.py` reads it for `_headers`, and the tests read it.
+`connect-src` is `'self'` plus the API, Cognito and upload origins taken from the validated `config.json`, each only
+when set; every origin must match a strict lowercase https pattern, so nothing can add a directive or a line.
+Cache rules: `/config.json` `no-store`, `/index.html` and `/` `no-cache`, `/assets/*` immutable. `_redirects` holds
+`/* /index.html 200` (the app already rejects an `index.html` served for a missing `config.json` by its content
+type). The CORS rule is unchanged: the API and the uploads bucket allow only the app origin, and the app itself is
+same-origin so it sets no CORS headers.
+
+### Human setup steps (Cloudflare, once)
+
+1. Create a Cloudflare account. No domain is needed.
+2. Create a Pages token: My Profile, API Tokens, custom token, permission **Account / Cloudflare Pages / Edit**, scoped
+   to this one account. Nothing else (no Zone, DNS, Workers or User permissions).
+3. In GitHub, repository Settings: secret `CLOUDFLARE_API_TOKEN` (the token), variable `CLOUDFLARE_ACCOUNT_ID`
+   (the 32-character account ID). Optionally variable `WEB_APP_ORIGIN` for a custom domain later.
+4. The Pages project (default name `migrateiq-dev`, set by `PAGES_PROJECT` in the workflow) is created by the first
+   deploy; creating it by hand with the same name, as a Direct Upload project, is also fine.
+5. Merge the PR (it touches `.github/` and `CLAUDE.md`, so it is a manual merge) and run the dev deploy.
+
+### Gaps against the CloudFront option (not met on Pages)
+
+- **No WAF and no rate limiting on `pages.dev`.** Cloudflare's WAF, managed rules and rate limiting need a zone, which
+  needs a custom domain whose DNS is on Cloudflare. The AWS WAF web ACL on the CloudFront option has no equivalent
+  here. Pages serves static files only, so the exposed surface is read-only content; the API keeps its own regional
+  WAF, throttling and authorizer.
+- **TLS floor and HTTP-to-HTTPS are Cloudflare-managed.** The pipeline cannot set a minimum TLS version (the
+  CloudFront default certificate has the same gap, see below), and `http://` requests are redirected by Cloudflare,
+  not by a configuration here. HSTS is sent by `_headers`.
+- **No access logs.** Pages offers none on `pages.dev`; the S3 access log and WAF metrics that exist for the
+  CloudFront option do not apply.
+- **A new third party in the data path, for the static app only.** Cloudflare serves the HTML, JavaScript and CSS and
+  the public `config.json`. No customer data passes through it: sign-in goes to Cognito, uploads go to S3 with
+  pre-signed POSTs, and API and report calls go to AWS from the browser (`connect-src` lists those origins). Tokens
+  are kept in browser memory only. A compromised Cloudflare account could serve altered JavaScript, which is the
+  real risk; the token's narrow scope, the verified hashes and the allow-listed site layout reduce, not remove, it.
+- **Token scope.** Keep the token to Pages Edit on one account. A broader token in a repository secret would be a
+  larger blast radius than the AWS side, which uses OIDC with no stored key.
+- **Third-party code on the runner.** `npx wrangler@<exact version>` pulls wrangler and its dependencies at run time
+  (no lockfile). It runs in a job with no AWS credentials, no checkout and only the Pages token.
+- **Dev only, no custom domain.** `pages.dev` is a shared public suffix; HSTS preload stays off.
+
+## Option B: CloudFront (switched off until AWS verifies the account)
+
+Module: `infra/modules/web`, wired into `infra/envs/dev`. With `enable_cloudfront` it serves the React build from a
+private S3 bucket through CloudFront.
+
+### What the module creates
 
 - Private web bucket `migrateiq-dev-web-<account>-<region>`: Block Public Access, SSE-KMS with its own
   customer managed key, versioning, access logs to the storage module's log bucket (prefix `web/`), and a
@@ -15,19 +142,19 @@ through CloudFront.
   Known Bad Inputs and IP Reputation rule groups, and a per-IP rate limit.
 - Response headers policy: strict CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy, Permissions-Policy.
 
-## Who uploads the build
+### Who uploads the build
 
 Terraform creates the empty bucket only. The deploy workflow (T2-4) builds `frontend/`, uploads `dist/` to the
 bucket named by the `web_bucket_name` output (its role needs `kms:GenerateDataKey` on the web key, output
 `kms_key_arn` of the module) and invalidates the distribution named by `web_distribution_id`.
 
-## Headers are tested
+### Headers are tested
 
 `backend/tests/test_infra_web_static.py` reads the `.tf` text and fails the build if a rule 10 header is missing
 or changed, if the CSP gains `unsafe-inline` or `unsafe-eval`, if HSTS max-age drops below one year, or if the
 bucket stops being private. It does not need Terraform.
 
-## Variables that other tasks set
+### Variables that other tasks set
 
 | Variable | When |
 |---|---|
@@ -39,7 +166,7 @@ bucket stops being private. It does not need Terraform.
 
 The `web_app_origin` output is the app origin; give it to the API CORS allowed-origin variable (T2-3).
 
-## Known limits
+### Known limits (CloudFront)
 
 - **TLS floor (rule 10): met only with a custom domain and an ACM certificate.** The configuration always sets
   `TLSv1.2_2021`, but with the default `*.cloudfront.net` certificate CloudFront ignores it and accepts TLS 1.0.

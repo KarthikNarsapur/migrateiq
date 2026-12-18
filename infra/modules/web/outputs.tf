@@ -1,20 +1,20 @@
 output "distribution_id" {
-  description = "ID of the CloudFront distribution. The deploy workflow invalidates it."
-  value       = aws_cloudfront_distribution.web.id
+  description = "ID of the CloudFront distribution. The deploy workflow invalidates it. Null while enable_cloudfront is false."
+  value       = one(aws_cloudfront_distribution.web[*].id)
 }
 
 output "distribution_arn" {
-  description = "ARN of the CloudFront distribution."
-  value       = aws_cloudfront_distribution.web.arn
+  description = "ARN of the CloudFront distribution. Null while enable_cloudfront is false."
+  value       = local.distribution_arn
 }
 
 output "distribution_domain_name" {
-  description = "Default cloudfront.net domain name of the distribution."
-  value       = aws_cloudfront_distribution.web.domain_name
+  description = "Default cloudfront.net domain name of the distribution. Null while enable_cloudfront is false."
+  value       = local.distribution_domain_name
 }
 
 output "app_origin" {
-  description = "Origin the browser loads the app from (https://<domain>). Feed this to the API CORS allowed-origin variable."
+  description = "Origin the browser loads the app from (https://<domain>) when CloudFront serves it; empty while enable_cloudfront is false. Feed this to the API CORS allowed-origin variable."
   value       = local.app_origin
 }
 

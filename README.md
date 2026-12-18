@@ -19,8 +19,8 @@ bootstrap. Application code is not added yet.
   `ap-south-1` (plus `us-east-1` for CloudFront, ACM and WAF).
 - Backend: Python 3.12 on AWS Lambda (arm64), Powertools for AWS Lambda,
   Step Functions, DynamoDB single table, S3, KMS, Cognito, API Gateway REST.
-- Frontend: React, Vite and TypeScript, served from private S3 through
-  CloudFront with origin access control.
+- Frontend: React, Vite and TypeScript, served from CloudFront (private S3, origin access
+  control) or Cloudflare Pages (static); see `docs/web-hosting.md`.
 - CI/CD: GitHub Actions with OIDC to AWS (no stored keys). `main` deploys to
   dev automatically; prod is behind an environment approval.
 

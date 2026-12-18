@@ -23,6 +23,12 @@ variable "log_bucket_name" {
   type        = string
 }
 
+variable "enable_cloudfront" {
+  description = "Whether to create the CloudFront distribution and what depends on it (the OAC read grant in the bucket policy, the CloudFront statement in the key policy). Off until AWS has verified the account; the app is then hosted elsewhere (docs/web-hosting.md). Everything else in this module exists either way."
+  type        = bool
+  default     = false
+}
+
 variable "api_origin" {
   description = "Origin of the API that the browser calls, for the connect-src directive, for example https://abc123.execute-api.ap-south-1.amazonaws.com. Empty means the app calls only its own origin."
   type        = string

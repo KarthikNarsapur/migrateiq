@@ -6,7 +6,16 @@ locals {
   partition  = data.aws_partition.current.partition
 
   use_custom_domain = var.custom_domain != "" && var.acm_certificate_arn != ""
-  app_origin        = local.use_custom_domain ? "https://${var.custom_domain}" : "https://${aws_cloudfront_distribution.web.domain_name}"
+
+  # The distribution exists only while var.enable_cloudfront is true (AWS has to
+  # verify the account before it allows a first distribution). one() gives
+  # null for the empty splat, so nothing indexes a missing instance.
+  distribution_arn         = one(aws_cloudfront_distribution.web[*].arn)
+  distribution_domain_name = one(aws_cloudfront_distribution.web[*].domain_name)
+
+  # Empty while CloudFront is off: the app is then served from elsewhere
+  # (docs/web-hosting.md) and the calling stack supplies that origin.
+  app_origin = var.enable_cloudfront ? (local.use_custom_domain ? "https://${var.custom_domain}" : "https://${local.distribution_domain_name}") : ""
 
   origin_id = "${var.name_prefix}-web-s3"
 }
@@ -85,20 +94,26 @@ data "aws_iam_policy_document" "web_key" {
     }
   }
 
-  # CloudFront decrypts objects it reads from the bucket, for this distribution only.
-  statement {
-    sid    = "AllowCloudFrontToDecrypt"
-    effect = "Allow"
-    principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
-    }
-    actions   = ["kms:Decrypt", "kms:DescribeKey"]
-    resources = ["*"] # In a key policy "*" means this key only.
-    condition {
-      test     = "StringEquals"
-      variable = "aws:SourceArn"
-      values   = [aws_cloudfront_distribution.web.arn]
+  # CloudFront decrypts objects it reads from the bucket, for this distribution
+  # only. Present only while the distribution exists, so the key policy never
+  # names a principal that cannot be there yet.
+  dynamic "statement" {
+    for_each = var.enable_cloudfront ? [1] : []
+
+    content {
+      sid    = "AllowCloudFrontToDecrypt"
+      effect = "Allow"
+      principals {
+        type        = "Service"
+        identifiers = ["cloudfront.amazonaws.com"]
+      }
+      actions   = ["kms:Decrypt", "kms:DescribeKey"]
+      resources = ["*"] # In a key policy "*" means this key only.
+      condition {
+        test     = "StringEquals"
+        variable = "aws:SourceArn"
+        values   = [local.distribution_arn]
+      }
     }
   }
 }
@@ -122,7 +137,7 @@ resource "aws_kms_alias" "web" {
 }
 
 # ---------------------------------------------------------------------------
-# Web bucket: private, reachable only through CloudFront
+# Web bucket: private, reachable only through CloudFront (when it is enabled)
 # ---------------------------------------------------------------------------
 
 resource "aws_s3_bucket" "web" {
@@ -216,19 +231,25 @@ data "aws_iam_policy_document" "web_bucket" {
     }
   }
 
-  statement {
-    sid    = "AllowCloudFrontReadOnly"
-    effect = "Allow"
-    principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
-    }
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.web.arn}/*"]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:SourceArn"
-      values   = [aws_cloudfront_distribution.web.arn]
+  # Read access for CloudFront (OAC), for this distribution only, and only
+  # while it exists. Without it the bucket has no reader at all.
+  dynamic "statement" {
+    for_each = var.enable_cloudfront ? [1] : []
+
+    content {
+      sid    = "AllowCloudFrontReadOnly"
+      effect = "Allow"
+      principals {
+        type        = "Service"
+        identifiers = ["cloudfront.amazonaws.com"]
+      }
+      actions   = ["s3:GetObject"]
+      resources = ["${aws_s3_bucket.web.arn}/*"]
+      condition {
+        test     = "StringEquals"
+        variable = "aws:SourceArn"
+        values   = [local.distribution_arn]
+      }
     }
   }
 }
