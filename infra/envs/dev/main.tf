@@ -181,7 +181,8 @@ module "alarms" {
 
   name_prefix = local.name_prefix
 
-  # alarm_email arrives at apply time (TF_VAR_alarm_email); it is never committed.
+  # alarm_email comes from the ALARM_EMAIL secret in the deploy's plan step
+  # (TF_VAR_alarm_email, sensitive); it is never committed or printed.
   alarm_email = var.alarm_email
 
   # The API module is count-gated; these alarms exist only while it does.

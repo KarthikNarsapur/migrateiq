@@ -392,8 +392,14 @@ def test_alarm_email_reaches_terraform_only_as_a_sensitive_variable() -> None:
     uses = [ln.strip() for ln in text.splitlines() if "ALARM_EMAIL" in ln]
     assert uses == ["TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}"]
     assert "alarm_email" not in text.replace("TF_VAR_alarm_email", "")
+    # Only the "Terraform plan" step's env holds it, never a job-level env.
+    start = text.index("      - name: Terraform plan\n")
+    step = text[start : text.index("\n      - name:", start + 1)]
+    assert "TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}" in step
+    assert "run: |" in step[step.index("TF_VAR_alarm_email") :]
     # Pull request plans hold an OIDC token and stay secret-free.
-    assert "ALARM_EMAIL" not in (workflows / "terraform-plan.yml").read_text()
+    plan_workflow = (workflows / "terraform-plan.yml").read_text()
+    assert "ALARM_EMAIL" not in plan_workflow and "TF_VAR_alarm_email" not in plan_workflow
     for tf in ("infra/modules/alarms/variables.tf", "infra/envs/dev/variables.tf"):
         code = (root / tf).read_text()
         block = code[code.index('variable "alarm_email"') :]

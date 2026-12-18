@@ -99,6 +99,8 @@ before this run, a person:
 
 Pull request plans do not receive the secret, so their plan shows the subscription as removed;
 that is expected and harmless (only the deploy applies).
+SNS deletes an unconfirmed email subscription after about three days; the next deploy creates it
+again and sends a new confirmation email.
 
 Then:
 
