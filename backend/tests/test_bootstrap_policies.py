@@ -606,3 +606,25 @@ def test_tagged_web_acl_creates_keep_their_tag_conditions() -> None:
         assert s.actions == ["wafv2:CreateWebACL"]
         assert all("/webacl/migrateiq-dev-*/*" in r for r in s.resources)
         assert "aws:RequestTag/Project" in s.raw and "aws:RequestTag/Environment" in s.raw
+
+
+def test_web_acl_association_covers_the_acl_and_the_api_stage_only() -> None:
+    st = _by_sid("apply_api")
+    assoc = st["AssociateDevWebAclsWithApiStages"]
+    assert assoc.effect == "Allow"
+    assert assoc.actions == ["wafv2:AssociateWebACL", "wafv2:DisassociateWebACL"]
+    assert re.search(
+        r"resources\s*=\s*\[local\.dev_web_acl_arn,\s*local\.rest_api_stage_arn\]", assoc.raw
+    )
+    assert _locals()["rest_api_stage_arn"] == (
+        "${local.arn_base}:apigateway:${local.region}::/restapis/*/stages/*"
+    )
+    # No other statement grants the association actions, and SetWebACL stays on the stage only.
+    for s in _allows():
+        if s.sid != assoc.sid:
+            assert not {"wafv2:AssociateWebACL", "wafv2:DisassociateWebACL"} & set(s.actions)
+    set_acl = st["AttachWebAclToApiStage"]
+    assert set_acl.actions == ["apigateway:SetWebACL"]
+    assert re.search(r"resources\s*=\s*\[local\.rest_api_stage_arn\]", set_acl.raw)
+    # The remaining web ACL actions stay on the dev web ACL ARN.
+    assert re.search(r"resources\s*=\s*\[local\.dev_web_acl_arn\]", st["ManageDevWebAcls"].raw)

@@ -126,7 +126,11 @@ Apply role:
     web ACL can reference AWS managed rule groups. AWS evaluates a managed rule
     group reference against that ARN form in the caller's own account, with the
     name and id both literally `*` (the first dev deploy was denied on
-    `arn:aws:wafv2:ap-south-1:<ACCOUNT>:regional/managedruleset/*/*`). REST APIs are scoped by ARN only, which covers every REST
+    `arn:aws:wafv2:ap-south-1:<ACCOUNT>:regional/managedruleset/*/*`).
+    `wafv2:AssociateWebACL`/`DisassociateWebACL` are granted on the dev web ACL
+    and on the REST API stage ARN (`/restapis/*/stages/*`, the same as
+    `apigateway:SetWebACL`), because it is unverified whether WAF also
+    evaluates the protected resource; a wrong guess fails closed. REST APIs are scoped by ARN only, which covers every REST
     API in the account and region, because API Gateway tag conditions are
     unverified. That is acceptable only while the account is dev only:
     production must be a separate AWS account.

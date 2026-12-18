@@ -657,15 +657,12 @@ data "aws_iam_policy_document" "apply_api" {
     }
   }
 
-  # AssociateWebACL also requires apigateway:SetWebACL on the stage (below).
   # ListResourcesForWebACL is a provider read and is unverified.
   statement {
     sid    = "ManageDevWebAcls"
     effect = "Allow"
     actions = [
-      "wafv2:AssociateWebACL",
       "wafv2:DeleteWebACL",
-      "wafv2:DisassociateWebACL",
       "wafv2:GetWebACL",
       "wafv2:ListResourcesForWebACL", # unverified provider read
       "wafv2:ListTagsForResource",
@@ -674,6 +671,24 @@ data "aws_iam_policy_document" "apply_api" {
       "wafv2:UpdateWebACL",
     ]
     resources = [local.dev_web_acl_arn]
+  }
+
+  # Associating a web ACL with the API stage. It is unverified whether WAF
+  # also evaluates the protected resource (the stage) for AssociateWebACL and
+  # DisassociateWebACL, so the stage ARN is listed alongside the web ACL. A
+  # wrong guess fails closed; listing it now saves a second human apply cycle
+  # if WAF does check it. The stage ARN is the same one apigateway:SetWebACL
+  # uses below (REST API IDs are random, so it covers every stage in the
+  # account and region; acceptable only while the account is dev only). The
+  # association also requires apigateway:SetWebACL on the stage (below).
+  statement {
+    sid    = "AssociateDevWebAclsWithApiStages"
+    effect = "Allow"
+    actions = [
+      "wafv2:AssociateWebACL",
+      "wafv2:DisassociateWebACL",
+    ]
+    resources = [local.dev_web_acl_arn, local.rest_api_stage_arn]
   }
 
   # The AWS reference lists managedruleset as a resource type for CreateWebACL
