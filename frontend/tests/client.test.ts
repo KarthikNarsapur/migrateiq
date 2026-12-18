@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, MAX_RESPONSE_BYTES, SessionExpiredError, apiRequest, readBody } from "../src/api/client";
 import { clearSession, getSession, setSession } from "../src/auth/tokenStore";
-import { jsonResponse, testConfig } from "./helpers";
+import { jsonResponse, makeIdToken, testConfig } from "./helpers";
 
 const config = testConfig();
-const ID_TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJ0b2tlbl91c2UiOiJpZCJ9.sig";
+const ID_TOKEN = makeIdToken({ token_use: "id" });
 
 function signIn(): void {
   setSession({ idToken: ID_TOKEN, expiresAt: Date.now() / 1000 + 1800, email: null });

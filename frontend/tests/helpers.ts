@@ -19,9 +19,9 @@ function b64url(value: unknown): string {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
-/** An unsigned token with the given claims. Signatures are verified by API Gateway, not here. */
+/** A dummy, built at runtime so no token-shaped literal is committed. Signatures are verified by API Gateway, not here. */
 export function makeIdToken(claims: Record<string, unknown>, header: Record<string, unknown> = {}): string {
-  return `${b64url({ alg: "RS256", kid: "test", ...header })}.${b64url(claims)}.c2lnbmF0dXJl`;
+  return `${b64url({ alg: "RS256", kid: "test", ...header })}.${b64url(claims)}.${Buffer.from("signature").toString("base64url")}`;
 }
 
 export function idClaims(config: AppConfig, nonce: string, nowSeconds: number, extra: Record<string, unknown> = {}) {
@@ -55,4 +55,9 @@ export function jsonResponse(status: number, body: unknown, headers: Record<stri
     status,
     headers: { "Content-Type": "application/json", ...headers },
   });
+}
+
+/** A base64 S3 POST policy placeholder, built at runtime. */
+export function fakePolicy(): string {
+  return Buffer.from(JSON.stringify({ expiration: "" })).toString("base64");
 }

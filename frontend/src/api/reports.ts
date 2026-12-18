@@ -23,12 +23,15 @@ import { apiRequest } from "./client";
 export type ReportFormat = "pdf" | "csv";
 
 const MAX_URL_LENGTH = 8192;
-// Tenant ids are [a-z0-9][a-z0-9-]* up to 64 characters (common/auth.py); attempts are UUIDs.
-const TENANT = "[a-z0-9][a-z0-9-]{0,63}";
-const ATTEMPT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+// results/<tenant>/<assessment id>/<attempt uuid>.<pdf|csv>. Tenant ids are [a-z0-9][a-z0-9-]*
+// up to 64 characters (common/auth.py). One literal pattern: the captured assessment id and
+// extension are compared with the request afterwards.
+const REPORT_PATH =
+  /^\/results\/([a-z0-9][a-z0-9-]{0,63})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|csv)$/;
 
-function reportPath(assessmentId: string, format: ReportFormat): RegExp {
-  return new RegExp(`^/results/${TENANT}/${assessmentId}/${ATTEMPT}\\.${format}$`);
+function isReportPath(pathname: string, assessmentId: string, format: ReportFormat): boolean {
+  const match = REPORT_PATH.exec(pathname);
+  return match !== null && match[2] === assessmentId && match[3] === format;
 }
 
 export function parseReportLink(
@@ -57,7 +60,7 @@ export function parseReportLink(
     parsed.password !== "" ||
     parsed.hash !== "" ||
     !UUID.test(assessmentId) ||
-    !reportPath(assessmentId, format).test(parsed.pathname) ||
+    !isReportPath(parsed.pathname, assessmentId, format) ||
     !parsed.searchParams.has("X-Amz-Signature")
   ) {
     throw new UnexpectedResponseError("report");

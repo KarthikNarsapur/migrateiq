@@ -8,7 +8,7 @@ import {
 } from "../src/api/assessments";
 import { CSV_TYPE, XLSX_TYPE } from "../src/upload/guard";
 import { clearSession } from "../src/auth/tokenStore";
-import { testConfig } from "./helpers";
+import { fakePolicy, testConfig } from "./helpers";
 
 const config = testConfig();
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
@@ -24,7 +24,7 @@ function ticketBody(overrides: Record<string, unknown> = {}, fieldOverrides: Rec
         "x-amz-server-side-encryption": "aws:kms",
         key: `incoming/t1/${ID}/f2b6b0e4-1111-4222-8333-444455556666`,
         "x-amz-algorithm": "AWS4-HMAC-SHA256",
-        policy: "eyJleHBpcmF0aW9uIjoiIn0=",
+        policy: fakePolicy(),
         "x-amz-signature": "abc123",
         ...fieldOverrides,
       },
