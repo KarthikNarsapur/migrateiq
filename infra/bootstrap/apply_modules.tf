@@ -41,9 +41,15 @@ locals {
   apigw_tags_arn     = "${local.arn_base}:apigateway:${local.region}::/tags/*"
 
   dev_web_acl_arn = "${local.arn_base}:wafv2:${local.region}:${local.account_id}:regional/webacl/${local.dev_prefix}-*/*"
-  # AWS managed rule groups. The account segment of their ARNs is not
-  # documented in what was read, so it is a wildcard.
-  waf_managed_rule_set_arn = "${local.arn_base}:wafv2:${local.region}:*:regional/managedruleset/AWSManagedRules*/*"
+  # AWS managed rule groups. AWS evaluates a managed rule group reference in
+  # CreateWebACL and UpdateWebACL against this ARN form in the caller's own
+  # account, with the name and id both literally "*". The first dev deploy was
+  # denied on exactly this resource:
+  #   arn:aws:wafv2:ap-south-1:<ACCOUNT>:regional/managedruleset/*/*
+  # A narrower pattern (another account, or a name such as AWSManagedRules*)
+  # never matches it. This resource is not a resource of ours: it only lets
+  # the web ACL reference managed rule groups.
+  waf_managed_rule_set_arn = "${local.arn_base}:wafv2:${local.region}:${local.account_id}:regional/managedruleset/*/*"
 }
 
 # ---------------------------------------------------------------------------
@@ -651,15 +657,12 @@ data "aws_iam_policy_document" "apply_api" {
     }
   }
 
-  # AssociateWebACL also requires apigateway:SetWebACL on the stage (below).
   # ListResourcesForWebACL is a provider read and is unverified.
   statement {
     sid    = "ManageDevWebAcls"
     effect = "Allow"
     actions = [
-      "wafv2:AssociateWebACL",
       "wafv2:DeleteWebACL",
-      "wafv2:DisassociateWebACL",
       "wafv2:GetWebACL",
       "wafv2:ListResourcesForWebACL", # unverified provider read
       "wafv2:ListTagsForResource",
@@ -670,9 +673,34 @@ data "aws_iam_policy_document" "apply_api" {
     resources = [local.dev_web_acl_arn]
   }
 
-  # The AWS reference lists managedruleset as a required resource type for
-  # CreateWebACL and UpdateWebACL (verbatim for CreateWebACL, summary for
-  # UpdateWebACL) without explaining it. The ARN form is unverified.
+  # Associating a web ACL with the API stage. It is unverified whether WAF
+  # also evaluates the protected resource (the stage) for AssociateWebACL and
+  # DisassociateWebACL, so the stage ARN is listed alongside the web ACL; this
+  # saves a second human apply cycle if WAF does check it. If WAF ignores the
+  # stage ARN, the entry is inert. If WAF checks it, the effect is:
+  # - AssociateWebACL can attach only a migrateiq-dev-* web ACL, but to any
+  #   REST API stage in the account and region, replacing that stage's
+  #   existing web ACL.
+  # - DisassociateWebACL takes only the stage, so it could remove WAF from any
+  #   REST API stage in the region.
+  # Accepted for dev: the account holds only dev, and this role already has
+  # apigateway:SetWebACL on every stage and DELETE/PATCH on /restapis/*.
+  # Production must be a separate AWS account, or this must be scoped by API
+  # ID. The stage ARN is the same one apigateway:SetWebACL uses below (REST
+  # API IDs are random). The association also requires apigateway:SetWebACL.
+  statement {
+    sid    = "AssociateDevWebAclsWithApiStages"
+    effect = "Allow"
+    actions = [
+      "wafv2:AssociateWebACL",
+      "wafv2:DisassociateWebACL",
+    ]
+    resources = [local.dev_web_acl_arn, local.rest_api_stage_arn]
+  }
+
+  # The AWS reference lists managedruleset as a resource type for CreateWebACL
+  # and UpdateWebACL. The ARN form is the one in the deploy error (see
+  # local.waf_managed_rule_set_arn): caller's account, name and id "*".
   statement {
     sid       = "ReferenceAwsManagedRuleSets"
     effect    = "Allow"
