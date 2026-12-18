@@ -44,7 +44,9 @@ from migrateiq.services.models import (
     XLSX_TYPE,
     AssessmentStatus,
     assessment_sk,
+    past_ttl,
     upload_prefix,
+    utc_now,
 )
 from migrateiq.services.processing import (
     Outcome,
@@ -91,6 +93,8 @@ def start_assessment(
     item = repo.get_item(sk)
     if item is None:
         raise NotFoundError("assessment_not_found")
+    if past_ttl(item, utc_now()):
+        raise NotFoundError("assessment_past_ttl")
     status = item.get(STATUS_ATTRIBUTE)
     if status in TERMINAL:
         return outcome_from_item(item)

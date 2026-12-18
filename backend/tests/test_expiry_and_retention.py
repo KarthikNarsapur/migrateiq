@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import boto3
 import pytest
 
 from api_helpers import (
@@ -25,6 +26,8 @@ from migrateiq.common.errors import InternalError
 from migrateiq.common.settings import load_settings
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.handlers import assessment_start, upload_url
+from migrateiq.services.models import AssessmentStatus
+from migrateiq.services.processing import retention_attributes, settle
 
 
 def _ago(**delta: float) -> str:
@@ -48,7 +51,7 @@ class TestExpiryCheck:
         }
         item = item_of(api_env, "tenant-a", stale)
         assert item["status"] == "EXPIRED"
-        assert "ttl" in item
+        assert int(item["expires_at"]) > time.time()
         assert delayed_message_count(api_env) == 0
 
     def test_a_young_assessment_is_left_and_the_check_reschedules_itself(
@@ -167,7 +170,7 @@ class TestUploadCreation:
         )
         assert item is not None
         assert item["retention_days"] == 30
-        assert abs(int(item["ttl"]) - (time.time() + 30 * 86400)) < 120
+        assert abs(int(item["expires_at"]) - (time.time() + 30 * 86400)) < 120
 
     def test_an_expiry_check_is_queued_for_that_assessment_only(self, api_env: Any) -> None:
         self._create()
@@ -245,3 +248,44 @@ class TestSettings:
             90,
             5,
         )
+
+
+def _raw_ttl(env: Any, tenant: str, sk: str) -> dict[str, str]:
+    """The TTL attribute as DynamoDB stores it, read with a plain client (no deserialiser)."""
+    client = boto3.client("dynamodb", region_name="ap-south-1")
+    item = client.get_item(
+        TableName=env.table.name,
+        Key={"pk": {"S": f"TENANT#{tenant}"}, "sk": {"S": sk}},
+        ConsistentRead=True,
+    )["Item"]
+    return item["expires_at"]
+
+
+class TestTtlIsANumber:
+    """DynamoDB TTL ignores an attribute stored as a string, without any error."""
+
+    def test_retention_attributes_hold_an_integer(self, api_env: Any) -> None:
+        attributes = retention_attributes(load_settings())
+        assert type(attributes["expires_at"]) is int
+
+    def test_upload_creation_stores_a_number(self, api_env: Any) -> None:
+        event = api_event(
+            tenant="tenant-a",
+            body={"file_name": "servers.csv", "size": 1000, "content_type": CSV_TYPE},
+        )
+        created = response_body(upload_url.handler(event, FakeContext()))
+        stored = _raw_ttl(api_env, "tenant-a", f"ASSESSMENT#{created['assessment_id']}")
+        assert list(stored) == ["N"]
+
+    def test_the_expiry_check_stores_a_number(self, api_env: Any) -> None:
+        stale = seed_assessment(api_env, "tenant-a", extra={"created_at": _ago(hours=3)})
+        run_worker("tenant-a", stale.assessment_id, kind="expire")
+        assert item_of(api_env, "tenant-a", stale)["status"] == "EXPIRED"
+        assert list(_raw_ttl(api_env, "tenant-a", stale.sk)) == ["N"]
+
+    def test_settle_stores_a_number(self, api_env: Any) -> None:
+        queued = seed_queued(api_env, "tenant-a")
+        repo = TenantRepository(api_env.table, TenantContext("tenant-a"))
+        settle(repo, queued.sk, AssessmentStatus.FAILED, {"failed_reason": "x"}, load_settings())
+        assert item_of(api_env, "tenant-a", queued)["status"] == "FAILED"
+        assert list(_raw_ttl(api_env, "tenant-a", queued.sk)) == ["N"]

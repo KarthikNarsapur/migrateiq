@@ -337,12 +337,14 @@ data "aws_iam_policy_document" "apply" {
       aws_iam_policy.apply_scan.arn,
       aws_iam_policy.apply_workflow.arn,
       aws_iam_policy.apply_edge.arn,
+      aws_iam_policy.apply_deploy.arn,
       aws_iam_policy.plan_dev_read.arn,
       aws_iam_policy.plan_data_read.arn,
       aws_iam_policy.plan_api_read.arn,
       aws_iam_policy.plan_scan_read.arn,
       aws_iam_policy.plan_workflow_read.arn,
       aws_iam_policy.plan_edge_read.arn,
+      aws_iam_policy.plan_deploy_read.arn,
     ]
   }
 

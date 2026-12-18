@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -300,6 +301,45 @@ class TestNotFoundAndCrossTenant:
         assert queued_messages(api_env) == []
         assert any(r["message"] == "tenant_isolation_violation" for r in log_capture.records)
         assert item_of(api_env, "tenant-a", tampered)["status"] == "UPLOAD_PENDING"
+
+
+class TestPastTtl:
+    """An item past its TTL is gone even if DynamoDB has not deleted it yet: like an unknown id."""
+
+    @pytest.mark.parametrize("seconds_ago", [0, 60, 86400 * 3])
+    def test_a_pending_item_past_its_ttl_is_a_404_and_nothing_is_touched(
+        self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch, seconds_ago: int
+    ) -> None:
+        now = int(time.time())
+        monkeypatch.setattr(starting, "utc_now", lambda: datetime.fromtimestamp(now, UTC))
+        assessment = seed_assessment(api_env, "tenant-a", extra={"expires_at": now - seconds_ago})
+        put_object(api_env, assessment.key, csv_bytes())
+        api_env.calls.clear()
+        response = start("tenant-a", assessment.assessment_id)
+        unknown = start("tenant-a", str(uuid.uuid4()))
+        assert response["statusCode"] == unknown["statusCode"] == 404
+        strip = {"correlation_id"}
+        assert {k: v for k, v in response_body(response)["error"].items() if k not in strip} == {
+            k: v for k, v in response_body(unknown)["error"].items() if k not in strip
+        }
+        assert api_env.calls.operations == []
+        assert queued_messages(api_env) == []
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "UPLOAD_PENDING"
+
+    def test_a_pending_item_one_second_before_its_ttl_is_still_queued(
+        self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = int(time.time())
+        monkeypatch.setattr(starting, "utc_now", lambda: datetime.fromtimestamp(now, UTC))
+        assessment = seed_assessment(api_env, "tenant-a", extra={"expires_at": now + 1})
+        put_object(api_env, assessment.key, csv_bytes())
+        assert start("tenant-a", assessment.assessment_id)["statusCode"] == 202
+
+    def test_a_completed_item_past_its_ttl_is_a_404(self, api_env: Any, provider: Any) -> None:
+        done = seed_assessment(
+            api_env, "tenant-a", status="REJECTED", extra={"expires_at": int(time.time()) - 60}
+        )
+        assert start("tenant-a", done.assessment_id)["statusCode"] == 404
 
 
 class TestPending:

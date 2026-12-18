@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -23,6 +24,7 @@ from core_helpers import csv_row, to_csv
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.handlers import assessment_worker, report_url
+from migrateiq.services import reports
 from pricing_stub import StaticProvider, make_presentable
 from report_helpers import csv_cells, pdf_text
 
@@ -427,3 +429,169 @@ class TestRefusals:
     @pytest.mark.parametrize("assessment_id", ["x", "../etc", "ASSESSMENT#1", ""])
     def test_a_bad_assessment_id_is_a_400(self, api_env: Any, assessment_id: str) -> None:
         assert download("tenant-a", assessment_id)["statusCode"] == 400
+
+
+# ---------------------------------------------------------------------------
+# Past TTL and past retention: decided from the item, before any S3 call
+
+FROZEN = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+NOW = int(FROZEN.timestamp())
+DAY = 86400
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class TestRetention:
+    """As for the result itself (services/results.py): once the lifecycle has removed a report's
+    delete marker a HeadObject answers AccessDenied, so age decides and S3 is never asked."""
+
+    @pytest.fixture(autouse=True)
+    def _frozen(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(reports, "utc_now", lambda: FROZEN)
+
+    def _completed(
+        self, env: Any, monkeypatch: pytest.MonkeyPatch, *, completed: datetime, expires: int
+    ) -> SimpleNamespace:
+        assessment = complete(env, monkeypatch)
+        raw_update(env, "tenant-a", assessment, completed_at=_stamp(completed), expires_at=expires)
+        env.calls.clear()
+        return assessment
+
+    @pytest.mark.parametrize("report_format", ["pdf", "csv"])
+    def test_ttl_equal_to_now_is_a_404_without_s3(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, report_format: str
+    ) -> None:
+        gone = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=1), expires=NOW
+        )
+        assert download("tenant-a", gone.assessment_id, report_format)["statusCode"] == 404
+        assert api_env.calls.operations == []
+
+    def test_ttl_one_second_ahead_still_downloads(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fresh = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=1), expires=NOW + 1
+        )
+        assert download("tenant-a", fresh.assessment_id)["statusCode"] == 200
+
+    @pytest.mark.parametrize("status", ["UPLOAD_PENDING", "REJECTED", "EXPIRED"])
+    def test_any_status_past_its_ttl_is_a_404_not_a_409(self, api_env: Any, status: str) -> None:
+        gone = seed_assessment(api_env, "tenant-a", status=status, extra={"expires_at": NOW - 60})
+        api_env.calls.clear()
+        assert download("tenant-a", gone.assessment_id)["statusCode"] == 404
+        assert api_env.calls.operations == []
+
+    def test_past_ttl_looks_exactly_like_an_unknown_assessment(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
+        gone = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=1), expires=NOW - 60
+        )
+        monkeypatch.setattr(report_url, "logger", log_capture.logger)
+        unknown = download("tenant-a", str(uuid.uuid4()))
+        unknown_logs = list(log_capture.records)
+        expired = download("tenant-a", gone.assessment_id)
+        expired_logs = log_capture.records[len(unknown_logs) :]
+
+        assert expired["statusCode"] == unknown["statusCode"] == 404
+        assert set(expired["headers"]) == set(unknown["headers"])
+        strip = {"correlation_id"}
+        expired_error = {k: v for k, v in response_body(expired)["error"].items() if k not in strip}
+        unknown_error = {k: v for k, v in response_body(unknown)["error"].items() if k not in strip}
+        assert expired_error == unknown_error
+        assert expired_error["code"] == "not_found"
+
+        def failures(records: list[dict[str, Any]]) -> list[tuple[str, str]]:
+            return [
+                (r["level"], r["error_code"]) for r in records if r["message"] == "request_failed"
+            ]
+
+        assert failures(expired_logs) == failures(unknown_logs) == [("WARNING", "not_found")]
+        assert api_env.calls.operations == []
+
+    @pytest.mark.parametrize("report_format", ["pdf", "csv"])
+    def test_completed_exactly_retention_ago_is_a_410_without_s3(
+        self,
+        api_env: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        log_capture: Any,
+        report_format: str,
+    ) -> None:
+        old = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=30), expires=NOW + DAY
+        )
+        monkeypatch.setattr(report_url, "logger", log_capture.logger)
+        response = download("tenant-a", old.assessment_id, report_format)
+        assert response["statusCode"] == 410
+        assert response_body(response)["error"]["code"] == "result_expired"
+        assert api_env.calls.operations == []
+        assert any(r["message"] == "result_expired" for r in log_capture.records)
+        assert not any(r["level"] == "ERROR" for r in log_capture.records)
+
+    def test_one_second_inside_retention_still_downloads(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        inside = self._completed(
+            api_env,
+            monkeypatch,
+            completed=FROZEN - timedelta(days=30) + timedelta(seconds=1),
+            expires=NOW + DAY,
+        )
+        assert download("tenant-a", inside.assessment_id)["statusCode"] == 200
+
+    def test_retention_follows_the_configured_days(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        old = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=11), expires=NOW + 30 * DAY
+        )
+        assert download("tenant-a", old.assessment_id)["statusCode"] == 200
+        monkeypatch.setenv("RETENTION_DAYS", "10")
+        api_env.calls.clear()
+        assert download("tenant-a", old.assessment_id)["statusCode"] == 410
+        assert api_env.calls.operations == []
+
+    def test_an_item_without_a_ttl_is_still_ended_by_retention(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        legacy = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=31), expires=NOW + DAY
+        )
+        api_env.table.update_item(
+            Key={"pk": "TENANT#tenant-a", "sk": legacy.sk}, UpdateExpression="REMOVE expires_at"
+        )
+        assert download("tenant-a", legacy.assessment_id)["statusCode"] == 410
+        assert api_env.calls.operations == []
+
+    def test_the_ttl_check_comes_before_the_retention_check(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        both = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=40), expires=NOW - DAY
+        )
+        assert download("tenant-a", both.assessment_id)["statusCode"] == 404
+        assert api_env.calls.operations == []
+
+    def test_retention_is_decided_before_the_presentable_check(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        old = self._completed(
+            api_env, monkeypatch, completed=FROZEN - timedelta(days=31), expires=NOW + DAY
+        )
+        raw_update(api_env, "tenant-a", old, customer_presentable=False)
+        assert download("tenant-a", old.assessment_id)["statusCode"] == 410
+
+    @pytest.mark.parametrize("completed_at", ["", "yesterday", 5])
+    def test_an_unreadable_completion_time_fails_closed_without_s3(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, completed_at: Any
+    ) -> None:
+        assessment = complete(api_env, monkeypatch)
+        raw_update(api_env, "tenant-a", assessment, completed_at=completed_at)
+        api_env.calls.clear()
+        response = download("tenant-a", assessment.assessment_id)
+        assert response["statusCode"] == 500
+        assert "url" not in response_body(response)
+        assert api_env.calls.operations == []

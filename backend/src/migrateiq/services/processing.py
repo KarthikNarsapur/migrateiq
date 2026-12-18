@@ -36,7 +36,12 @@ from migrateiq.common.auth import TenantContext
 from migrateiq.common.deadline import Deadline
 from migrateiq.common.errors import InternalError, ServiceUnavailableError, TenantIsolationError
 from migrateiq.common.settings import Settings
-from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
+from migrateiq.common.tenancy import (
+    STATUS_ATTRIBUTE,
+    TTL_ATTRIBUTE,
+    VIOLATION_EVENT,
+    TenantRepository,
+)
 from migrateiq.core import inventory
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, PricingProvider
@@ -98,7 +103,8 @@ def _now() -> str:
 def retention_attributes(settings: Settings) -> dict[str, Any]:
     """The DynamoDB TTL (epoch seconds) and the retention it came from, counted from now."""
     return {
-        "ttl": int(datetime.now(UTC).timestamp()) + settings.retention_days * SECONDS_PER_DAY,
+        TTL_ATTRIBUTE: int(datetime.now(UTC).timestamp())
+        + settings.retention_days * SECONDS_PER_DAY,
         "retention_days": settings.retention_days,
     }
 

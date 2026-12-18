@@ -201,7 +201,14 @@ def test_every_star_resource_is_explained_on_or_directly_above_its_line() -> Non
             assert explained, f"{s.document}/{s.sid}: resource * has no comment on or above it"
 
 
-NEW_DOCUMENTS = {"apply_workflow", "apply_edge", "plan_workflow_read", "plan_edge_read"}
+NEW_DOCUMENTS = {
+    "apply_workflow",
+    "apply_edge",
+    "plan_workflow_read",
+    "plan_edge_read",
+    "apply_deploy",
+    "plan_deploy_read",
+}
 TAGGED_CREATE_SERVICES = {"sqs", "states", "sns", "wafv2", "cloudfront", "acm"}
 UNTAGGABLE_CLOUDFRONT = re.compile(
     r"cloudfront:Create(CachePolicy|OriginAccessControl|ResponseHeadersPolicy)"
@@ -217,6 +224,8 @@ def test_no_resource_tag_condition_is_satisfied_by_a_missing_tag() -> None:
             test = re.search(r'test\s*=\s*"(\w+)"', body)
             var = re.search(r'variable\s*=\s*"([^"]+)"', body)
             if test and var and var.group(1).startswith("aws:ResourceTag/"):
+                if s.actions == ["lambda:TagResource"] and "aws:RequestTag/Project" in s.raw:
+                    continue  # Tag-on-create: the request tags are required, as for Cognito.
                 assert "IfExists" not in test.group(1), f"{s.document}/{s.sid}: {body}"
 
 
@@ -241,6 +250,10 @@ def test_every_create_statement_requires_the_project_request_tag() -> None:
             if service not in TAGGED_CREATE_SERVICES or not creates:
                 continue
             if UNTAGGABLE_CLOUDFRONT.fullmatch(action):
+                continue
+            if action == "cloudfront:CreateInvalidation":
+                # Acts on an existing distribution, so it is limited by its resource tags.
+                assert "aws:ResourceTag/Project" in s.raw, f"{s.document}/{s.sid}"
                 continue
             if s.resources and all("managedruleset" in r for r in s.resources):
                 continue  # Referencing AWS's own rule groups, not creating our resource.
@@ -306,7 +319,9 @@ def test_apply_role_cannot_modify_or_pass_the_apigw_cloudwatch_role() -> None:
         assert APIGW_CW_ROLE not in " ".join(s.resources)
         if any(a.startswith("apigateway:") for a in s.actions):
             for resource in s.resources:
-                assert "/restapis" in resource or "/tags/" in resource, (
+                assert (
+                    "/restapis" in resource or "/tags/" in resource or "/usageplans" in resource
+                ), (
                     f"{s.document}/{s.sid}: apigateway action outside REST APIs ({resource}); "
                     "the account setting that holds the CloudWatch role must stay out of reach"
                 )
@@ -376,3 +391,160 @@ def test_every_iam_role_carries_the_boundary_unless_exempt() -> None:
             if m.group(1) in BOUNDARY_EXEMPT_ROLES and path.parent == BOOTSTRAP:
                 continue
             assert "permissions_boundary" in body, f"{path.name}: role {m.group(1)}"
+
+
+# --- T2-4: deploy workflow permissions (apply_deploy.tf) ------------------------------------------
+
+
+def _by_sid(document: str) -> dict[str, Statement]:
+    return {s.sid: s for s in _statements() if s.document == document}
+
+
+def test_apply_role_package_access_is_limited_to_the_lambda_prefix_without_delete() -> None:
+    st = _by_sid("apply_deploy")
+    for sid in ("UploadLambdaPackages", "ReadLambdaPackages"):
+        (resource,) = st[sid].resources
+        assert resource.startswith("arn:UNKNOWN:s3:::migrateiq-dev-artifacts-"), resource
+        assert resource.endswith("/lambda/*"), resource
+        assert "*" not in resource[: -len("/lambda/*")], "the bucket name is exact"
+    assert st["UploadLambdaPackages"].actions == ["s3:PutObject"]
+    assert set(st["ReadLambdaPackages"].actions) == {"s3:GetObject", "s3:GetObjectVersion"}
+    actions = {a for s in st.values() for a in s.actions}
+    assert "s3:DeleteObjectVersion" not in actions
+    assert not {
+        a
+        for a in actions
+        if a.startswith("s3:Put") and a not in {"s3:PutObject", "s3:PutBucketCORS"}
+    }
+    # Delete is only for the web bucket, never the artifact bucket.
+    for s in st.values():
+        if "s3:DeleteObject" in s.actions:
+            assert all("-web-" in r for r in s.resources), s.sid
+
+
+def test_apply_role_cannot_reach_state_or_log_buckets_through_deploy_policy() -> None:
+    for s in _by_sid("apply_deploy").values():
+        for r in s.resources:
+            assert "tfstate" not in r and "-logs-" not in r, (s.sid, r)
+            if r.startswith("arn:aws:s3:::"):
+                assert r.startswith("arn:aws:s3:::migrateiq-dev-"), (s.sid, r)
+
+
+def test_deploy_key_use_is_through_s3_and_tag_scoped() -> None:
+    s = _by_sid("apply_deploy")["UseDevKeysThroughS3"]
+    assert "kms:ViaService" in s.raw and "s3.${local.region}.amazonaws.com" in s.raw
+    assert "aws:ResourceTag/Project" in s.raw and "aws:ResourceTag/Environment" in s.raw
+    assert not {a for a in s.actions if a.startswith(("kms:Create", "kms:Put", "kms:Schedule"))}
+
+
+def test_event_source_mappings_are_limited_to_dev_functions_and_tags() -> None:
+    st = _by_sid("apply_deploy")
+    create = st["CreateDevEventSourceMapping"]
+    assert "lambda:FunctionArn" in create.raw and "local.dev_function_arn" in create.raw
+    assert "aws:RequestTag/Project" in create.raw
+    assert "aws:ResourceTag/Project" in st["ManageTaggedEventSourceMappings"].raw
+    assert "lambda:ListEventSourceMappings" in st["ListEventSourceMappings"].actions
+
+
+def test_concurrency_usage_plans_and_logging_stay_scoped() -> None:
+    st = _by_sid("apply_deploy")
+    assert all(
+        r.endswith(f":function:{PREFIX}-dev-*")
+        for r in st["ManageDevFunctionConcurrency"].resources
+    )
+    for sid in ("ManageUsagePlansInDevAccount",):
+        for r in st[sid].resources:
+            assert r.endswith(("::/usageplans", "::/usageplans/*")), r
+    for r in st["EncryptDevLogGroups"].resources:
+        assert PREFIX + "-dev-" in r
+    for r in st["ManageDevWebAclLogging"].resources:
+        assert "webacl/" + PREFIX + "-dev-" in r
+    # Account-wide log delivery actions are deliberately not granted.
+    actions = {a for s in st.values() for a in s.actions}
+    assert not {"logs:PutResourcePolicy", "logs:CreateLogDelivery"} & actions
+
+
+def test_plan_deploy_policy_is_read_only_and_has_no_object_access() -> None:
+    for s in _by_sid("plan_deploy_read").values():
+        for a in s.actions:
+            _, _, name = a.partition(":")
+            assert name.startswith(("Get", "List", "GET", "Describe")), (s.sid, a)
+        assert not any(a.startswith(("s3:", "kms:", "cloudfront:")) for a in s.actions)
+
+
+def test_log_and_alarm_actions_for_metric_filters_are_already_granted() -> None:
+    """T2-6 relies on these; they must stay on dev log groups and alarms only."""
+    allows = _allows()
+    for action in ("logs:PutMetricFilter", "logs:DeleteMetricFilter", "logs:DescribeMetricFilters"):
+        hits = [s for s in allows if action in s.actions]
+        assert hits, action
+        for s in hits:
+            assert all(PREFIX + "-dev-" in r for r in s.resources), (s.sid, s.resources)
+    alarms = [s for s in allows if "cloudwatch:DescribeAlarms" in s.actions]
+    assert alarms and all("alarm:" + PREFIX + "-dev-*" in r for s in alarms for r in s.resources)
+
+
+def test_tag_resource_on_id_scoped_resources_cannot_retag_foreign_resources() -> None:
+    """A TagResource statement on a resource with a random ID must check the resource's tags too.
+
+    Without it the role could add the project tags to a resource that belongs to someone else and
+    so bring it into scope of the tag-scoped Manage* statements.
+    """
+    checked = 0
+    for s in _allows():
+        if not any(a.endswith(":TagResource") for a in s.actions) or "principals" in s.raw:
+            continue  # Key policies (resource-based) are not pipeline role policies.
+        if s.resources != ["*"] and all(PREFIX in r for r in s.resources):
+            continue  # Named after the project: scoped by name.
+        checked += 1
+        assert "aws:ResourceTag/Project" in s.raw, f"{s.document}/{s.sid}: no Project tag check"
+        assert "aws:ResourceTag/Environment" in s.raw or '"Null"' in s.raw, (
+            f"{s.document}/{s.sid}: no Environment tag check"
+        )
+    assert checked >= 5, "the scan found too few tag statements to be trusted"
+
+
+def test_deploy_object_arns_name_the_bucket_exactly() -> None:
+    text = (BOOTSTRAP / "apply_deploy.tf").read_text(encoding="utf-8")
+    assert "-artifacts-${local.account_id}-${local.region}/lambda/*" in text
+    assert "-web-${local.account_id}-${local.region}/*" in text
+
+
+def test_user_pool_domain_actions_are_tag_scoped_and_describe_is_read_only() -> None:
+    st = _by_sid("apply_deploy")
+    manage = st["ManageTaggedUserPoolDomains"]
+    assert set(manage.actions) == {
+        "cognito-idp:CreateUserPoolDomain",
+        "cognito-idp:DeleteUserPoolDomain",
+        "cognito-idp:UpdateUserPoolDomain",
+    }
+    assert "aws:ResourceTag/Project" in manage.raw and "aws:ResourceTag/Environment" in manage.raw
+    assert all(":userpool/" in r for r in manage.resources)
+    assert st["DescribeUserPoolDomains"].actions == ["cognito-idp:DescribeUserPoolDomain"]
+    plan = _by_sid("plan_deploy_read")["DescribeUserPoolDomains"]
+    assert plan.actions == ["cognito-idp:DescribeUserPoolDomain"]
+
+
+def test_uploads_bucket_cors_is_write_scoped_to_that_one_bucket() -> None:
+    st = _by_sid("apply_deploy")["ManageUploadsBucketCors"]
+    assert st.actions == ["s3:PutBucketCORS"]
+    (resource,) = st.resources
+    assert "-uploads-ACCT-" in resource.replace("UNKNOWN", "").replace(
+        "-uploads--", "-uploads-ACCT-"
+    )
+    assert "*" not in resource
+    text = (BOOTSTRAP / "apply_deploy.tf").read_text(encoding="utf-8")
+    assert "-uploads-${local.account_id}-${local.region}" in text
+    # Reading CORS was already allowed on dev buckets for both roles.
+    for path in ("apply_modules.tf", "github_oidc.tf"):
+        assert "s3:GetBucketCORS" in (BOOTSTRAP / path).read_text(encoding="utf-8")
+
+
+def test_the_boundary_has_no_cognito_or_s3_bucket_configuration_actions() -> None:
+    actions = {a for s in _allows() if s.document == "boundary" for a in s.actions}
+    assert not any(a.startswith("cognito-idp:") for a in actions)
+    assert not {a for a in actions if a.startswith("s3:") and "Bucket" in a} - {
+        "s3:GetBucketNotification",
+        "s3:PutBucketNotification",  # GuardDuty scan role only, by PrincipalArn.
+        "s3:ListBucket",
+    }

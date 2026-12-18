@@ -147,6 +147,47 @@ Apply role:
     be tagged, so account scoped), CloudFront-scope WAF web ACLs named
     `migrateiq-dev-*` in us-east-1, and ACM certificates in us-east-1 (plain
     `StringEquals` tag conditions, so an untagged certificate is out of scope). No Route 53 permission: a person adds DNS validation records.
+  - `migrateiq-gha-apply-deploy` (the deploy workflow, `.github/workflows/deploy-dev.yml`):
+    `s3:PutObject` and `s3:GetObject`/`s3:GetObjectVersion` on `lambda/*` of the
+    `migrateiq-dev-artifacts-*` bucket (no delete there; reading is what lets
+    `CreateFunction` take code from S3), `s3:PutObject`/`DeleteObject`/
+    `AbortMultipartUpload` on objects of `migrateiq-dev-web-*` buckets, `kms:Decrypt`/
+    `GenerateDataKey`/`DescribeKey` on tagged dev keys only through S3,
+    `cloudfront:CreateInvalidation` on tagged distributions, Lambda event source
+    mappings (created only for `migrateiq-dev-*` functions, managed by tag),
+    reserved concurrency on `migrateiq-dev-*` functions, API Gateway on
+    `/usageplans` and `/usageplans/*`, `logs:AssociateKmsKey`/`DisassociateKmsKey` on dev
+    log groups, WAF logging configuration of dev web ACLs, and `wafv2:GetWebACLForResource`
+    (`*`, read only). `s3:ListBucket` for `aws s3 sync` was already in the storage policy.
+    For the frontend (T1-5): `cognito-idp:CreateUserPoolDomain`, `UpdateUserPoolDomain` and
+    `DeleteUserPoolDomain` on pools tagged `Project`/`Environment=dev` (whether Cognito evaluates the
+    pool tags for the domain actions is unverified), `cognito-idp:DescribeUserPoolDomain` on `*`
+    (it is addressed by domain name; read only), and `s3:PutBucketCORS` on the dev uploads bucket
+    only (`s3:GetBucketCORS` was already allowed on dev buckets; CORS is removed through
+    `PutBucketCORS`). The plan role gets `DescribeUserPoolDomain`. The boundary is unaffected: runtime
+    roles use neither action.
+    Metric filters and alarms for T2-6 were already covered (`logs:PutMetricFilter`,
+    `DeleteMetricFilter`, `DescribeMetricFilters` on dev log groups; `cloudwatch:DescribeAlarms`
+    on dev alarms). Not granted, on purpose: `logs:CreateLogDelivery` and
+    `logs:PutResourcePolicy` (account-wide), which a CloudWatch Logs destination for WAF
+    logging needs. The permissions boundary is unchanged.
+  - The plan role gains `migrateiq-gha-plan-deploy-read`: Get and List of event source
+    mappings, function concurrency, usage plans, WAF logging configuration and
+    `GetWebACLForResource`. No object access. The apply role now has 9 of 10 managed
+    policies and the plan role 7 of 10; one more apply policy needs the next change to merge
+    two of them.
+  - CORS origin: the API's `allowed_origin` must equal the web app origin, but wiring it in Terraform is a
+    cycle (the web CSP needs the API origin). `deploy-dev.yml` and `terraform-plan.yml` read
+    `web_app_origin` from the dev state, check that it is `https://<host>` with no path, and pass it as
+    `-var allowed_origin=...`. The first deploy has no web output yet, so it applies without it (CORS off);
+    the second deploy applies it. The runtime frontend config also carries `userPoolId`.
+  - Accepted risk, usage plans: `apigateway` on `/usageplans` and `/usageplans/*` covers every usage
+    plan in the account and region, because plan IDs are random and tag conditions on API Gateway
+    are unverified. That is acceptable only while the account is dev only. Before production or any
+    shared account, scope it by tag or by plan ID (the same trigger applies to the REST API statements).
+  - Trust: the apply role trusts only the `main` branch subject, with no GitHub environment. Dev
+    deploys from main without an approval step. Production must use its own role trusting
+    `...:environment:prod`, with required reviewers on that environment.
   - `iam:PassRole` now also allows `states.amazonaws.com`, still only for
     `migrateiq-dev-*` roles. The apply role has no iam action, apigateway action
     on the account setting, or other path to `migrateiq-apigw-cloudwatch`;

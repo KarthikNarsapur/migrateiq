@@ -46,6 +46,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ap-south-1
+          mask-aws-account-id: true
 
       - name: Terraform init
         env:
@@ -59,10 +60,35 @@ jobs:
       - name: Terraform validate
         run: terraform validate
 
+      # The API module exists only when the lambda_artifact_* variables are set,
+      # and the deploy workflow sets them. Read the values of the last deploy
+      # from state, so a plan does not show the API module as destroyed. Before
+      # the first deploy the outputs are null and no variable is passed.
       - name: Terraform plan
         run: |
           set -o pipefail
-          terraform plan -lock=false -input=false -no-color | tee "$RUNNER_TEMP/plan.txt"
+          args=()
+          if bucket="$(terraform output -raw lambda_artifact_bucket 2>/dev/null)" \
+            && key="$(terraform output -raw lambda_artifact_key 2>/dev/null)"; then
+            args+=("-var=lambda_artifact_bucket=${bucket}" "-var=lambda_artifact_key=${key}")
+            if version="$(terraform output -raw lambda_artifact_version 2>/dev/null)"; then
+              args+=("-var=lambda_artifact_version=${version}")
+            fi
+          fi
+          # The web origin the API's CORS must allow. It is not known to Terraform
+          # without a cycle (the web CSP needs the API origin), so it is read from
+          # the state of the previous deploy. On the first deploy there is no web
+          # output yet; the second deploy applies it.
+          origin="$(terraform output -raw web_app_origin 2>/dev/null || true)"
+          if [ -n "$origin" ]; then
+            if [[ "$origin" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+              args+=("-var=allowed_origin=${origin}")
+            else
+              echo "::error::web_app_origin is not an https origin without a path."
+              exit 1
+            fi
+          fi
+          terraform plan -lock=false -input=false -no-color "${args[@]}" | tee "$RUNNER_TEMP/plan.txt"
 
       # The plan is visible to anyone who can read the repository. It is not
       # posted as a pull request comment.
@@ -74,7 +100,7 @@ jobs:
               echo "### Terraform plan (dev)"
               echo
               echo '```'
-              head -c 900000 "$RUNNER_TEMP/plan.txt"
+              head -c 900000 "$RUNNER_TEMP/plan.txt" | sed -E -e 's/[0-9]{12}/************/g' -e 's#https://[a-z0-9]+\.cloudfront\.net#https://<web-origin>#g'
               echo
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
