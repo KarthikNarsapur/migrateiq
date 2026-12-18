@@ -38,4 +38,6 @@ Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-17 by the orch
 ## Added 2026-12-18
 | ID | Item | Status | PR |
 |---|---|---|---|
-| T3-1 | Serve dev web app from Cloudflare Pages; CloudFront switchable | blocked-human: merge #34 (protected), set Cloudflare secret and variable | #34 |
+| T3-1 | Serve dev web app from Cloudflare Pages; CloudFront switchable | done, live at the dev pages.dev address | #34 |
+| T3-2 | Self sign-up with a server-assigned tenant | done, deployed (verify token claim) | #38, #39 |
+| T3-3 | Price snapshot; report download and Savings Plan fixes | done, verified live | #40, #41 |
