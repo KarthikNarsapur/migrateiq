@@ -548,3 +548,61 @@ def test_the_boundary_has_no_cognito_or_s3_bucket_configuration_actions() -> Non
         "s3:PutBucketNotification",  # GuardDuty scan role only, by PrincipalArn.
         "s3:ListBucket",
     }
+
+
+# --- WAF managed rule group references ------------------------------------------------------------
+
+# AWS evaluates a managed rule group reference in CreateWebACL and UpdateWebACL against a
+# managedruleset ARN in the caller's own account whose name and id are both literally "*". The
+# first dev deploy was denied on exactly these resources (account number replaced):
+#   arn:aws:wafv2:ap-south-1:<ACCOUNT>:regional/managedruleset/*/*
+#   arn:aws:wafv2:us-east-1:<ACCOUNT>:global/managedruleset/*/*
+# A pattern with a "*" account or a name prefix such as AWSManagedRules* never matches them.
+MANAGED_RULE_SET_ARNS = {
+    "waf_managed_rule_set_arn": (
+        "${local.arn_base}:wafv2:${local.region}:${local.account_id}:regional/managedruleset/*/*"
+    ),
+    "waf_global_managed_rule_set_arn": (
+        "${local.arn_base}:wafv2:${local.edge_region}:${local.account_id}:global/managedruleset/*/*"
+    ),
+}
+
+
+def test_managed_rule_set_arns_use_the_form_aws_evaluates() -> None:
+    known = _locals()
+    for name, expected in MANAGED_RULE_SET_ARNS.items():
+        assert known[name] == expected, name
+    assert known["edge_region"] == "us-east-1"
+    # No wafv2 ARN in the stack has a wildcard account segment. local.arn_base is
+    # "arn:<partition>", so the account is the fourth colon-separated part here.
+    for name, value in known.items():
+        if ":wafv2:" in value:
+            assert value.split(":")[3] == "${local.account_id}", name
+
+
+def test_managed_rule_set_statements_allow_only_web_acl_create_and_update() -> None:
+    expected = {
+        ("apply_api", "ReferenceAwsManagedRuleSets"): "waf_managed_rule_set_arn",
+        ("apply_edge", "ReferenceGlobalAwsManagedRuleSets"): "waf_global_managed_rule_set_arn",
+    }
+    found = {}
+    for s in _statements():
+        if "managedruleset" in " ".join(s.resources) or "managed_rule_set_arn" in s.raw:
+            found[(s.document, s.sid)] = s
+    assert set(found) == set(expected)
+    for key, local_name in expected.items():
+        s = found[key]
+        assert s.effect == "Allow"
+        assert s.actions == ["wafv2:CreateWebACL", "wafv2:UpdateWebACL"]
+        assert re.search(rf"resources\s*=\s*\[local\.{local_name}\]", s.raw), key
+
+
+def test_tagged_web_acl_creates_keep_their_tag_conditions() -> None:
+    for document, sid in (
+        ("apply_api", "CreateTaggedDevWebAcl"),
+        ("apply_edge", "CreateTaggedDevGlobalWebAcl"),
+    ):
+        s = _by_sid(document)[sid]
+        assert s.actions == ["wafv2:CreateWebACL"]
+        assert all("/webacl/migrateiq-dev-*/*" in r for r in s.resources)
+        assert "aws:RequestTag/Project" in s.raw and "aws:RequestTag/Environment" in s.raw

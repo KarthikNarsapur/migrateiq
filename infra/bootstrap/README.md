@@ -121,7 +121,12 @@ Apply role:
   - `migrateiq-gha-apply-api`: `iam:PassRole` for `migrateiq-dev-*` roles only,
     and only to Lambda and API Gateway (`iam:PassedToService`); Lambda functions
     named `migrateiq-dev-*`; REST APIs; regional WAF web ACLs named
-    `migrateiq-dev-*`. REST APIs are scoped by ARN only, which covers every REST
+    `migrateiq-dev-*`, and `wafv2:CreateWebACL`/`UpdateWebACL` on
+    `arn:<partition>:wafv2:<region>:<account>:regional/managedruleset/*/*` so a
+    web ACL can reference AWS managed rule groups. AWS evaluates a managed rule
+    group reference against that ARN form in the caller's own account, with the
+    name and id both literally `*` (the first dev deploy was denied on
+    `arn:aws:wafv2:ap-south-1:<ACCOUNT>:regional/managedruleset/*/*`). REST APIs are scoped by ARN only, which covers every REST
     API in the account and region, because API Gateway tag conditions are
     unverified. That is acceptable only while the account is dev only:
     production must be a separate AWS account.
@@ -145,7 +150,9 @@ Apply role:
   - `migrateiq-gha-apply-edge`: CloudFront distributions (scoped by tag; IDs are
     random), origin access controls, response headers and cache policies (cannot
     be tagged, so account scoped), CloudFront-scope WAF web ACLs named
-    `migrateiq-dev-*` in us-east-1, and ACM certificates in us-east-1 (plain
+    `migrateiq-dev-*` in us-east-1 (plus `wafv2:CreateWebACL`/`UpdateWebACL` on
+    `arn:<partition>:wafv2:us-east-1:<account>:global/managedruleset/*/*`, the
+    same managed rule group reference form as the regional one), and ACM certificates in us-east-1 (plain
     `StringEquals` tag conditions, so an untagged certificate is out of scope). No Route 53 permission: a person adds DNS validation records.
   - `migrateiq-gha-apply-deploy` (the deploy workflow, `.github/workflows/deploy-dev.yml`):
     `s3:PutObject` and `s3:GetObject`/`s3:GetObjectVersion` on `lambda/*` of the
@@ -194,8 +201,8 @@ Apply role:
     `backend/tests/test_bootstrap_policies.py` checks this on every build.
   - Unverified: `iam:PermissionsBoundary` on `CreateRole`, `PutRolePolicy` and
     the other role actions (it fails closed: role creation is denied); the
-    API Gateway, WAF managed rule set and CloudWatch details marked in the
-    policy comments.
+    API Gateway and CloudWatch details marked in the policy comments. The WAF
+    managed rule set ARN form is now taken from the deploy error, not guessed.
   Every module policy is in the apply role's explicit deny for policy changes,
   so the apply role cannot rewrite its own permissions. Widen `boundary.tf` in the
   same change when a module creates roles that need it. The boundary gains

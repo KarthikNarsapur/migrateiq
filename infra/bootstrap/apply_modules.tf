@@ -41,9 +41,15 @@ locals {
   apigw_tags_arn     = "${local.arn_base}:apigateway:${local.region}::/tags/*"
 
   dev_web_acl_arn = "${local.arn_base}:wafv2:${local.region}:${local.account_id}:regional/webacl/${local.dev_prefix}-*/*"
-  # AWS managed rule groups. The account segment of their ARNs is not
-  # documented in what was read, so it is a wildcard.
-  waf_managed_rule_set_arn = "${local.arn_base}:wafv2:${local.region}:*:regional/managedruleset/AWSManagedRules*/*"
+  # AWS managed rule groups. AWS evaluates a managed rule group reference in
+  # CreateWebACL and UpdateWebACL against this ARN form in the caller's own
+  # account, with the name and id both literally "*". The first dev deploy was
+  # denied on exactly this resource:
+  #   arn:aws:wafv2:ap-south-1:<ACCOUNT>:regional/managedruleset/*/*
+  # A narrower pattern (another account, or a name such as AWSManagedRules*)
+  # never matches it. This resource is not a resource of ours: it only lets
+  # the web ACL reference managed rule groups.
+  waf_managed_rule_set_arn = "${local.arn_base}:wafv2:${local.region}:${local.account_id}:regional/managedruleset/*/*"
 }
 
 # ---------------------------------------------------------------------------
@@ -670,9 +676,9 @@ data "aws_iam_policy_document" "apply_api" {
     resources = [local.dev_web_acl_arn]
   }
 
-  # The AWS reference lists managedruleset as a required resource type for
-  # CreateWebACL and UpdateWebACL (verbatim for CreateWebACL, summary for
-  # UpdateWebACL) without explaining it. The ARN form is unverified.
+  # The AWS reference lists managedruleset as a resource type for CreateWebACL
+  # and UpdateWebACL. The ARN form is the one in the deploy error (see
+  # local.waf_managed_rule_set_arn): caller's account, name and id "*".
   statement {
     sid       = "ReferenceAwsManagedRuleSets"
     effect    = "Allow"

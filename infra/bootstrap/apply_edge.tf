@@ -27,8 +27,11 @@ locals {
   cloudfront_cache_arn        = "${local.arn_base}:cloudfront::${local.account_id}:cache-policy/*"
 
   dev_global_web_acl_arn = "${local.arn_base}:wafv2:${local.edge_region}:${local.account_id}:global/webacl/${local.dev_prefix}-*/*"
-  # The account segment of managed rule group ARNs is a wildcard, as for the regional one.
-  waf_global_managed_rule_set_arn = "${local.arn_base}:wafv2:${local.edge_region}:*:global/managedruleset/AWSManagedRules*/*"
+  # Managed rule group references for the CloudFront web ACL. As for the
+  # regional one (see local.waf_managed_rule_set_arn), AWS evaluates them
+  # against this ARN form in the caller's own account; the deploy was denied on:
+  #   arn:aws:wafv2:us-east-1:<ACCOUNT>:global/managedruleset/*/*
+  waf_global_managed_rule_set_arn = "${local.arn_base}:wafv2:${local.edge_region}:${local.account_id}:global/managedruleset/*/*"
 
   edge_certificate_arn = "${local.arn_base}:acm:${local.edge_region}:${local.account_id}:certificate/*"
 }
