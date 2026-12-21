@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AppConfig } from "../config";
 import { deleteAssessment, type AssessmentState } from "../api/assessments";
 import { pollAssessment, type PollOutcome } from "../api/poller";
@@ -39,6 +39,12 @@ export function AssessmentScreen({
   const [attempt, setAttempt] = useState(0);
   const [deleteStep, setDeleteStep] = useState<"idle" | "confirm" | "deleting">("idle");
   const [deleteError, setDeleteError] = useState<unknown>(null);
+  const cancelDelete = useRef<HTMLButtonElement>(null);
+
+  // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident.
+  useEffect(() => {
+    if (deleteStep === "confirm") cancelDelete.current?.focus();
+  }, [deleteStep]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -156,9 +162,12 @@ export function AssessmentScreen({
           <button type="button" onClick={onNew}>
             New assessment
           </button>
-          <button type="button" onClick={() => setDeleteStep("confirm")}>
-            Delete assessment
-          </button>
+          {/* Only once nothing can still write for it: the backend refuses running ones anyway. */}
+          {settled !== null && (
+            <button type="button" onClick={() => setDeleteStep("confirm")}>
+              Delete assessment
+            </button>
+          )}
         </div>
       ) : (
         <div className="notice" role="alertdialog" aria-labelledby="delete-question">
@@ -171,6 +180,7 @@ export function AssessmentScreen({
               {deleteStep === "deleting" ? "Deleting…" : "Yes, delete"}
             </button>
             <button
+              ref={cancelDelete}
               type="button"
               onClick={() => setDeleteStep("idle")}
               disabled={deleteStep === "deleting"}

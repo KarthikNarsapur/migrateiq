@@ -130,6 +130,32 @@ describe("Delete on the assessment screen", () => {
     expect(view.querySelector("input[type=file]")).not.toBeNull();
   });
 
+  it("moves the focus to Cancel when the confirm step opens", async () => {
+    signIn();
+    mockApi(() => json({ assessment_id: ID, deleted: true }));
+    const view = await renderAssessment();
+    act(() => button(view, "Delete assessment").click());
+    expect(document.activeElement).toBe(button(view, "Cancel"));
+  });
+
+  it("offers no Delete while the assessment is still being worked on", async () => {
+    signIn();
+    const fetchMock = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(() => Promise.resolve(json({ status: "QUEUED", assessment_id: ID })));
+    window.history.replaceState(null, "", `/assessments/${ID}`);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => root?.render(<App config={testConfig()} signInError={null} />));
+    const view = container;
+    await settle(() => view.textContent?.includes("Assessing the inventory") ?? false);
+    expect(view.textContent).toContain("Assessing the inventory");
+    expect([...view.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Delete assessment");
+    expect(button(view, "New assessment")).toBeTruthy();
+    expect(deleteCalls(fetchMock)).toHaveLength(0);
+  });
+
   it("explains a 409 and stays on the assessment", async () => {
     signIn();
     mockApi(() => json({ error: { code: "conflict", message: "x", correlation_id: "corr-12345678" } }, 409));

@@ -3,8 +3,8 @@
 #
 # Not set, and why:
 # - Tracing: Lambda active tracing is on and each role has the two X-Ray write
-#   actions (iam.tf). Until the permissions boundary allows xray:PutTraceSegments
-#   and xray:PutTelemetryRecords (bootstrap), traces are dropped, nothing fails.
+#   actions (iam.tf); the permissions boundary allows them too
+#   (TracingRequiresWildcardResource), so traces are recorded.
 # - Reserved concurrency: only when var.reserved_concurrency names the function,
 #   because the apply role has no lambda:PutFunctionConcurrency yet.
 # - Dead-letter config, VPC, code signing, environment-variable CMK: not needed

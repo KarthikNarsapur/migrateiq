@@ -342,9 +342,9 @@ data "aws_iam_policy_document" "assessment_start" {
 # without a version adds a delete marker and needs no KMS key; the conditional
 # DeleteItem reads the encrypted item, so the table key is used to decrypt only.
 #
-# BOUNDARY GAP: the permissions boundary (infra/bootstrap/boundary.tf,
-# ProjectBucketObjects) does not allow s3:DeleteObject yet, so until bootstrap
-# adds it every object delete is denied, the function answers a generic 500 and
+# BOUNDARY GAP: the permissions boundary (infra/bootstrap/boundary.tf) does
+# not allow s3:DeleteObject yet, so until a bootstrap change adds it for
+# incoming/* and results/* every object delete is denied, the function answers a generic 500 and
 # keeps the item (retryable). tests/test_infra_api_static.py pins the gap.
 data "aws_iam_policy_document" "assessment_delete" {
   #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.

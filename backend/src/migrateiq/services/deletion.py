@@ -6,17 +6,20 @@ What a caller can learn:
   own TENANT# partition, so the two cases are the same lookup and the same answer. An item past
   its TTL is answered the same way, as GET does.
 - 409 while work may still write objects for it: QUEUED (the worker would write results after
-  the delete), and UPLOAD_PENDING while its pre-signed upload form can still be used (the
-  browser could still upload). Also 409 when the item changed status during the delete. The
-  client can simply call again later.
+  the delete), and, whatever the status, while the item's pre-signed upload form can still be
+  used (the browser could still upload; an assessment can be REJECTED or even COMPLETED within
+  that window). Also 409 when the item changed status during the delete. The client can simply
+  call again later. If the item vanished during the delete (a concurrent DELETE), 404.
 - 200 {"assessment_id", "deleted": true} once the item is gone.
-- 500 (generic) for a stored key outside this assessment's prefix (logged as
-  tenant_isolation_violation, nothing deleted) and for any S3 or DynamoDB fault.
+- 500 (generic) for a stored key that is not exactly the shape the code writes for this tenant
+  and assessment (logged as tenant_isolation_violation, nothing deleted) and for any S3 or
+  DynamoDB fault (an S3 fault is logged as object_delete_failed with the AWS error code).
 
 Order, and why it is retryable:
 
 1. Every object key comes from the stored item only (upload_key, result_key, report_pdf_key,
-   report_csv_key), each checked against the deterministic tenant and assessment prefix before
+   report_csv_key), each matched in full against the exact shape the code writes
+   (incoming/<tenant>/<id>/<uuid> and results/<tenant>/<id>/<uuid>.<json|pdf|csv>) before
    anything is deleted. Nothing from the request names a key.
 2. The objects are deleted first. DeleteObject of a key that is already gone succeeds, so a
    repeat is harmless.
@@ -29,13 +32,16 @@ finishes the job. Deleting the item first would lose the keys and orphan the obj
 
 Both buckets are versioned, so DeleteObject without a version adds a delete marker. The bucket
 lifecycle removes noncurrent versions after one day (and the expired delete marker later), so
-the data is gone a day after the delete. Objects whose keys never reached the item (a worker
-attempt that crashed after writing) cannot be found without ListBucket, which no function has;
-the results/ lifecycle removes them at retention.
+the data is gone a day after the delete. Objects whose keys never reached the item cannot be
+found without ListBucket, which no function has; the results/ lifecycle removes them at
+retention. They come from a worker attempt that crashed after writing, one that lost the race,
+and one still running when the expiry check moved the item from QUEUED to EXPIRED: the item can
+then be deleted while that attempt writes its results/ objects, which nothing references.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -51,7 +57,6 @@ from migrateiq.services.models import (
     UPLOAD_EXPIRY_SECONDS,
     AssessmentStatus,
     assessment_sk,
-    has_prefix,
     past_ttl,
     result_prefix,
     upload_prefix,
@@ -62,7 +67,19 @@ _TIME = "%Y-%m-%dT%H:%M:%SZ"
 # A pre-signed POST is checked against its expiry when S3 receives the request, so an upload
 # that started just before expiry can still land a little later. The margin covers that.
 _UPLOAD_WINDOW = timedelta(seconds=UPLOAD_EXPIRY_SECONDS + 60)
-_RESULT_KEY_ATTRIBUTES = ("result_key", *sorted(REPORT_KEY_ATTRIBUTES.values()))
+# The extension each result attribute's key must carry (services/processing.py writes them).
+_RESULT_KEY_EXTENSIONS = {"result_key": "json"} | {
+    attribute: report_format for report_format, attribute in REPORT_KEY_ATTRIBUTES.items()
+}
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
+def _exact_key(key: object, prefix: str, extension: str | None) -> bool:
+    """True only for prefix + uuid (+ .extension): the exact shape the code writes."""
+    if not isinstance(key, str) or ".." in key or "//" in key or key.startswith("/"):
+        return False
+    suffix = _UUID if extension is None else rf"{_UUID}\.{re.escape(extension)}"
+    return re.fullmatch(re.escape(prefix) + suffix, key, re.ASCII) is not None
 
 
 def _upload_window_open(item: dict[str, Any], now: datetime) -> bool:
@@ -85,19 +102,27 @@ def _objects_to_delete(
     logger: Any,
     correlation_id: str,
 ) -> list[tuple[str, str]]:
-    """(bucket, key) for every object the item names, each checked against its prefix."""
-    planned: list[tuple[str, str, str]] = [
-        (settings.upload_bucket, "upload_key", upload_prefix(tenant.tenant_id, assessment_id))
+    """(bucket, key) for every object the item names, each matched against its exact shape."""
+    planned: list[tuple[str, str, str, str | None]] = [
+        (
+            settings.upload_bucket,
+            "upload_key",
+            upload_prefix(tenant.tenant_id, assessment_id),
+            None,
+        )
     ]
     results = result_prefix(tenant.tenant_id, assessment_id)
-    planned += [(settings.reports_bucket, name, results) for name in _RESULT_KEY_ATTRIBUTES]
+    planned += [
+        (settings.reports_bucket, name, results, extension)
+        for name, extension in sorted(_RESULT_KEY_EXTENSIONS.items())
+    ]
 
     objects: list[tuple[str, str]] = []
-    for bucket, attribute, prefix in planned:
+    for bucket, attribute, prefix, extension in planned:
         key = item.get(attribute)
         if key is None:
             continue
-        if not has_prefix(key, prefix):
+        if not _exact_key(key, prefix, extension):
             logger.error(
                 VIOLATION_EVENT,
                 tenant_id=tenant.tenant_id,
@@ -128,13 +153,14 @@ def delete_assessment(
         raise NotFoundError("assessment_past_ttl")
 
     status = item.get(STATUS_ATTRIBUTE)
+    if status not in (AssessmentStatus.UPLOAD_PENDING, AssessmentStatus.QUEUED, *TERMINAL):
+        raise InternalError("unknown_assessment_status")
     if status == AssessmentStatus.QUEUED:
         raise ConflictError("assessment_in_progress")
-    if status == AssessmentStatus.UPLOAD_PENDING:
-        if _upload_window_open(item, now):
-            raise ConflictError("upload_window_open")
-    elif status not in TERMINAL:
-        raise InternalError("unknown_assessment_status")
+    # Any status: an assessment can be REJECTED or COMPLETED while its form is still valid, and
+    # a late upload would then land under incoming/ with nothing pointing at it.
+    if _upload_window_open(item, now):
+        raise ConflictError("upload_window_open")
 
     # All keys are checked before the first delete, so a bad one deletes nothing.
     for bucket, key in _objects_to_delete(
@@ -142,12 +168,16 @@ def delete_assessment(
     ):
         try:
             s3.delete_object(Bucket=bucket, Key=key)
-        except ClientError:
+        except ClientError as error:
+            # The AWS error code only: no key, bucket or message (they can carry identifiers).
+            code = str(error.response.get("Error", {}).get("Code", "unknown"))[:64]
+            logger.error("object_delete_failed", error_code=code)
             raise InternalError("object_delete_failed") from None
 
     if not repo.delete_if_status(sk, status=str(status)):
-        # Changed or removed since the read (a concurrent start or delete). The objects named by
-        # the item are already gone; calling again finishes the job or reports the new state.
-        raise ConflictError("assessment_changed")
+        # Changed or removed since the read. The objects the item named are already gone.
+        if repo.get_item(sk) is None:
+            raise NotFoundError("assessment_vanished")  # a concurrent DELETE won
+        raise ConflictError("assessment_changed")  # a concurrent start: call again later
     logger.info("assessment_deleted", assessment_id=assessment_id, correlation_id=correlation_id)
     return {"assessment_id": assessment_id, "deleted": True}

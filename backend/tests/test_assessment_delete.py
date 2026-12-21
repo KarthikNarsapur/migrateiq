@@ -331,3 +331,114 @@ class TestPartialFailure:
         item = stored(api_env, "tenant-a", assessment)
         assert item is not None
         assert item["status"] == "QUEUED"
+
+    def test_an_s3_failure_is_logged_with_the_error_code_only(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, log_capture: Any
+    ) -> None:
+        monkeypatch.setattr(assessment_delete, "logger", log_capture.logger)
+        assessment = finished(api_env, "tenant-a", "FAILED")
+
+        def deny(params: dict[str, Any], **_: Any) -> None:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "m"}}, "DeleteObject")
+
+        api_env.s3.meta.events.register("provide-client-params.s3.DeleteObject", deny)
+        assert delete("tenant-a", assessment.assessment_id)["statusCode"] == 500
+        (event,) = [r for r in log_capture.records if r["message"] == "object_delete_failed"]
+        assert event["error_code"] == "AccessDenied"
+        assert assessment.key not in log_capture.text
+        assert UPLOAD_BUCKET not in log_capture.text
+
+    def test_an_item_deleted_concurrently_is_a_404(self, api_env: Any) -> None:
+        assessment = finished(api_env, "tenant-a", "FAILED")
+        # A concurrent DELETE removes the item after this one deleted the objects.
+        after_call(
+            api_env.s3,
+            "DeleteObject",
+            lambda _: TenantRepository(api_env.table, TenantContext("tenant-a")).delete_item(
+                assessment.sk
+            ),
+        )
+        assert delete("tenant-a", assessment.assessment_id)["statusCode"] == 404
+
+
+# ---------------------------------------------------------------------------
+# A fast terminal state while the upload form is still valid
+
+
+class TestUploadWindowForEveryStatus:
+    @pytest.mark.parametrize("status", ["COMPLETED", "REJECTED", "INVALID", "FAILED", "EXPIRED"])
+    def test_a_recent_terminal_assessment_is_a_409_and_nothing_is_deleted(
+        self, api_env: Any, status: str
+    ) -> None:
+        recent = (datetime.now(UTC) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        assessment = seed_assessment(
+            api_env, "tenant-a", status=status, extra={"created_at": recent}
+        )
+        put_object(api_env, assessment.key, b"x")
+        api_env.calls.clear()
+        response = delete("tenant-a", assessment.assessment_id)
+        assert response["statusCode"] == 409
+        assert "DeleteObject" not in api_env.calls.operations
+        assert stored(api_env, "tenant-a", assessment) is not None
+        assert exists(api_env, UPLOAD_BUCKET, assessment.key)
+
+    def test_a_completed_assessment_can_be_deleted_once_the_window_closes(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        created = datetime(2026, 12, 21, 10, 0, 0, tzinfo=UTC)
+        assessment = seed_assessment(
+            api_env, "tenant-a", status="COMPLETED", extra={"created_at": "2026-12-21T10:00:00Z"}
+        )
+        monkeypatch.setattr(deletion, "utc_now", lambda: created + timedelta(seconds=359))
+        assert delete("tenant-a", assessment.assessment_id)["statusCode"] == 409
+        monkeypatch.setattr(deletion, "utc_now", lambda: created + timedelta(seconds=360))
+        assert delete("tenant-a", assessment.assessment_id)["statusCode"] == 200
+
+
+# ---------------------------------------------------------------------------
+# Stored keys must be exactly the shape the code writes
+
+
+def _bad_keys(assessment_id: str) -> list[tuple[str, str]]:
+    upload = f"incoming/tenant-a/{assessment_id}/"
+    results = f"results/tenant-a/{assessment_id}/"
+    u = str(uuid.uuid4())
+    return [
+        ("upload_key", f"{upload}../{u}"),
+        ("upload_key", f"{upload}{u}/../../tenant-b/x"),
+        ("upload_key", f"{upload}/{u}"),
+        ("upload_key", f"/{upload}{u}"),
+        ("upload_key", f"{upload}{u}/extra"),
+        ("upload_key", f"{upload}{u.upper()}"),
+        ("upload_key", f"{upload}{u}.csv"),
+        ("upload_key", f"{upload}not-a-uuid"),
+        ("result_key", f"{results}{u}.pdf"),
+        ("result_key", f"{results}{u}"),
+        ("result_key", f"{results}..{u}.json"),
+        ("report_pdf_key", f"{results}{u}.csv"),
+        ("report_csv_key", f"{results}{u}.pdf"),
+        ("report_pdf_key", f"{results}sub/{u}.pdf"),
+        ("report_csv_key", f"{upload}{u}.csv"),
+        ("report_csv_key", f"{results}{u}.csv\n"),
+    ]
+
+
+class TestStrictKeyShapes:
+    @pytest.mark.parametrize("index", range(16))
+    def test_a_key_of_any_other_shape_deletes_nothing(self, api_env: Any, index: int) -> None:
+        assessment = finished(api_env, "tenant-a", "COMPLETED")
+        attribute, key = _bad_keys(assessment.assessment_id)[index]
+        raw_update(api_env, "tenant-a", assessment, **{attribute: key})
+        api_env.calls.clear()
+        assert delete("tenant-a", assessment.assessment_id)["statusCode"] == 500
+        assert "DeleteObject" not in api_env.calls.operations
+        assert stored(api_env, "tenant-a", assessment) is not None
+
+    def test_the_shapes_the_code_writes_are_accepted(self) -> None:
+        aid, u = str(uuid.uuid4()), str(uuid.uuid4())
+        upload = f"incoming/tenant-a/{aid}/"
+        results = f"results/tenant-a/{aid}/"
+        assert deletion._exact_key(f"{upload}{u}", upload, None)
+        for extension in ("json", "pdf", "csv"):
+            assert deletion._exact_key(f"{results}{u}.{extension}", results, extension)
+        assert not deletion._exact_key(f"{results}{u}xjson", results, "json")
