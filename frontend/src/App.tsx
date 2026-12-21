@@ -1,11 +1,11 @@
 import { useState, useSyncExternalStore } from "react";
 import type { AppConfig } from "./config";
-import { beginSignIn, signOut } from "./auth/oauth";
+import { beginSignIn, beginSignUp, signOut } from "./auth/oauth";
 import { getSession, subscribe } from "./auth/tokenStore";
 import { navigate, pathFor, useRoute } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
-import { ErrorNotice } from "./components/ErrorNotice";
 import { UploadScreen } from "./components/UploadScreen";
+import { LandingPage } from "./landing/LandingPage";
 
 export function App({
   config,
@@ -21,21 +21,18 @@ export function App({
   const [error, setError] = useState<unknown>(signInError);
 
   if (session === null) {
+    // Sign-in and sign-up share one PKCE flow and return path; sign-up opens Cognito's sign-up page.
+    const start = (begin: typeof beginSignIn) => (): void => {
+      setError(null);
+      begin(config, pathFor(route)).catch(setError);
+    };
     return (
-      <main>
-        <h1>MigrateIQ</h1>
-        <p>Sign in to upload a server inventory and get an AWS migration assessment.</p>
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            beginSignIn(config, pathFor(route)).catch(setError);
-          }}
-        >
-          Sign in
-        </button>
-        {error !== null && error !== undefined && <ErrorNotice error={error} />}
-      </main>
+      <LandingPage
+        onSignIn={start(beginSignIn)}
+        onSignUp={start(beginSignUp)}
+        selfSignUpEnabled={config.selfSignUpEnabled}
+        error={error}
+      />
     );
   }
 

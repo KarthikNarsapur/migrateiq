@@ -62,11 +62,14 @@ export function safeReturnPath(path: string): string {
   return RETURN_PATH.test(path) ? path : "/";
 }
 
-/** Build the authorize URL, remember the one-time values for this tab, and leave for Cognito. */
-export async function beginSignIn(
+/** Cognito managed login endpoints: the sign-in page and the sign-up page take the same query. */
+type Entry = "/oauth2/authorize" | "/signup";
+
+async function beginFlow(
+  entry: Entry,
   config: AppConfig,
   returnTo: string,
-  deps: AuthDeps = defaultDeps(),
+  deps: AuthDeps,
 ): Promise<string> {
   const pending: PendingSignIn = {
     state: randomToken(32),
@@ -78,7 +81,7 @@ export async function beginSignIn(
   const challenge = await codeChallengeS256(pending.verifier);
   deps.storage.setItem(PENDING_KEY, JSON.stringify(pending));
 
-  const url = new URL("/oauth2/authorize", config.cognitoDomain);
+  const url = new URL(entry, config.cognitoDomain);
   url.search = new URLSearchParams({
     response_type: "code",
     client_id: config.clientId,
@@ -91,6 +94,28 @@ export async function beginSignIn(
   }).toString();
   deps.navigate(url.toString());
   return url.toString();
+}
+
+/** Build the authorize URL, remember the one-time values for this tab, and leave for Cognito. */
+export function beginSignIn(
+  config: AppConfig,
+  returnTo: string,
+  deps: AuthDeps = defaultDeps(),
+): Promise<string> {
+  return beginFlow("/oauth2/authorize", config, returnTo, deps);
+}
+
+/**
+ * Same as beginSignIn (PKCE, state, nonce, redirect URI, ID token only) but opens the managed
+ * login sign-up page. After sign-up the user is sent through the same authorization code flow
+ * and returns to the same callback, so completeSignIn handles both.
+ */
+export function beginSignUp(
+  config: AppConfig,
+  returnTo: string,
+  deps: AuthDeps = defaultDeps(),
+): Promise<string> {
+  return beginFlow("/signup", config, returnTo, deps);
 }
 
 function takePending(deps: AuthDeps): PendingSignIn {

@@ -30,6 +30,30 @@ generic messages with the correlation ID only (rule 7). The API exposes `X-Corre
 API Gateway error responses). React escapes all text; there is no
 `dangerouslySetInnerHTML`, `innerHTML` or inline style (ESLint and a static test enforce this).
 
+## Landing page
+
+Signed-out visitors see a public landing page (`src/landing/`), styled after the CloudThat brand.
+Login and Sign in start the managed login sign-in (`beginSignIn`). Signup, Get Started and the
+footer Sign up open the managed login sign-up page (`beginSignUp`, Cognito `/signup`). Both share
+one PKCE/state/nonce flow, redirect URI and return path, and both come back through
+`completeSignIn` (ID token only, kept in memory). Signed-in users never see the page.
+
+Optional runtime flag `selfSignUpEnabled` (boolean, in `/config.json`, or `VITE_SELF_SIGNUP_ENABLED`
+for local builds; default `true` when absent). When `false` the Signup and footer Sign up buttons
+and the "Create an account" wording are hidden and Get Started opens sign-in. It only hides UI:
+whether sign-up works is decided by the user pool (`enable_self_signup`, docs/self-signup.md). Keep
+the two in step. The key is optional, so the `frontend_build_env` Terraform output is unchanged.
+
+- `tokens.css` holds every colour, font, radius, shadow, spacing and motion value (`--mq-*`),
+  for the light theme on `:root` and the dark theme on `.landing[data-theme="dark"]`, with the
+  WCAG contrast of each pair noted. Restyle by editing tokens only.
+- Roboto is self-hosted from `@fontsource/roboto` (latin, 300/400/500/700); font files are served
+  from `'self'` (`font-src` falls back to `default-src 'self'`).
+- The theme follows `prefers-color-scheme` until the visitor uses the toggle. The choice is kept in
+  memory for the tab only: web storage stays reserved for the OAuth redirect.
+- `BrandLogo.tsx` is the slot for an official logo file; it renders the text wordmark today.
+- No external images, fonts, scripts or links; icons are inline SVG (`icons.tsx`).
+
 ## Sign-in (CLAUDE.md rule 1)
 
 - Cognito managed login, OAuth 2.0 authorization code flow with **PKCE (S256)**, `state` and an
@@ -115,3 +139,9 @@ the validator accepts and the app answers with its configuration error page.
 
 Local development against dev needs `http://localhost:5173/auth/callback` added to the client's
 callback URLs; it is not added by default.
+
+## Third-party notices
+
+- Roboto (`@fontsource/roboto` 5.3.1, latin subsets, self-hosted): Copyright 2011 The Roboto Project Authors,
+  licensed under the SIL Open Font License, Version 1.1. The licence text ships with the package
+  (`node_modules/@fontsource/roboto/LICENSE`).

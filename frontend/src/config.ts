@@ -29,6 +29,12 @@ export interface AppConfig {
   readonly uploadOrigin: string;
   /** Origin of the reports bucket that pre-signed report downloads must point at. */
   readonly reportsOrigin: string;
+  /**
+   * Whether the landing page offers sign-up buttons. Optional in config.json and the build
+   * environment, true when absent. It only hides buttons: Cognito's own sign-up setting decides
+   * whether anyone can actually sign up.
+   */
+  readonly selfSignUpEnabled: boolean;
 }
 
 export class ConfigError extends Error {
@@ -58,6 +64,9 @@ export const RUNTIME_CONFIG_KEYS = [
   "uploadOrigin",
   "reportsOrigin",
 ] as const;
+/** Optional key in config.json. Unlike RUNTIME_CONFIG_KEYS it may be absent. */
+export const OPTIONAL_RUNTIME_CONFIG_KEYS = ["selfSignUpEnabled"] as const;
+const SELF_SIGNUP_ENV_NAME = "VITE_SELF_SIGNUP_ENABLED";
 type Field = (typeof RUNTIME_CONFIG_KEYS)[number];
 type RawConfig = Readonly<Record<Field, unknown>>;
 
@@ -84,7 +93,7 @@ function isLocalhost(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1";
 }
 
-function validate(raw: RawConfig, rules: Rules): AppConfig {
+function validate(raw: RawConfig, rules: Rules, selfSignUpEnabled: boolean): AppConfig {
   const fail = (field: Field): never => {
     throw new ConfigError(rules.name(field));
   };
@@ -163,6 +172,7 @@ function validate(raw: RawConfig, rules: Rules): AppConfig {
     logoutUri: logout.href,
     uploadOrigin: upload.origin,
     reportsOrigin: reports.origin,
+    selfSignUpEnabled,
   });
 }
 
@@ -185,10 +195,18 @@ export function loadConfig(env: Env): AppConfig {
   } catch {
     // Reported as an invalid redirect URI below.
   }
-  return validate(raw, {
-    name: (field) => (field === "logoutUri" ? ENV_NAMES.redirectUri : ENV_NAMES[field]),
-    allowLocalhost: true,
-  });
+  const flag = env[SELF_SIGNUP_ENV_NAME];
+  if (flag !== undefined && flag !== "" && !["true", "false", true, false].includes(flag)) {
+    throw new ConfigError(SELF_SIGNUP_ENV_NAME);
+  }
+  return validate(
+    raw,
+    {
+      name: (field) => (field === "logoutUri" ? ENV_NAMES.redirectUri : ENV_NAMES[field]),
+      allowLocalhost: true,
+    },
+    flag !== false && flag !== "false",
+  );
 }
 
 /** True when this build carries VITE_* configuration (local development). */
@@ -210,10 +228,15 @@ export function parseRuntimeConfig(value: unknown, appOrigin: string): AppConfig
   }
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!(RUNTIME_CONFIG_KEYS as readonly string[]).includes(key)) throw new ConfigError("config.json");
+    const known =
+      (RUNTIME_CONFIG_KEYS as readonly string[]).includes(key) ||
+      (OPTIONAL_RUNTIME_CONFIG_KEYS as readonly string[]).includes(key);
+    if (!known) throw new ConfigError("config.json");
   }
+  const flag = record.selfSignUpEnabled;
+  if (flag !== undefined && typeof flag !== "boolean") throw new ConfigError("config.json selfSignUpEnabled");
   const raw = Object.fromEntries(RUNTIME_CONFIG_KEYS.map((f) => [f, record[f]])) as RawConfig;
-  const config = validate(raw, { name, allowLocalhost: false });
+  const config = validate(raw, { name, allowLocalhost: false }, flag !== false);
   if (new URL(config.redirectUri).origin !== appOrigin) throw new ConfigError(name("redirectUri"));
   return config;
 }

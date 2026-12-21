@@ -6,6 +6,15 @@ function withEnv(overrides: Record<string, string | undefined>) {
   return { ...VALID_ENV, ...overrides };
 }
 
+describe("loadConfig selfSignUpEnabled", () => {
+  it("defaults to true and honours VITE_SELF_SIGNUP_ENABLED=false", () => {
+    expect(loadConfig(VALID_ENV).selfSignUpEnabled).toBe(true);
+    expect(loadConfig(withEnv({ VITE_SELF_SIGNUP_ENABLED: "true" })).selfSignUpEnabled).toBe(true);
+    expect(loadConfig(withEnv({ VITE_SELF_SIGNUP_ENABLED: "false" })).selfSignUpEnabled).toBe(false);
+    expect(() => loadConfig(withEnv({ VITE_SELF_SIGNUP_ENABLED: "no" }))).toThrow(ConfigError);
+  });
+});
+
 describe("loadConfig", () => {
   it("accepts a valid configuration and derives issuer, origins and logout URI", () => {
     const config = loadConfig(VALID_ENV);

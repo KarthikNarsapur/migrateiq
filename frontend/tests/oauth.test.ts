@@ -4,6 +4,7 @@ import {
   PENDING_KEY,
   SignInError,
   beginSignIn,
+  beginSignUp,
   completeSignIn,
   safeReturnPath,
   signOut,
@@ -74,6 +75,69 @@ describe("beginSignIn", () => {
     const d = deps();
     const { pending } = await begin(d, "//evil.example.com");
     expect(pending.returnTo).toBe("/");
+  });
+});
+
+describe("beginSignUp", () => {
+  it("opens the managed login sign-up page with the same PKCE, state and nonce parameters", async () => {
+    const inD = deps();
+    const upD = deps();
+    const { authorize: signIn } = await begin(inD, "/");
+    await beginSignUp(config, "/", upD);
+    const signUp = new URL(upD.navigated[0] ?? "");
+    const pending = JSON.parse(upD.storage.getItem(PENDING_KEY) ?? "{}") as Record<string, string>;
+    expect(signUp.origin).toBe(config.cognitoDomain);
+    expect(signUp.pathname).toBe("/signup");
+    const q = signUp.searchParams;
+    expect([...q.keys()].sort()).toEqual([...signIn.searchParams.keys()].sort());
+    expect(q.get("response_type")).toBe("code");
+    expect(q.get("client_id")).toBe(config.clientId);
+    expect(q.get("redirect_uri")).toBe(config.redirectUri);
+    expect(q.get("scope")).toBe("openid email");
+    expect(q.get("code_challenge_method")).toBe("S256");
+    expect(q.get("state")).toBe(pending.state);
+    expect(q.get("nonce")).toBe(pending.nonce);
+    expect(q.get("code_challenge")).toBe(
+      createHash("sha256").update(pending.verifier ?? "").digest("base64url"),
+    );
+    expect(signUp.toString()).not.toContain(pending.verifier);
+  });
+
+  it("stores state, nonce, verifier and return path exactly like beginSignIn", async () => {
+    const d = deps();
+    await beginSignUp(config, "/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10", d);
+    const pending = JSON.parse(d.storage.getItem(PENDING_KEY) ?? "{}") as Record<string, unknown>;
+    expect(Object.keys(pending).sort()).toEqual(["createdAt", "nonce", "returnTo", "state", "verifier"]);
+    expect(pending.returnTo).toBe("/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10");
+    expect(pending.createdAt).toBe(NOW_MS);
+    expect(d.storage.items.size).toBe(1);
+  });
+
+  it("falls back to the start page for an unknown return path", async () => {
+    const d = deps();
+    await beginSignUp(config, "//evil.example.com", d);
+    const pending = JSON.parse(d.storage.getItem(PENDING_KEY) ?? "{}") as Record<string, string>;
+    expect(pending.returnTo).toBe("/");
+  });
+});
+
+describe("sign-up redirect failures", () => {
+  it("rejects a wrong state after beginSignUp, and the pending entry is gone afterwards", async () => {
+    const d = deps();
+    await beginSignUp(config, "/", d);
+    await expect(completeSignIn(config, callback({ code: "auth-code-123", state: "x" }), d)).rejects.toMatchObject({
+      reason: "state_mismatch",
+    });
+    expect(d.storage.getItem(PENDING_KEY)).toBeNull();
+    expect(d.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a callback with no pending entry (for example another tab or browser)", async () => {
+    const d = deps();
+    await expect(completeSignIn(config, callback({ code: "auth-code-123", state: "x" }), d)).rejects.toMatchObject({
+      reason: "no_pending_sign_in",
+    });
+    expect(d.fetch).not.toHaveBeenCalled();
   });
 });
 

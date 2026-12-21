@@ -25,6 +25,33 @@ Customers create their own account. Each sign-up becomes its own tenant.
   the pool), and the trigger is attached by the same switch, so self sign-up cannot exist without it.
 - The trigger's role carries the permissions boundary and can only write its own log group.
 
+## Web client
+
+- The landing page's Signup, Get Started and footer Sign up buttons open the managed login sign-up page
+  directly (`<managed login origin>/signup`) with the same query as sign-in: `client_id`,
+  `response_type=code`, `scope`, `redirect_uri`, `state`, `code_challenge`, `code_challenge_method=S256`
+  and `nonce`. The pool uses managed login version 1 (classic hosted UI), where `/signup` takes the
+  same parameters as `/oauth2/authorize`. Login and Sign in still open `/oauth2/authorize`. After
+  confirming, the user continues through the same authorization code flow, so the ID token and
+  `custom:tenant_id` handling is unchanged.
+- Optional `selfSignUpEnabled` in the frontend runtime `config.json` (default `true` when absent) hides
+  the Signup/Sign up buttons when `false`; Get Started then opens sign-in. Set it to `false` whenever the
+  pool has `enable_self_signup = false`, otherwise the buttons lead to a page without a sign-up form.
+  It is a UI switch only, not a control: Cognito enforces sign-up.
+
+## Verify before public launch
+
+Not verified yet: the sign-up button path has been tested only with unit tests, not against a real
+Cognito pool.
+
+- [ ] In dev, run one sign-up end to end: click Signup, create the account, confirm the email code and
+  land signed in (then enrol MFA and check the ID token claim as in the acceptance steps below).
+- [ ] Know the limit: the PKCE verifier, state and nonce live in `sessionStorage` of the tab that started
+  the flow. Opening the confirmation link from the email in a different tab or browser loses them, and the
+  app ends in the generic sign-in error (`no_pending_sign_in` in the logs), as it does for sign-in. This
+  is likelier at sign-up because the user leaves for their mailbox. Entering the emailed code on the
+  managed login page in the same tab avoids it.
+
 ## Known gaps (not closed by this change)
 
 - No CAPTCHA or bot protection on sign-up. Advanced security (ENFORCED) gives risk scoring only.
