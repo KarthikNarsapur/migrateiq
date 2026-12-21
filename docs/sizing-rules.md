@@ -38,8 +38,10 @@ For each of vCPU and memory:
   **one point-in-time sample**, not a peak or 95th percentile, and are marked
   `utilisation_source = rvtools_snapshot`. **Snapshot guard:** until these rules weigh snapshot
   figures explicitly, such a server is sized on allocated capacity exactly as if it had no
-  utilisation (same flag, notes and `low` confidence); the figures stay on the server for
-  display only (`_without_snapshot_utilisation` in `sizing.py`). Use the CSV template to supply
+  utilisation (same `sized_on_allocated_capacity` flag and `low` confidence). Its note is
+  `utilisation_snapshot_not_used` instead of the `*_utilisation_missing` notes, because the
+  export did have figures. The figures stay on the server for display only
+  (`_without_snapshot_utilisation` in `sizing.py`). Use the CSV template to supply
   peak utilisation that drives right-sizing.
 
 ## Instance choice

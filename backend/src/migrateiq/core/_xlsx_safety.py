@@ -78,19 +78,34 @@ _WORKSHEET_PREFIX = "xl/worksheets/"
 # runs past the bound is rejected outright (_LONG_NAME), so a long prefix cannot hide a formula.
 _MAX_PREFIX = 32
 _ELEMENT_PREFIX = rb"(?:[A-Za-z_][\w.\-]{0,%d}:)?" % (_MAX_PREFIX - 1)
+# A worksheet tag is refused (unsafe_xml) when its name runs past the prefix bound, or contains a
+# non-ASCII byte: XML allows non-ASCII names (<\u00fc:f>), which the ASCII patterns below would not
+# see, and Excel, EPPlus, the Open XML SDK and NPOI never write them. Text and attribute values
+# cannot contain a raw "<", so only tags match.
 _LONG_NAME = re.compile(rb"</?[A-Za-z_][\w.\-]{%d}" % _MAX_PREFIX)
+# Possessive, so a name is read once and never backtracked. Only run on a window holding a
+# non-ASCII byte (bytes.isascii is cheap), so plain-ASCII sheets pay nothing for it.
+_NON_ASCII_NAME = re.compile(rb"</?[\w.\-:]{0,%d}+[\x80-\xff]" % (2 * _MAX_PREFIX + 2))
 _ROW_TAG = re.compile(rb"<" + _ELEMENT_PREFIX + rb"row[\s/>]")
 # A formula is an <f> element inside a cell, with or without a namespace prefix. Every kind
 # (plain, shared, array, data table) uses it, and the character after "f" cannot continue a
 # longer element name, so <font>, <fill> and <formula1> do not match.
 _FORMULA_TAG = re.compile(rb"<" + _ELEMENT_PREFIX + rb"f[\s/>]")
-# Any quoting and whitespace XML allows around the r attribute.
-_ROW_NUMBER = re.compile(rb"<" + _ELEMENT_PREFIX + rb"row\b[^>]*?\sr\s*=\s*[\"']([0-9]{1,12})[\"']")
 # A row start tag longer than this tail can straddle two reads unseen; the reader's own row
 # limit (inventory._read_vinfo) still catches such a row.
 _ROW_TAIL = 4096
-# Covers "<" + prefix + ":" + "f" + one character, and _LONG_NAME.
-_FORMULA_TAIL = 2 * _MAX_PREFIX
+# The r attribute of a row start tag, with any quoting and whitespace XML allows. The attribute
+# run is bounded and cannot cross another "<" or ">", so a flood of unclosed tags costs linear
+# time, not quadratic. Any value is captured; one that is not plain digits counts as too many
+# rows (openpyxl could not read it as a row number either).
+_ROW_NUMBER = re.compile(
+    rb"<"
+    + _ELEMENT_PREFIX
+    + rb"row\b[^<>]{0,%d}?\sr\s*=\s*[\"']([^\"'<>]{1,64})[\"']" % (_ROW_TAIL - 128)
+)
+_ROW_DIGITS = re.compile(rb"[0-9]{1,12}")
+# Covers "<" + prefix + ":" + "f" + one character, _LONG_NAME and _NON_ASCII_NAME.
+_FORMULA_TAIL = 2 * _MAX_PREFIX + 8
 
 _READ_ERRORS = (
     zipfile.BadZipFile,
@@ -247,7 +262,9 @@ def _bounded_scan(archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> str
                         window = formula_tail + chunk
                         if _FORMULA_TAG.search(window):
                             return "formulas_not_allowed"
-                        if _LONG_NAME.search(window):
+                        if _LONG_NAME.search(window) or (
+                            not window.isascii() and _NON_ASCII_NAME.search(window)
+                        ):
                             return "unsafe_xml"
                         formula_tail = window[-_FORMULA_TAIL:]
                     if is_content_types and len(content_head) < CONTENT_TYPES_SCAN_BYTES:
@@ -263,6 +280,12 @@ def _bounded_scan(archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> str
             if b"macroenabled" in lowered_head or b"vbaproject" in lowered_head:
                 return "forbidden_part"
     return None
+
+
+def _row_number_over(value: bytes, max_row_number: int) -> bool:
+    if not _ROW_DIGITS.fullmatch(value):
+        return True
+    return int(value) > max_row_number
 
 
 def scan_worksheet_rows(data: bytes, member: str, max_row_number: int) -> str | None:
@@ -295,7 +318,8 @@ def scan_worksheet_rows(data: bytes, member: str, max_row_number: int) -> str | 
                     if match.end() > len(row_tail):
                         row_elements += 1
                 if row_elements > max_row_number or any(
-                    int(m.group(1)) > max_row_number for m in _ROW_NUMBER.finditer(buffer)
+                    _row_number_over(m.group(1), max_row_number)
+                    for m in _ROW_NUMBER.finditer(buffer)
                 ):
                     return "too_many_rows"
                 row_tail = buffer[-_ROW_TAIL:]

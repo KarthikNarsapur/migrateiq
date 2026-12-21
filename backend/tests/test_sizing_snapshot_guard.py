@@ -8,7 +8,8 @@ from dataclasses import replace
 import pytest
 
 from migrateiq.core.inventory import Environment, Server, UtilisationSource
-from migrateiq.core.sizing import size_server
+from migrateiq.core.report import NOTE_TEXT
+from migrateiq.core.sizing import Confidence, size_server
 from pricing_stub import StaticProvider
 
 
@@ -40,7 +41,20 @@ def test_snapshot_utilisation_does_not_change_the_sizing(
         ),
         provider,
     )
-    assert snapshot == unmeasured
+    assert replace(snapshot, notes=()) == replace(unmeasured, notes=())
+    assert snapshot.sized_on_allocated_capacity
+    assert snapshot.confidence is Confidence.LOW
+    assert "utilisation_snapshot_not_used" in snapshot.notes
+    assert "cpu_utilisation_missing" not in snapshot.notes
+    assert "memory_utilisation_missing" not in snapshot.notes
+    assert [n for n in snapshot.notes if n != "utilisation_snapshot_not_used"] == [
+        n for n in unmeasured.notes if not n.endswith("_utilisation_missing")
+    ]
+
+
+def test_the_snapshot_note_has_customer_text() -> None:
+    assert "utilisation_snapshot_not_used" in NOTE_TEXT
+    assert "sample" in NOTE_TEXT["utilisation_snapshot_not_used"]
 
 
 def test_declared_utilisation_still_right_sizes() -> None:

@@ -150,7 +150,25 @@ def test_zip_has_no_tests_bytecode_or_scripts_and_keeps_data_files(
     assert not [n for n in names if "tests" in n.split("/") or n.endswith((".pyc", ".pyo"))]
     assert not [n for n in names if n.split("/")[-1].startswith("test_")]
     assert not [n for n in names if n.startswith("bin/")]
+    assert not [n for n in names if n.split("/")[0].lower().startswith("lxml")]
     assert digest == hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("entry", ["lxml/__init__.py", "lxml-6.1.3.dist-info/METADATA"])
+def test_a_dependency_set_that_brings_lxml_is_refused(
+    pkg: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """With lxml importable openpyxl stops parsing workbook XML through defusedxml, and the
+    inventory parser then refuses every workbook. Fail the build, not every upload."""
+
+    def install(requirements: Path, target: Path) -> None:
+        path = target / entry
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+
+    monkeypatch.setattr(pkg, "install_dependencies", install)
+    with pytest.raises(pkg.PackagingError, match="lxml"):
+        pkg.build(_requirements(tmp_path, GOOD), _source(tmp_path), tmp_path / "lambda.zip")
 
 
 def test_only_code_and_json_data_files_of_the_source_are_shipped(

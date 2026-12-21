@@ -62,10 +62,11 @@ delimiter is a comma, or a semicolon when only a semicolon makes the header row 
 (what Excel writes in locales with a decimal comma). In a semicolon file numbers use a decimal
 comma (`4,5`) and a dot is refused, because in those locales a dot groups thousands. Grouping
 separators (`16,384`, `16.384`, `16 384`) and unit suffixes are refused everywhere as
-`invalid_number`, never guessed. In a vInfo CSV the vCPU and MiB columns accept whole numbers
+`invalid_number`, never guessed. In a vInfo CSV the vCPU column and every field the column
+definition converts from MiB or MB (a `divisor` in `rvtools_columns.json`) accept whole numbers
 only, as RVTools writes them, so `102,400` is a row error in either delimiter. Negative numeric
-cells in a workbook, `-0.0` included, are `out_of_range`. UTF-16 ("Unicode text") and tab-separated files are not
-accepted.
+cells in a workbook, `-0.0` included, are `out_of_range`. UTF-16 ("Unicode text") and
+tab-separated files are not accepted.
 
 vInfo columns (any alias, matched ignoring case and spacing; with several aliases present the
 first non-blank one in this order is used per row):
@@ -86,7 +87,8 @@ first non-blank one in this order is used per row):
 **Utilisation from an xlsx export** (display only for now: the sizing snapshot guard in
 `docs/sizing-rules.md` sizes these servers on allocation). When vInfo has `Powerstate`, CPU utilisation is
 `Overall / Max` (MHz) from the `vCPU` tab and memory utilisation is `Consumed / Size MiB` from the
-`vMemory` tab, capped at 100 and rounded up to 0.01. Consumed is used rather than Active because
+`vMemory` tab, rounded up to 0.01; a value above 100 is capped at 100 and a negative value is
+refused. Consumed is used rather than Active because
 Active is a sampled working-set estimate that is often far below what the guest needs, and
 undersizing memory is an outage while oversizing is only a cost. Both are **one point-in-time
 sample**, not an average or a peak, so servers carry `utilisation_source = rvtools_snapshot`
@@ -110,7 +112,10 @@ embedded objects, DTDs and any formula in any worksheet reject the whole file be
 read, and text starting with `= + - @`, tab or carriage return is a row error in both formats. A
 sheet is read only if its part is an `.xml` part under `xl/worksheets/`, the parts the formula
 scan covers (any other location is `unreadable_file`), and a worksheet tag whose name or prefix
-is longer than 32 characters is `unsafe_xml`, so a long prefix cannot hide a formula. The parser
+is longer than 32 characters, or contains a non-ASCII character, is `unsafe_xml`, so neither can
+hide a formula or a row from the ASCII scan patterns. A row number that is not plain digits
+counts as too many rows. The scan patterns are bounded and stop at the next tag, so their cost
+is linear in the file size. The parser
 also refuses to run (`unsafe_configuration`) if openpyxl would use lxml instead of defusedxml;
 lxml is not in either lockfile, and the tests force `OPENPYXL_LXML=False`.
 

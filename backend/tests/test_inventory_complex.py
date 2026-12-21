@@ -7,6 +7,7 @@ All data is synthetic and generated here (see rvtools_builders).
 from __future__ import annotations
 
 import io
+import random
 import re
 import time
 from typing import Any
@@ -17,7 +18,7 @@ from openpyxl.worksheet._read_only import ReadOnlyWorksheet
 
 from core_helpers import CSV_HEADER, csv_row
 from migrateiq.core import _xlsx_safety, inventory
-from migrateiq.core.inventory import parse_csv, parse_rvtools_xlsx
+from migrateiq.core.inventory import RvToolsColumns, parse_csv, parse_rvtools_xlsx
 from rvtools_builders import (
     OTHER_TABS,
     VINFO_3X,
@@ -26,7 +27,14 @@ from rvtools_builders import (
     build_rvtools_workbook,
     vinfo_csv,
 )
-from xlsx_builders import build_workbook, members, rewrite_zip, rvtools_row, zip_of
+from xlsx_builders import (
+    build_workbook,
+    members,
+    rewrite_zip,
+    rvtools_row,
+    with_sheet_xml,
+    zip_of,
+)
 
 
 def _code(result: Any) -> str | None:
@@ -580,3 +588,129 @@ class TestCsvWholeNumbers:
     def test_the_template_keeps_its_decimals(self) -> None:
         result = parse_csv((CSV_HEADER + "\na,Linux,2,4.5,100.25,,,\n").encode())
         assert result.ok
+
+
+# ---------------------------------------------------------------------------
+# Second review
+# ---------------------------------------------------------------------------
+
+
+def _junk_rows(size: int) -> bytes:
+    """`<row<` followed by three name characters, repeated: no `>` anywhere."""
+    rng = random.Random(1)  # noqa: S311 - reproducible test data, not cryptography
+    alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789"
+    unit = 8
+    return b"".join(
+        b"<row<" + bytes(rng.choice(alphabet) for _ in range(3)) for _ in range(size // unit)
+    )
+
+
+class TestRegexCost:
+    """Every scan pattern is bounded and stops at the next tag, so its cost stays linear."""
+
+    @pytest.mark.parametrize("prefix", [b"", b"x:"])
+    def test_an_unclosed_row_flood_is_scanned_quickly(self, prefix: bytes) -> None:
+        sheet = _junk_rows(256 * 1024).replace(b"<row<", b"<" + prefix + b"row<")
+        data = _minimal_archive(sheet)
+        started = time.process_time()
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 10_001) is None
+        _xlsx_safety.inspect_archive(data)
+        assert time.process_time() - started < 1
+
+    @pytest.mark.parametrize(
+        "unit",
+        [b"<row ", b"<row r", b"<row r=", b"<row r='", b"<x:", b"<" + b"a" * 31, b"</", b"<ab:f"],
+    )
+    def test_other_partial_tags_are_scanned_quickly(self, unit: bytes) -> None:
+        sheet = unit * (256 * 1024 // len(unit))
+        data = _minimal_archive(sheet)
+        started = time.process_time()
+        _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 10_001)
+        _xlsx_safety.inspect_archive(data)
+        assert time.process_time() - started < 1
+
+    def test_a_row_tag_with_long_attributes_before_r_is_still_seen(self) -> None:
+        tag = b'<row spans="1:8" ' + b'x14ac:dyDescent="0.25" ' * 100 + b'r="90">'
+        data = _minimal_archive(b"<sheetData>" + tag + b"</row></sheetData>")
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 40) == (
+            "too_many_rows"
+        )
+
+
+class TestNonAsciiTagNames:
+    @pytest.mark.parametrize(
+        "element",
+        [
+            "<\u00fc:f>1+1</\u00fc:f>",
+            "<a\u00fc:f>1+1</a\u00fc:f>",
+            '<\u00fc:row r="50"/>',
+            "<f\u00fc/>",
+            "</\u00fc:f>",
+        ],
+    )
+    def test_a_worksheet_tag_with_a_non_ascii_name_is_refused(self, element: str) -> None:
+        sheet = ("<worksheet><sheetData>" + element + "</sheetData></worksheet>").encode()
+        assert _xlsx_safety.inspect_archive(_minimal_archive(sheet)) == "unsafe_xml"
+
+    def test_through_the_parser_the_hidden_formula_rejects_the_file(self) -> None:
+        def insert(xml: str) -> str:
+            namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            xml = xml.replace("<worksheet ", f'<worksheet xmlns:\u00fc="{namespace}" ', 1)
+            row = '<row r="50"><c r="Z50"><\u00fc:f>1+1</\u00fc:f><v>2</v></c></row>'
+            return xml.replace("</sheetData>", row + "</sheetData>")
+
+        data = with_sheet_xml(build_workbook(), insert)
+        assert _code(parse_rvtools_xlsx(data)) == "unsafe_xml"
+
+    def test_non_ascii_text_and_attribute_values_are_fine(self) -> None:
+        sheet = (
+            '<worksheet><sheetData><row r="2"><c r="A2" t="inlineStr" x="\u00fc">'
+            "<is><t>caf\u00e9 \u00fc &lt;\u00fc:f&gt;</t></is></c></row></sheetData></worksheet>"
+        ).encode()
+        assert _xlsx_safety.inspect_archive(_minimal_archive(sheet)) is None
+
+    def test_non_ascii_sheet_text_in_a_real_workbook_parses(self) -> None:
+        result = parse_rvtools_xlsx(build_workbook([rvtools_row("serveur-\u00e9t\u00e9")]))
+        assert result.ok
+        assert result.servers[0].name == "serveur-\u00e9t\u00e9"
+
+
+class TestRowNumberValues:
+    @pytest.mark.parametrize("value", ["9e9", "abc", "1.5", "-1", " 7", "0x10", "9" * 13])
+    def test_a_row_number_that_is_not_plain_digits_is_too_many_rows(self, value: str) -> None:
+        sheet = f'<sheetData><row r="{value}"></row></sheetData>'.encode()
+        data = _minimal_archive(sheet)
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) == (
+            "too_many_rows"
+        )
+
+    def test_a_plain_row_number_within_the_limit_passes(self) -> None:
+        data = _minimal_archive(b"<sheetData><row r='7'></row></sheetData>")
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) is None
+
+
+class TestCsvWholeNumbersFollowTheFieldConfig:
+    def _columns(self) -> RvToolsColumns:
+        return RvToolsColumns.from_mapping(
+            {
+                "version": 1,
+                "fields": {
+                    "name": {"required": True, "aliases": ["VM"]},
+                    "vcpu": {"required": True, "aliases": ["Cores"]},
+                    "memory": {"required": True, "aliases": ["RAM GB"]},
+                    "storage": {"required": True, "aliases": ["Disk MiB"], "divisor": 1024},
+                    "os": {"required": True, "aliases": ["Guest OS"]},
+                },
+            }
+        )
+
+    def test_a_field_in_whole_units_of_a_divided_unit_must_be_whole(self) -> None:
+        raw = b"VM,Cores,RAM GB,Disk MiB,Guest OS\r\na,2,4.5,10240.5,Linux\r\n"
+        result = parse_csv(raw, columns=self._columns())
+        assert [(e.column, e.code) for e in result.errors] == [("storage", "invalid_number")]
+
+    def test_a_field_already_in_gb_keeps_its_decimals(self) -> None:
+        raw = b"VM,Cores,RAM GB,Disk MiB,Guest OS\r\na,2,4.5,10240,Linux\r\n"
+        result = parse_csv(raw, columns=self._columns())
+        assert result.ok, result.errors
+        assert (result.servers[0].memory_gb, result.servers[0].storage_gb) == (4.5, 10.0)

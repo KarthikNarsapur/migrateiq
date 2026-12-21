@@ -318,3 +318,25 @@ class TestReviewFindings:
         part = -0.0 if part == "-0.0" else part
         whole = -0.0 if whole == "-0.0" else whole
         assert inventory._percent(part, whole) is None
+
+
+class TestNumericKeys:
+    def test_a_numeric_and_a_text_vm_id_that_read_the_same_are_ambiguous(self) -> None:
+        vms = [Vm("a", vm_id="1234"), Vm("b", vm_id=1234)]
+        result = _parse(vms, tab_vms=vms[1:])
+        assert [s.utilisation_source.value for s in result.servers] == ["none", "none"]
+
+    def test_a_numeric_vm_id_joins_when_unique(self) -> None:
+        vms = [Vm("a", vm_id=1234), Vm("b", vm_id=99)]
+        result = _parse(vms)
+        assert [s.utilisation_source.value for s in result.servers] == [
+            "rvtools_snapshot",
+            "rvtools_snapshot",
+        ]
+
+    def test_a_numeric_name_counts_against_the_same_text_name(self) -> None:
+        """A numeric VM cell is a row error, but it still makes the text name ambiguous."""
+        vms = [_vm("1234", 1), Vm(1234, vm_id="vm-2")]  # type: ignore[arg-type]
+        result = _parse(vms, vcpu_headers=VCPU_SHORT, vmemory_headers=VMEMORY_SHORT)
+        assert [s.name for s in result.servers] == ["1234"]
+        assert result.servers[0].utilisation_source.value == "none"

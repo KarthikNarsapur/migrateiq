@@ -859,14 +859,16 @@ def _rvtools_server(
 ) -> Server | None:
     """One vInfo row as a Server, or None after recording its errors. Shared by xlsx and CSV.
 
-    With `whole_numbers` (a vInfo CSV), text in the vCPU and MiB columns must be a whole number:
-    RVTools writes them that way, so "102,400" is a row error and never 102.4.
+    With `whole_numbers` (a vInfo CSV), text in the vCPU column and in every field the column
+    definition converts (a divisor other than 1, i.e. counted in MiB or MB) must be a whole
+    number: RVTools writes them that way, so "102,400" is a row error and never 102.4. A field
+    already in GB keeps its decimals.
     """
 
-    def amount(value: object, *arguments: Any) -> Decimal:
-        if whole_numbers:
+    def amount(value: object, low: Decimal, high: Decimal, divisor: Decimal) -> Decimal:
+        if whole_numbers and divisor != 1:
             _whole_text(value)
-        return _required_decimal(value, *arguments, decimal_comma=decimal_comma)
+        return _required_decimal(value, low, high, divisor, decimal_comma=decimal_comma)
 
     def vcpu(value: object) -> int:
         if whole_numbers:
@@ -1005,7 +1007,19 @@ _NO_JOINS = _VinfoJoins((), {}, {}, {}, False, False, False)
 
 
 def _key_text(value: object) -> str | None:
-    """A join key: validated text or None. Never raises and never fails a row."""
+    """A join key: validated text or None. Never raises and never fails a row.
+
+    A number cell reads as its plain text (1234 and 1234.0 as "1234"), so a numeric cell and a
+    text cell with the same digits are the same key: counted together, and ambiguous together.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        value = str(value)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        value = str(int(value)) if value.is_integer() else repr(value)
     try:
         text = _text(value) if isinstance(value, str) else None
     except _BadCellError:
