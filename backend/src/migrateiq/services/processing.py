@@ -61,10 +61,12 @@ from migrateiq.services.models import (
     GUARDDUTY_TAG,
     MAX_ERROR_CODES,
     MAX_RESULT_BYTES,
+    REJECTED_EVENT,
     REPORT_KEY_ATTRIBUTES,
     SCAN_CLEAN,
     SECONDS_PER_DAY,
     TERMINAL,
+    VERSION_UNAVAILABLE_EVENT,
     XLSX_TYPE,
     AssessmentStatus,
     assessment_id_of,
@@ -326,14 +328,14 @@ def process_assessment(
     if scan is None:
         return _back_to_pending(repo, sk, logger)
     if scan != SCAN_CLEAN:
-        logger.warning("assessment_rejected", reason="scan_not_clean")
+        logger.warning(REJECTED_EVENT, reason="scan_not_clean")
         return settle(
             repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "scan_not_clean"}, settings
         )
 
     version_id = tagging.get("VersionId")
     if not isinstance(version_id, str) or version_id in ("", "null"):
-        logger.error("object_version_unavailable")
+        logger.error(VERSION_UNAVAILABLE_EVENT)
         raise InternalError("object_version_unavailable")
 
     try:
@@ -353,7 +355,7 @@ def process_assessment(
             or not 1 <= length <= limit
             or response.get("ContentType") != content_type
         ):
-            logger.warning("assessment_rejected", reason="object_metadata")
+            logger.warning(REJECTED_EVENT, reason="object_metadata")
             return settle(
                 repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "object_metadata"},
                 settings,
@@ -362,7 +364,7 @@ def process_assessment(
     finally:
         body.close()
     if len(data) > limit:
-        logger.warning("assessment_rejected", reason="object_size")
+        logger.warning(REJECTED_EVENT, reason="object_size")
         return settle(
             repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "object_size"}, settings
         )

@@ -16,6 +16,16 @@ Module: `infra/modules/alarms`, wired in `infra/envs/dev`. Everything is named `
 | `-dlq-depth` | A message is in the assessment dead-letter queue: an assessment failed repeatedly and needs a person. |
 | `-<function>-errors`, `-<function>-throttles` | Lambda errors or throttles for `upload-url`, `assessment-start`, `assessment-get`, `assessment-worker`. |
 | `-tenant-isolation-violation` | A function logged `tenant_isolation_violation` (cross-tenant access refused). Treat as a security incident: find the `correlation_id` in the function logs. |
+| `-object-version-unavailable` | The worker logged `object_version_unavailable`: a clean scan tag did not name a real object version, so the file was refused. Any occurrence (Sum >= 1 in 5 minutes). The upload bucket is versioned, so check versioning and the GuardDuty tagging. |
+| `-assessment-rejected` | `assessment_rejected` was logged 5 or more times in one hour, summed over all functions and tenants. One rejection is a control working (an infected file, a wrong type or size), so it does not page; five in an hour means repeated malware uploads (probing) or a broken upload path. Group the log lines by `reason` (`scan_not_clean`, `object_metadata`, `object_size`). The hour is a fixed window, so a burst split across two hours (for example 4 and 4) does not alarm; accepted for dev. |
+| `-price-snapshot-expiring` | `price_snapshot_expiring` was logged in the last day: the committed price snapshot is refused within 7 days (`EXPIRY_WARNING_DAYS`); the line carries `days_left`, `generated_at` and `price_list_version`. Rebuild it with `scripts/build_price_snapshot.py`, commit and deploy. A one-day period, so it changes state about once a day. It has no OK notification, so it does not email again each midnight; it stops by itself once a fresh snapshot is deployed. |
+| `-price-snapshot-refused` | `price_snapshot_refused` was logged (Sum >= 1 in 5 minutes): the snapshot is stale, missing or failed its checks. Starts answer 503 and queued work is redelivered; if the snapshot is not refreshed before the queue's maximum receives, messages move to the dead-letter queue and the DLQ alarm fires too. Rebuild and deploy. |
+
+All log based alarms use one metric per event in the `MigrateIQ/dev` namespace, fed by a metric filter on every function log group (`{ $.message = "<event>" }`). The event names are constants in the backend (`VIOLATION_EVENT`, `VERSION_UNAVAILABLE_EVENT`, `REJECTED_EVENT`, `EXPIRING_EVENT`, `REFUSED_EVENT`), and `backend/tests/test_infra_alarms_static.py` fails if a filter pattern and its constant diverge.
+
+### The price snapshot alarms are log based
+
+`price_snapshot_expiring` and `price_snapshot_refused` are logged by `get_pricing_provider`, which runs only when an assessment is started or processed. With no assessments, no line is logged and neither alarm fires, however old the snapshot is. The source of truth is `generated_at` inside `backend/src/migrateiq/core/price_snapshot.json`: it is refused 35 days after that (`MAX_SNAPSHOT_AGE`), and the warning starts 7 days before. Put the refresh in the calendar from that date; the alarm is a backstop, not the schedule.
 
 ## Email subscription
 
@@ -35,5 +45,6 @@ The `aws:SourceAccount` condition on the key policy statement for `cloudwatch.am
 
 - `-api-waf-rate-limit` alarms on `AWS/WAFV2` `BlockedRequests` for the per-IP rate rule (`${prefix}-api-rate-limit`). The WAF blocks with 403, so the 429 alarm does not see it.
 
-- Metric filters need `logs:PutMetricFilter`, `DeleteMetricFilter` and `DescribeMetricFilters` on the dev log groups. Set `enable_log_metric_filters = false` in the module call to drop the tenant isolation and throttle alarms if the apply role lacks them.
+- Metric filters need `logs:PutMetricFilter`, `DeleteMetricFilter` and `DescribeMetricFilters` on the dev log groups. Set `enable_log_metric_filters = false` in the module call to drop every log based alarm (tenant isolation, object version, rejections, price snapshot, throttling) if the apply role lacks them. The apply role has them (`ManageDevLogGroups`, `DescribeDevMetricFilters` and `ManageDevAlarms` in `infra/bootstrap/apply_modules.tf`, scoped to `/aws/lambda/migrateiq-dev-*` log groups and `migrateiq-dev-*` alarms).
+- No KMS key is added for these alarms: they publish to the existing topic and its key.
 - API 5XX alarms use the API name `<prefix>-api` and the dead-letter queue name `<prefix>-assessments-dlq`, which the api module builds from the same prefix.
