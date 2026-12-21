@@ -5,7 +5,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from migrateiq.common.tenancy import VIOLATION_EVENT
+from migrateiq.services.models import REJECTED_EVENT, VERSION_UNAVAILABLE_EVENT
+from migrateiq.services.pricing_source import EXPIRING_EVENT, REFUSED_EVENT
 
 INFRA = Path(__file__).resolve().parents[2] / "infra"
 ALARMS = INFRA / "modules" / "alarms"
@@ -190,3 +194,102 @@ def test_scan_alarm_topic_is_wired_in_dev() -> None:
     main = _code(INFRA / "envs" / "dev" / "main.tf")
     assert re.search(r"alarm_topic_arn\s*=\s*module\.alarms\.topic_arn", main)
     assert re.search(r'module "alarms"', main)
+
+
+# --- Log event alarms (FTR gaps G-LOG-6 and G-PRC-3) ---------------------------
+#
+# resource key, backend event, metric name, alarm name suffix, period, threshold
+LOG_EVENT_ALARMS = [
+    ("tenant_isolation", VIOLATION_EVENT, "TenantIsolationViolation",
+     "tenant-isolation-violation", 60, 1),
+    ("object_version_unavailable", VERSION_UNAVAILABLE_EVENT, "ObjectVersionUnavailable",
+     "object-version-unavailable", 300, 1),
+    ("assessment_rejected", REJECTED_EVENT, "AssessmentRejected",
+     "assessment-rejected", 3600, 5),
+    ("price_snapshot_expiring", EXPIRING_EVENT, "PriceSnapshotExpiring",
+     "price-snapshot-expiring", 86400, 1),
+    ("price_snapshot_refused", REFUSED_EVENT, "PriceSnapshotRefused",
+     "price-snapshot-refused", 300, 1),
+]  # fmt: skip
+
+
+def _setting(block: str, name: str) -> str:
+    match = re.search(rf"^\s*{name}\s*=\s*(.+)$", block, re.MULTILINE)
+    assert match is not None, name
+    return match.group(1).strip()
+
+
+@pytest.mark.parametrize(
+    ("key", "event", "metric", "suffix", "period", "threshold"), LOG_EVENT_ALARMS
+)
+def test_log_event_filter_matches_the_backend_event_on_every_function_log_group(
+    key: str, event: str, metric: str, suffix: str, period: int, threshold: int
+) -> None:
+    block = _block(_module_code(), f'resource "aws_cloudwatch_log_metric_filter" "{key}"')
+    assert _setting(block, "pattern") == f'"{{ $.message = \\"{event}\\" }}"'
+    assert _setting(block, "for_each") == "local.filtered_functions"
+    assert _setting(block, "log_group_name") == "var.function_log_group_names[each.key]"
+    assert _setting(block, "name").startswith('"${var.name_prefix}-${replace(each.key, "_", "-")}-')
+    assert _setting(block, "namespace") == "local.metric_namespace"
+    assert re.search(rf'^\s*name\s*=\s*"{metric}"$', block, re.MULTILINE), metric
+    assert _setting(block, "value") == '"1"'
+    assert _setting(block, "default_value") == '"0"'
+
+
+@pytest.mark.parametrize(
+    ("key", "event", "metric", "suffix", "period", "threshold"), LOG_EVENT_ALARMS
+)
+def test_log_event_alarm_follows_the_tenant_isolation_pattern(
+    key: str, event: str, metric: str, suffix: str, period: int, threshold: int
+) -> None:
+    block = _block(_module_code(), f'resource "aws_cloudwatch_metric_alarm" "{key}"')
+    assert _setting(block, "alarm_name") == f'"${{var.name_prefix}}-{suffix}"'
+    assert _setting(block, "for_each") == "local.filters"
+    assert _setting(block, "namespace") == "local.metric_namespace"
+    assert _setting(block, "metric_name") == f'"{metric}"'
+    assert _setting(block, "statistic") == '"Sum"'
+    assert _setting(block, "period") == str(period)
+    assert _setting(block, "evaluation_periods") == "1"
+    assert _setting(block, "threshold") == str(threshold)
+    assert _setting(block, "comparison_operator") == '"GreaterThanOrEqualToThreshold"'
+    assert _setting(block, "treat_missing_data") == '"notBreaching"'
+    assert _setting(block, "alarm_actions") == "local.alarm_actions"
+    if key == "price_snapshot_expiring":
+        # Daily period: an OK email at every midnight would be noise.
+        assert not re.search(r"^\s*ok_actions\s*=", block, re.MULTILINE)
+    else:
+        assert _setting(block, "ok_actions") == "local.alarm_actions"
+    assert _setting(block, "depends_on") == f"[aws_cloudwatch_log_metric_filter.{key}]"
+    assert "Silence does not prove health" in _setting(block, "alarm_description")
+    # evaluation_periods is 1, so the alarm looks at one period of at most a day.
+    assert period <= 86400
+
+
+@pytest.mark.parametrize(
+    ("key", "event", "metric", "suffix", "period", "threshold"), LOG_EVENT_ALARMS
+)
+def test_log_event_alarm_is_an_output_and_documented(
+    key: str, event: str, metric: str, suffix: str, period: int, threshold: int
+) -> None:
+    out = _code(ALARMS / "outputs.tf")
+    assert f"aws_cloudwatch_metric_alarm.{key} : a.alarm_name" in out
+    doc = (INFRA.parent / "docs" / "alarms.md").read_text(encoding="utf-8")
+    assert f"`-{suffix}`" in doc
+    assert f"`{event}`" in doc
+
+
+def test_alarm_names_fit_the_apply_role_and_topic_policy_pattern() -> None:
+    # The apply role may manage alarms named migrateiq-dev-* only (dev_alarm_arn in
+    # infra/bootstrap/apply_modules.tf) and the topic accepts publishes only from those.
+    bootstrap = _code(INFRA / "bootstrap" / "apply_modules.tf")
+    assert re.search(r"dev_alarm_arn\s*=.*:alarm:\$\{local\.dev_prefix\}-\*\"", bootstrap)
+    assert "log-group:/aws/lambda/${local.dev_prefix}-*" in bootstrap
+    assert '"logs:PutMetricFilter"' in bootstrap
+    assert '"cloudwatch:PutMetricAlarm"' in bootstrap
+    names = re.findall(r'alarm_name\s*=\s*"([^"]+)"', _module_code())
+    assert names and all(n.startswith("${var.name_prefix}-") for n in names)
+
+
+def test_no_new_kms_key_beyond_the_topic_key() -> None:
+    # Owner constraint: alarms reuse the topic key; no additional customer managed key.
+    assert re.findall(r'resource "aws_kms_key" "(\w+)"', _module_code()) == ["alarms"]

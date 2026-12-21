@@ -808,7 +808,7 @@ def test_delete_route_is_a_delete_on_the_assessment_resource_with_cors_for_it() 
 BOUNDARY = INFRA / "bootstrap" / "boundary.tf"
 # Actions a function policy grants that the permissions boundary does not allow yet. Each entry
 # needs a bootstrap change (a human apply); until then the action is denied at runtime.
-KNOWN_BOUNDARY_GAPS = {"assessment_delete": {"s3:DeleteObject"}}
+KNOWN_BOUNDARY_GAPS: dict[str, set[str]] = {}
 
 
 def _boundary_allowed_actions() -> set[str]:

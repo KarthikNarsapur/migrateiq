@@ -240,7 +240,7 @@ Notes on the flow:
   three times (worker, `core.report`, download) unless the source is `aws-price-list`
   (`docs/reports.md`). The sealed real snapshot is committed
   (`backend/src/migrateiq/core/price_snapshot.json`); it is refused once 35 days old and is
-  refreshed by hand (G-PRC-3). Savings Plan figures are withheld because the snapshot has no
+  refreshed by hand (G-PRC-3); a log-based alarm warns from 7 days before refusal. Savings Plan figures are withheld because the snapshot has no
   Savings Plan rates (G-PRC-4).
 - The queue is consumed by the worker through an event source mapping that is on by default
   (`infra/modules/api/queue.tf::aws_lambda_event_source_mapping.worker`); a clean upload completing on

@@ -18,6 +18,10 @@ output "alarm_names" {
     [for a in aws_cloudwatch_metric_alarm.lambda_errors : a.alarm_name],
     [for a in aws_cloudwatch_metric_alarm.lambda_throttles : a.alarm_name],
     [for a in aws_cloudwatch_metric_alarm.tenant_isolation : a.alarm_name],
+    [for a in aws_cloudwatch_metric_alarm.object_version_unavailable : a.alarm_name],
+    [for a in aws_cloudwatch_metric_alarm.assessment_rejected : a.alarm_name],
+    [for a in aws_cloudwatch_metric_alarm.price_snapshot_expiring : a.alarm_name],
+    [for a in aws_cloudwatch_metric_alarm.price_snapshot_refused : a.alarm_name],
   )
 }
 

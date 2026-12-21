@@ -18,6 +18,9 @@ UPLOAD_EXPIRY_SECONDS = 300
 GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"
 SCAN_CLEAN = "NO_THREATS_FOUND"
 GENERIC_REJECTION = "The file could not be accepted."
+# Logged event names. The alarm metric filters in infra/modules/alarms match them exactly.
+REJECTED_EVENT = "assessment_rejected"
+VERSION_UNAVAILABLE_EVENT = "object_version_unavailable"
 GENERIC_FAILURE = "The assessment could not be completed. Upload the file again to retry."
 # A start call for an assessment that is still QUEUED re-sends its message only after this long,
 # so a crash between the status change and the send is healed by the client's next poll.

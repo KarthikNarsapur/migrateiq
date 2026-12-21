@@ -210,9 +210,8 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 | `report_url` | `GetItem` | none | `s3:GetObject` on `results/*` (signs the download, `HeadObject`) | `Decrypt` |
 | `assessment_delete` | `GetItem`, `DeleteItem` | `s3:DeleteObject` on `incoming/*` | `s3:DeleteObject` on `results/*` | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
 
-`s3:DeleteObject` is **not in the permissions boundary yet** (`ProjectBucketObjects` in
-`infra/bootstrap/boundary.tf`). Until a bootstrap change adds it, every object delete is denied and
-`DELETE` answers a generic 500 with the item kept, so a later call can finish once it is allowed.
+The permissions boundary allows `s3:DeleteObject` on exactly these two prefixes
+(`DeleteAssessmentObjects` in `infra/bootstrap/boundary.tf`).
 
 **The clean-tag deny must cover `s3:GetObjectVersion` as well as `s3:GetObject`.** A version-pinned
 read is authorised as `s3:GetObjectVersion`, so a deny written only for `s3:GetObject` would not
@@ -279,10 +278,8 @@ boto3 in the layer and add it to the runtime lockfile.
 - **Asynchronous processing** for files that take more than 25 seconds.
 - **Orphaned results** described above: they expire with the `results/` lifecycle (retention plus
   margin), not sooner, also when the assessment itself is deleted.
-- **Object deletes are denied by the permissions boundary** until bootstrap adds
-  `s3:DeleteObject` (see the IAM table): `DELETE /assessments/{id}` answers 500 until then.
-- **Alarms.** `tenant_isolation_violation`, `object_version_unavailable` and
-  `assessment_rejected` are logged events with no metric filter yet.
+- **Alarms.** Closed in code (pending deploy): `tenant_isolation_violation`, `object_version_unavailable` and
+  `assessment_rejected` each have a metric filter and an alarm (see `docs/alarms.md`).
 - No Tracer or Metrics from Powertools; logging only.
 
 ## Asynchronous processing (T1-3)
