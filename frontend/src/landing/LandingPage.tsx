@@ -61,8 +61,8 @@ const CAPABILITIES: ReadonlyArray<{ title: string; text: string; icon: ReactNode
     icon: <SheetIcon />,
   },
   {
-    title: "Right-sized EC2 instances",
-    text: "Each server is sized from its measured utilisation where available, with headroom, and matched to the cheapest current-generation instance type that fits.",
+    title: "EC2 instance sizing",
+    text: "Each server is matched to the cheapest current-generation instance type that fits. RVTools exports are sized on allocated vCPU and memory; right-sizing on utilisation needs a CSV with CPU and memory utilisation figures.",
     icon: <ServerIcon />,
   },
   {
@@ -72,7 +72,7 @@ const CAPABILITIES: ReadonlyArray<{ title: string; text: string; icon: ReactNode
   },
   {
     title: "AWS Price List pricing",
-    text: "Monthly On-Demand cost from AWS Price List rates for ap-south-1 (Mumbai), plus a 1-year Savings Plan figure where a rate is available.",
+    text: "The estimate is monthly On-Demand cost from AWS Price List rates for ap-south-1 (Mumbai). A 1-year Savings Plan figure is shown only when rates are available for every server.",
     icon: <CoinIcon />,
   },
   {
@@ -87,7 +87,7 @@ const CAPABILITIES: ReadonlyArray<{ title: string; text: string; icon: ReactNode
   },
   {
     title: "Tenant isolation and MFA",
-    text: "Each organisation's data is kept separate, and every account signs in with multi-factor authentication.",
+    text: "Each account's data is kept separate, and every account signs in with multi-factor authentication.",
     icon: <UsersIcon />,
   },
   {
@@ -105,7 +105,7 @@ const STEPS: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
   },
   {
     title: "We size and price it",
-    text: "Each server is matched to a right-sized EC2 instance type and EBS storage, then priced with AWS Price List rates for ap-south-1 (Mumbai).",
+    text: "Each server is matched to an EC2 instance type and EBS storage, then priced with AWS Price List rates for ap-south-1 (Mumbai). RVTools servers are sized on allocated capacity; add utilisation in a CSV to right-size.",
     icon: <GaugeIcon />,
   },
   {
@@ -120,14 +120,14 @@ const REPORT_FIELDS: ReadonlyArray<readonly [string, string]> = [
   ["Recommendation", "EC2 instance type, category and architecture"],
   ["Sizing basis", "Required vCPU and memory, and whether utilisation or allocated capacity was used"],
   ["Confidence and notes", "A confidence level and plain-language notes on every assumption made"],
-  ["Cost per server", "Monthly On-Demand compute, EBS storage and, where available, 1-year Savings Plan"],
-  ["TCO summary", "Current monthly cost against AWS, with monthly and annual savings"],
+  ["Cost per server", "Monthly On-Demand compute and EBS storage; a 1-year Savings Plan figure only when rates exist for every server"],
+  ["TCO summary", "Current monthly cost against AWS On-Demand, with the monthly and annual difference"],
 ];
 
 const SECURITY: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
   {
     title: "Strict tenant isolation",
-    text: "Every organisation's data is kept separate. Your tenant is taken from your verified sign-in, never from what the browser sends.",
+    text: "Each account's data is kept separate. Your tenant is taken from your verified sign-in, never from what the browser sends.",
     icon: <UsersIcon />,
   },
   {
@@ -147,7 +147,7 @@ const SECURITY: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> 
   },
   {
     title: "You can delete your data",
-    text: "Delete an assessment when you no longer need it. Its uploaded file and reports are removed with it.",
+    text: "Delete an assessment when you no longer need it. Its uploaded file and reports are removed within a day.",
     icon: <TrashIcon />,
   },
 ];
@@ -157,8 +157,9 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "Which file formats can I upload?",
     a: (
       <p>
-        An RVTools export in .xlsx format, or a CSV file with one row per server. Files up to
-        10&nbsp;MiB (.xlsx) or 5&nbsp;MiB (CSV) are accepted. Files with macros are rejected.
+        An RVTools export in .xlsx format, or a CSV file with one row per server, up to 5,000
+        servers. Files up to 10&nbsp;MiB (.xlsx) or 5&nbsp;MiB (CSV) are accepted. A file that
+        contains any formula or macro is rejected as a whole.
       </p>
     ),
   },
@@ -177,8 +178,8 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
       <p>
         Windows Server is priced with its licence included. Other commercial licences, such as
         SQL Server, Oracle and the Red Hat or SUSE premium, are not included in the price: they are
-        treated as bring your own licence (BYOL), and the report flags every server where this
-        applies.
+        treated as bring your own licence (BYOL). The report flags servers where it detects this:
+        Red Hat and SUSE from the operating system, SQL Server and Oracle Database from the VM name.
       </p>
     ),
   },
@@ -186,17 +187,17 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "What happens to powered-off VMs?",
     a: (
       <p>
-        Powered-off VMs are listed separately, so you can decide whether they move, rather than
-        being silently added to your running cost.
+        Powered-off VMs are currently included in the estimate like any other server. Remove them
+        from the file before you upload it if they are not moving.
       </p>
     ),
   },
   {
-    q: "Is a Savings Plan price always shown?",
+    q: "Is a Savings Plan price shown?",
     a: (
       <p>
-        Only where a rate is available. When it is not, the report says so instead of showing an
-        estimate.
+        The estimate is On-Demand. A 1-year Savings Plan figure is shown only when rates are
+        available for every server in the assessment; otherwise it reads &ldquo;Not available&rdquo;.
       </p>
     ),
   },
@@ -205,7 +206,7 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <p>
         Yes. You can delete any of your assessments once it has finished processing; its uploaded
-        file and reports are removed with it.
+        file and reports are removed within a day.
       </p>
     ),
   },
@@ -234,9 +235,9 @@ function SectionHeading({
 /** Product visual: an illustrative results card. No real or estimated prices are shown. */
 function ResultsPreview() {
   const rows: ReadonlyArray<readonly [string, string, string]> = [
-    ["app-server-01", "4 vCPU · 16 GiB", "m6i.xlarge"],
-    ["db-server-02", "8 vCPU · 64 GiB", "r6i.2xlarge"],
-    ["web-server-03", "2 vCPU · 4 GiB", "t3.medium"],
+    ["app-server-01", "4 vCPU · 16 GiB", "m5a.xlarge"],
+    ["db-server-02", "8 vCPU · 64 GiB", "r5a.2xlarge"],
+    ["dev-web-03", "2 vCPU · 4 GiB", "t3.medium"],
   ];
   return (
     <figure className="lp-preview" aria-labelledby="lp-preview-caption">
@@ -294,16 +295,6 @@ function ResultsPreview() {
               ))}
             </tbody>
           </table>
-          <div className="lp-preview-tco" aria-hidden="true">
-            <div className="lp-preview-tco-row">
-              <span>Current</span>
-              <span className="lp-meter lp-meter-current" />
-            </div>
-            <div className="lp-preview-tco-row">
-              <span>AWS</span>
-              <span className="lp-meter lp-meter-aws" />
-            </div>
-          </div>
           <div className="lp-preview-actions" aria-hidden="true">
             <span className="lp-preview-btn">PDF</span>
             <span className="lp-preview-btn">CSV</span>
@@ -365,6 +356,15 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
       </header>
 
       <main id="main" tabIndex={-1}>
+        <nav aria-label="On this page" className="lp-mobile-sections">
+          <ul className="lp-container">
+            {NAV_LINKS.map(([href, label]) => (
+              <li key={href}>
+                <a href={href}>{label}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
         {hasError && (
           <div className="lp-container lp-alert">
             <ErrorNotice error={error} />
@@ -378,7 +378,7 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
               MigrateIQ
             </h1>
             <p className="lp-hero-tagline">
-              Turn your server inventory into a right-sized AWS migration plan.
+              Turn your server inventory into a sized and priced AWS migration plan.
             </p>
             <p className="lp-hero-sub">
               Upload an RVTools export or a CSV of your on-premises or VMware servers. MigrateIQ
@@ -565,7 +565,7 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
             <BrandLogo variant="footer" />
             <p>by CloudThat</p>
             <p className="lp-footer-line">
-              Right-sized AWS migration assessments from your server inventory.
+              Sized and priced AWS migration assessments from your server inventory.
             </p>
           </div>
           <nav aria-label="Account" className="lp-footer-links">

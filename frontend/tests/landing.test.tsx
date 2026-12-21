@@ -186,7 +186,10 @@ describe("landing page (signed out)", () => {
     const items = faq?.querySelectorAll("details > summary") ?? [];
     expect(items.length).toBeGreaterThanOrEqual(4);
     expect(faq?.textContent).toMatch(/BYOL/);
-    expect(faq?.textContent).toMatch(/powered-off/i);
+    expect(faq?.textContent).toMatch(/Powered-off VMs are currently included in the estimate/);
+    expect(faq?.textContent).not.toMatch(/listed separately/i);
+    expect(faq?.textContent).toMatch(/5,000/);
+    expect(faq?.textContent).toMatch(/Not available/);
     expect(faq?.textContent).toMatch(/ap-south-1/);
   });
 });

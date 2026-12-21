@@ -93,8 +93,6 @@
   --mq-color-alert-border: var(--mq-brand-red);
   --mq-color-alert-bg: #fff1ef;
   --mq-color-skeleton: #dfe6ee;
-  --mq-color-meter-current: #a6b4c4;
-  --mq-color-meter-aws: var(--mq-brand-dark-blue);
   --mq-color-focus: #b45309;
   --mq-color-focus-on-dark: #fbbf24;
   --mq-color-nav-bg: rgb(255 255 255 / 0.96);
@@ -189,8 +187,6 @@
   --mq-color-success-soft: #173a2a;
   --mq-color-alert-bg: #3a1f1f;
   --mq-color-skeleton: #27405e;
-  --mq-color-meter-current: #4a6585;
-  --mq-color-meter-aws: #6cb8ff;
   --mq-color-focus: #fbbf24;
   --mq-color-nav-bg: rgb(22 38 58 / 0.96);
 

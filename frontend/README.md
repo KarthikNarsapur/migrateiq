@@ -131,3 +131,9 @@ the validator accepts and the app answers with its configuration error page.
 
 Local development against dev needs `http://localhost:5173/auth/callback` added to the client's
 callback URLs; it is not added by default.
+
+## Third-party notices
+
+- Roboto (`@fontsource/roboto` 5.3.1, latin subsets, self-hosted): Copyright 2011 The Roboto Project Authors,
+  licensed under the SIL Open Font License, Version 1.1. The licence text ships with the package
+  (`node_modules/@fontsource/roboto/LICENSE`).

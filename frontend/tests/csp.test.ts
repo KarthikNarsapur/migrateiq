@@ -162,6 +162,20 @@ describe("built index.html against the CSP", () => {
     }
   });
 
+  it("serves the self-hosted fonts as same-origin files, never as data: URIs", () => {
+    const css = files.filter((f) => f.endsWith(".css")).map((f) => readFileSync(join(outDir, f), "utf8"));
+    const faces = css.flatMap((c) => [...c.matchAll(/@font-face\s*\{[^}]*\}/g)].map((m) => m[0]));
+    expect(faces.length).toBeGreaterThan(0);
+    for (const face of faces) {
+      const urls = [...face.matchAll(/url\(\s*["']?([^"')]+)/g)].map((m) => m[1] ?? "");
+      expect(urls.length, face).toBeGreaterThan(0);
+      for (const url of urls) {
+        expect(url).toMatch(/^\/assets\/[A-Za-z0-9_-]+\.woff2?$/);
+      }
+    }
+    for (const c of css) expect(c).not.toMatch(/url\(\s*["']?data:/i);
+  });
+
   it("ships no eval or string-compiled code in the bundle", () => {
     for (const file of files.filter((f) => f.endsWith(".js"))) {
       const js = readFileSync(join(outDir, file), "utf8");
