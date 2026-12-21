@@ -2,15 +2,16 @@
 
 Evidence for the AWS Foundational Technical Review (work item T1-6 in `docs/product-plan.md`).
 
-- Generated: 2026-12-18
-- Reflects: `main` at commit `019bc406825f4812318efc8185b7b084ef4e4ac0`
-  ("docs: refresh the end-to-end dev runbook for the live stack (#43)")
-- Status: **second draft, refreshed against `main`.** Every Met row cites a file and a test or CI
-  job. Nothing here records an observation of the running AWS account: the end-to-end run (the runbook
-  `docs/runbooks/e2e-dev.md` is on `main` but has not been run by a person, G-PEND-4) and the 12 "Needs human evidence" controls are the owner's. Re-run this refresh after
-  the runbook is executed.
+- Generated: 2026-12-21
+- Reflects: `main` at commit `f55948f6ce452c71d7e8e493daecadf191919b07`
+  ("feat(alarms): subscribe the alarm email from the ALARM_EMAIL secret (#45)")
+- Status: **third draft, with the first live results.** Every Met row cites a file and a test or CI
+  job. The end-to-end runbook `docs/runbooks/e2e-dev.md` has been run against dev in part by the
+  owner (2026-12-18 and 2026-12-21), recorded in `docs/ftr/evidence/e2e-dev-2026-12-21.md`; that run
+  closed G-LOG-3, G-LOG-7, G-SCAN-3 and G-AUTH-5. The rest of the run (G-PEND-4) and the 12 "Needs
+  human evidence" controls are the owner's. Re-run this refresh after the remaining steps.
 
-Control counts (checked by the test): 98 controls, of which 49 Met, 19 Partially met, 17 Gap,
+Control counts (checked by the test): 98 controls, of which 49 Met, 21 Partially met, 15 Gap,
 12 Needs human evidence and 1 Not applicable.
 
 ## Contents
@@ -20,6 +21,7 @@ Control counts (checked by the test): 98 controls, of which 49 Met, 19 Partially
 | `docs/ftr/architecture.md` | Architecture diagram, trust boundaries, upload to report data flow, and the authentication flow (Mermaid). |
 | `docs/ftr/controls.md` | Each FTR control area mapped to the file, Terraform resource or test that implements it, with a status. |
 | `docs/ftr/gaps.md` | Every known gap, unverified assumption and accepted risk, with source, severity and what closes it. |
+| `docs/ftr/evidence/` | Dated records of live observations of the running dev account (`docs/ftr/evidence/e2e-dev-2026-12-21.md`: the first, partial end-to-end run). They hold no account ID, email address, ARN, token, user, assessment or correlation ID; screenshots and emails stay with the owner, outside the repository. |
 
 ## Rules this pack follows
 
@@ -29,12 +31,15 @@ Control counts (checked by the test): 98 controls, of which 49 Met, 19 Partially
   incident response contact, support plan) are **Needs human evidence** and are never counted as
   met. The notes in `docs/ftr/controls.md` say exactly what to provide.
 - A **Met** row is proven by code, a test or a CI job on `main`. It is not an observation of the
-  deployed system. Where a control also depends on what a third party does (Cloudflare Pages
+  deployed system. A live observation is recorded in `docs/ftr/evidence/` and cited in a row's
+  notes or a closed gap; it can close a gap that only an observation could close, but it never
+  replaces the code or test proof of a Met row. Where a control also depends on what a third party does (Cloudflare Pages
   headers and TLS), the row says so and is at most **Partially met**.
 - Dev serves the web app from Cloudflare Pages; the CloudFront distribution is code-gated off
   (`enable_cloudfront`), so CloudFront-only controls are not claimed (`docs/web-hosting.md`).
-- `backend/tests/test_ftr_evidence.py` parses `docs/ftr/controls.md`, `docs/ftr/gaps.md` and this
-  directory's other files and fails if any backtick reference to a repository path, Terraform
+- `backend/tests/test_ftr_evidence.py` parses `docs/ftr/controls.md`, `docs/ftr/gaps.md`, this
+  directory's other files and the files under `docs/ftr/evidence/` (which must also hold no
+  12-digit number, `@`, ARN, UUID or token) and fails if any backtick reference to a repository path, Terraform
   address, Python symbol, test name or frontend test title does not exist, if a control row has no
   evidence, if a **Met** row cites no test or workflow, if a status is not one of the five allowed
   values, or if the count of "Needs human evidence" rows changes without this pack being updated. The acceptance line of T1-6, "every row points to
@@ -48,4 +53,7 @@ Control counts (checked by the test): 98 controls, of which 49 Met, 19 Partially
    gap row in `docs/ftr/gaps.md` in the same change.
 3. When a person supplies evidence for a "Needs human evidence" row, store it outside the
    repository (it may contain account identifiers) and note where in the row.
-4. Update the date and commit at the top of this file.
+4. When a person runs runbook steps against dev, add a dated file under `docs/ftr/evidence/` with
+   expected and observed results and no identifiers, cite it from the rows it supports, and close
+   only the gaps the observations actually close.
+5. Update the date and commit at the top of this file.

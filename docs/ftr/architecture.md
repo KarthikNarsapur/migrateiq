@@ -3,8 +3,9 @@
 Part of the FTR evidence pack (`docs/ftr/README.md`). Every component below links to the
 Terraform, workflow or code that defines it. A component that exists in code but is switched off
 in dev (CloudFront) is named "off" in the diagram and drawn with a dashed outline (the `off` style); it is not counted as evidence
-of a running control in `docs/ftr/controls.md`. The diagrams show the design on `main`; nothing in
-this pack records that a person has seen the deployed system behave this way (G-PEND-4).
+of a running control in `docs/ftr/controls.md`. The diagrams show the design on `main`. A first, partial end-to-end run on dev
+(`docs/ftr/evidence/e2e-dev-2026-12-21.md`) observed sign-up, the clean upload to report flow, the EICAR rejection
+and the scan alarm; the rest of the run is open (G-PEND-4).
 
 Region: `ap-south-1` for the workload; `us-east-1` for the CloudFront-scope WAF and the optional
 ACM certificate (provider alias `aws.us_east_1` in `infra/envs/dev/versions.tf`). One standalone dev
@@ -133,8 +134,8 @@ Where each component is defined:
 | Environment wiring | `infra/envs/dev/main.tf` |
 | Lambda code | `backend/src/migrateiq/handlers/`, `backend/src/migrateiq/services/`, `backend/src/migrateiq/core/`, `backend/src/migrateiq/common/` |
 
-Not built, and therefore not drawn: a production account and stack, an observed run of the
-end-to-end runbook (`docs/runbooks/e2e-dev.md` exists; nobody has run it, G-PEND-4), any WAF or access log for the Pages host (G-HOST-1, G-HOST-2), and a CAPTCHA for
+Not built, and therefore not drawn: a production account and stack, a complete observed run of the
+end-to-end runbook (`docs/runbooks/e2e-dev.md`; run in part, `docs/ftr/evidence/e2e-dev-2026-12-21.md`, the rest G-PEND-4), any WAF or access log for the Pages host (G-HOST-1, G-HOST-2), and a CAPTCHA for
 sign-up (G-AUTH-2). `infra/envs/dev/main.tf` instantiates `module.api` only when the deploy
 workflow supplies the Lambda package (`lambda_artifact_bucket`), so a plain `terraform apply`
 without those values creates no API; the dev pipeline always supplies them.
@@ -229,8 +230,9 @@ Notes on the flow:
   refreshed by hand (G-PRC-3). Savings Plan figures are withheld because the snapshot has no
   Savings Plan rates (G-PRC-4).
 - The queue is consumed by the worker through an event source mapping that is on by default
-  (`infra/modules/api/queue.tf::aws_lambda_event_source_mapping.worker`); a message reaching the
-  worker in the running account is not yet observed (G-PEND-4).
+  (`infra/modules/api/queue.tf::aws_lambda_event_source_mapping.worker`); a clean upload completing on
+  dev showed the worker consuming the queue (`docs/ftr/evidence/e2e-dev-2026-12-21.md`); a message reaching the DLQ is
+  not yet observed (G-PEND-4).
 - Retention is 30 days by default, pending a CloudThat decision (G-DATA-2): the item carries
   `expires_at`, reads treat a past-`expires_at` item as missing (404/410), DynamoDB TTL removes it,
   and S3 lifecycle removes `results/` objects at retention plus 7 days and `incoming/` uploads at
