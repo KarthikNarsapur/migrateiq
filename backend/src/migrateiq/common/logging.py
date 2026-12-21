@@ -14,7 +14,6 @@ handler's, so the record's `service` field may not name the handler.
 
 from __future__ import annotations
 
-import importlib
 import platform
 import re
 import threading
@@ -119,10 +118,27 @@ _runtime_versions_lock = threading.Lock()
 _runtime_versions_logged = False
 
 
+def _import_sdk_module(name: str) -> Any:
+    """Import one of the two runtime SDK modules by a literal name; anything else is refused.
+
+    Literal imports only (no `importlib.import_module` on a variable), so no caller can make
+    this load an arbitrary module.
+    """
+    if name == "boto3":
+        import boto3
+
+        return boto3
+    if name == "botocore":
+        import botocore
+
+        return botocore
+    raise ImportError(name)
+
+
 def _module_version(name: str) -> str:
-    """The `__version__` of an installed module, or "unknown". Never raises."""
+    """The `__version__` of boto3 or botocore, or "unknown". Never raises."""
     try:
-        module = importlib.import_module(name)
+        module = _import_sdk_module(name)
     except Exception:  # any import failure: reporting must never stop a cold start
         return "unknown"
     version = getattr(module, "__version__", None)
