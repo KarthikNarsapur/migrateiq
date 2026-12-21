@@ -10,6 +10,7 @@
 #   POST /assessments/{assessment_id}/start        -> assessment_start
 #   GET  /assessments/{assessment_id}              -> assessment_get
 #   GET  /assessments/{assessment_id}/report/{report_format} -> report_url
+#   DELETE /assessments/{assessment_id}            -> assessment_delete
 #
 # Request validation here is a first filter. API Gateway validates a body only
 # when its Content-Type is application/json, so the handlers' own strict
@@ -41,6 +42,14 @@ locals {
       model           = null
       path_parameters = ["assessment_id"]
     }
+    assessment_delete = {
+      function        = "assessment_delete"
+      method          = "DELETE"
+      path            = "/assessments/*"
+      resource_id     = aws_api_gateway_resource.assessment.id
+      model           = null
+      path_parameters = ["assessment_id"]
+    }
     report_url = {
       function        = "report_url"
       method          = "GET"
@@ -63,7 +72,7 @@ locals {
     }
     assessment = {
       resource_id = aws_api_gateway_resource.assessment.id
-      methods     = "GET,OPTIONS"
+      methods     = "GET,DELETE,OPTIONS"
     }
     report_format = {
       resource_id = aws_api_gateway_resource.report_format.id

@@ -40,6 +40,7 @@ flowchart LR
     L2["Lambda assessment_start"]
     L3["Lambda assessment_get"]
     L4["Lambda report_url"]
+    L5["Lambda assessment_delete"]
     W["Lambda assessment_worker"]
     Q["SQS work queue (KMS)"]
     DLQ["SQS dead-letter queue (KMS)"]
@@ -78,7 +79,7 @@ flowchart LR
   U -- "managed login: code + PKCE, MFA" --> COG
   COG -- "invoke on every token" --> PTG
   APIGW -- verifies JWT --> COG
-  APIGW --> L1 & L2 & L3 & L4
+  APIGW --> L1 & L2 & L3 & L4 & L5
   U -- "pre-signed POST (5 min)" --> S3U
   S3U --> GD -- writes scan tag --> S3U
   GD --> EB --> CW
@@ -89,15 +90,18 @@ flowchart LR
   W --> S3U & S3R & DDB
   L3 --> DDB & S3R
   L4 --> DDB & S3R
+  L5 --> DDB
+  L5 -- "delete only" --> S3U
+  L5 -- "delete only" --> S3R
   U -- "pre-signed GET (5 min)" --> S3R
-  L1 & L2 & L3 & L4 & W --> CW
+  L1 & L2 & L3 & L4 & L5 & W --> CW
   CW --> SNS -- email --> OPS["Operator (human)"]
   S3U & S3R & S3W --> S3L
   GH --> PLAN & APPLY --> STATE
   classDef off stroke-dasharray: 5 5,color:#666
   class CF,WAFW,S3W off
   GH -- "package, sha256 checked" --> S3A
-  S3A --> L1 & L2 & L3 & L4 & W & PTG
+  S3A --> L1 & L2 & L3 & L4 & L5 & W & PTG
   GH -- "publish job, no AWS credentials" --> CFP
 ```
 
@@ -150,7 +154,7 @@ without those values creates no API; the dev pipeline always supplies them.
 | TB1 to TB2 | API Gateway to Lambda | Requests that carry a Cognito ID token that API Gateway verified | `COGNITO_USER_POOLS` authorizer on every non-OPTIONS method; request models reject unknown fields; each function re-reads the tenant only from the verified `custom:tenant_id` claim via `common.auth`; Lambda invoke permission limited to this API's execution ARN | `infra/modules/api/api.tf::aws_api_gateway_authorizer.cognito`, `backend/src/migrateiq/common/auth.py::get_tenant_context`, `infra/modules/api/lambda.tf::aws_lambda_permission.api` |
 | TB0 to TB3 (direct) | Browser to S3 uploads and reports | A pre-signed POST (upload) and a pre-signed GET (report) | 5 minute expiry, one exact key, fixed content type, `content-length-range`, required SSE-KMS key; the uploads and reports bucket policy denies non-TLS and TLS below 1.2 (the web and artifact buckets deny non-TLS only) | `backend/src/migrateiq/services/uploads.py`, `backend/src/migrateiq/services/reports.py`, `infra/modules/storage/main.tf::data.aws_iam_policy_document.data_bucket`, `backend/tests/test_infra_storage_static.py::test_data_bucket_policy_denies_non_tls_and_tls_below_1_2` |
 | TB3 untrusted to trusted | Uploaded object to parser | Customer file bytes | Readable only after GuardDuty tags the version `NO_THREATS_FOUND` (bucket policy `NoReadUnlessClean`); read pinned to the tagged `VersionId`; size and type checked before reading; parser rejects formulas, macros, archive bombs | `infra/modules/storage/main.tf`, `backend/src/migrateiq/services/processing.py`, `backend/src/migrateiq/core/_xlsx_safety.py` |
-| TB2 to TB3 | Lambda to data stores | DynamoDB items, S3 objects | One role per function under the permissions boundary; DynamoDB through `TenantRepository` only (`TENANT#<id>` keys); KMS use only via the owning service (`kms:ViaService`). The IAM `dynamodb:LeadingKeys` condition is `TENANT#*` and does not separate tenants (gap). | `infra/modules/api/iam.tf::aws_iam_role.function`, `backend/src/migrateiq/common/tenancy.py::TenantRepository`, `infra/bootstrap/boundary.tf::aws_iam_policy.boundary` |
+| TB2 to TB3 | Lambda to data stores | DynamoDB items, S3 objects | One role per function under the permissions boundary; DynamoDB through `TenantRepository` only (`TENANT#<id>` keys); `assessment_delete` may only delete: `DeleteItem` (conditional, in the caller's partition) and `s3:DeleteObject` on `incoming/*` and `results/*`, on keys read from the item and matched against the exact tenant and assessment shape, never named by the request; KMS use only via the owning service (`kms:ViaService`). The IAM `dynamodb:LeadingKeys` condition is `TENANT#*` and does not separate tenants (gap). | `infra/modules/api/iam.tf::aws_iam_role.function`, `backend/src/migrateiq/common/tenancy.py::TenantRepository`, `infra/bootstrap/boundary.tf::aws_iam_policy.boundary` |
 | TB4 into TB3 | GuardDuty to uploads bucket | The scan-result tag | Only the scan role may set `GuardDutyMalwareScanStatus` (bucket policy `OnlyGuardDutyCanTagScanStatus`, `DenyScanTagOnUpload`); the role is created by a person and is outside the pipeline's reach | `infra/bootstrap/scan_role.tf::aws_iam_role.scan`, `infra/modules/scan/main.tf::aws_guardduty_malware_protection_plan.uploads` |
 | TB4 to human | Alarm topic to operator | Alarm notifications | KMS-encrypted topic, TLS-only topic policy, publish only from this account's `migrateiq-dev-*` alarms; email subscription needs a human confirmation | `infra/modules/alarms/main.tf::aws_sns_topic.alarms` |
 | TB5 to account | GitHub Actions to AWS | Terraform plan and apply; the Lambda package upload | OIDC with exact `sub` (repository id and owner id) and `aud`; plan role read only for `pull_request`; apply role only from `refs/heads/main`; apply role explicitly denied changes to its own role, the boundary, the state key and the state buckets. The `deploy` job is the only job with `id-token: write` and runs no npm or Cloudflare call; it checks the build output's SHA-256 before assuming the role. No GitHub environment in the trust (accepted for dev, G-IAM-2). | `infra/bootstrap/github_oidc.tf::aws_iam_role.apply`, `infra/bootstrap/github_oidc.tf::aws_iam_role.plan`, `.github/workflows/deploy-dev.yml` |
@@ -175,6 +179,7 @@ sequenceDiagram
   participant R as S3 reports (TB3)
   participant GT as assessment_get (TB2)
   participant RU as report_url (TB2)
+  participant DL as assessment_delete (TB2)
 
   B->>A: POST /assessments/upload-url {file_name,size,content_type} + ID token
   A->>UL: verified claims
@@ -214,6 +219,13 @@ sequenceDiagram
   RU->>D: item for this tenant, flags re-checked (rule 13)
   RU-->>B: pre-signed GET, one key, 5 min, fixed content type
   B->>R: download over TLS
+  B->>A: DELETE /assessments/{id}
+  A->>DL: verified claims
+  DL->>D: item for this tenant (404 if missing or another tenant's; 409 while QUEUED or the upload form is valid)
+  DL->>U: DeleteObject on the stored upload key (exact shape checked)
+  DL->>R: DeleteObject on the stored result and report keys (exact shape checked)
+  DL->>D: delete the item, conditional on its status
+  DL-->>B: 200 deleted
 ```
 
 Notes on the flow:

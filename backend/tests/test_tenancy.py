@@ -215,4 +215,5 @@ class TestSurfaceIsNarrow:
             "delete_item",
             "transition_status",
             "replace_attribute_if",
+            "delete_if_status",
         }

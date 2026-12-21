@@ -58,6 +58,7 @@ export function App({
             assessmentId={route.assessmentId}
             initialCost={handoff?.id === route.assessmentId ? handoff.cost : null}
             onNew={() => navigate({ name: "upload" })}
+            onDeleted={() => navigate({ name: "upload" }, true)}
           />
         ) : (
           <UploadScreen

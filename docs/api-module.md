@@ -1,6 +1,6 @@
 # API module (`infra/modules/api`)
 
-REST API (Cognito ID-token authorizer, WAF, throttling), five Lambda functions with one boundary-bound role each,
+REST API (Cognito ID-token authorizer, WAF, throttling), six Lambda functions with one boundary-bound role each,
 and the SQS work queue with its dead-letter queue and worker. Wired into `infra/envs/dev` behind
 `lambda_artifact_bucket` (empty until the packaging workflow, T2-4, publishes a package).
 
@@ -16,5 +16,6 @@ Each is off or reduced by default so the pipeline apply does not fail. Close the
 | Log groups use the CloudWatch service key (`logs_kms_key_arn` empty) | Not encrypted with a customer managed key | `logs:AssociateKmsKey`, key policy for CloudWatch Logs |
 | No reserved concurrency (`reserved_concurrency` empty) | Load bounded by throttling and the worker mapping's maximum concurrency | `lambda:PutFunctionConcurrency` and related |
 | Worker event source mapping off (`enable_worker_event_source_mapping`) | The queue is not consumed | `lambda:CreateEventSourceMapping` and related |
-| X-Ray traces dropped | Lambda active tracing is on, the roles allow the two write actions, the boundary does not yet | `xray:PutTraceSegments`, `xray:PutTelemetryRecords` in the permissions boundary |
 | `sourceIp` in API access logs | Personal data; kept for the log retention (365 days) | Drop the field if not wanted |
+
+X-Ray is no longer on this list: Lambda active tracing is on, every role allows `xray:PutTraceSegments` and `xray:PutTelemetryRecords`, and the permissions boundary allows them as well (`TracingRequiresWildcardResource` in `infra/bootstrap/boundary.tf`), so traces are recorded.

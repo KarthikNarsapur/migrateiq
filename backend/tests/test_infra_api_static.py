@@ -22,8 +22,15 @@ EXPECTED_FUNCTIONS = {
     "assessment_get",
     "assessment_worker",
     "report_url",
+    "assessment_delete",
 }
-API_FUNCTIONS = {"upload_url", "assessment_start", "assessment_get", "report_url"}
+API_FUNCTIONS = {
+    "upload_url",
+    "assessment_start",
+    "assessment_get",
+    "report_url",
+    "assessment_delete",
+}
 
 
 def _files() -> list[Path]:
@@ -619,8 +626,7 @@ def test_queue_senders_can_use_the_queue_key() -> None:
 def test_every_dynamodb_statement_has_leading_keys_and_every_kms_statement_has_via_service() -> (
     None
 ):
-    names = ("upload_url", "assessment_start", "assessment_get", "assessment_worker", "report_url")
-    for name in names:
+    for name in sorted(EXPECTED_FUNCTIONS):
         dynamo = kms = 0
         for statement in _statements(_document(name)):
             if '"dynamodb:' in statement:
@@ -745,3 +751,90 @@ def test_gateway_errors_expose_the_correlation_id_and_retry_after_to_the_app() -
         '"gatewayresponse.header.Access-Control-Allow-Origin"   = "\'${var.allowed_origin}\'"'
     )
     assert allow_origin in headers
+
+
+# ---------------------------------------------------------------------------
+# DELETE /assessments/{assessment_id} (G-DATA-6)
+
+
+def test_assessment_delete_reads_and_deletes_one_item_and_deletes_objects_only() -> None:
+    assert _allowed_actions("assessment_delete") == {
+        "xray:PutTelemetryRecords",
+        "xray:PutTraceSegments",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "dynamodb:GetItem",
+        "dynamodb:DeleteItem",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "s3:DeleteObject",
+    }
+    assert _statement_actions("assessment_delete", "UseTableKeyThroughDynamoDb") == {
+        "kms:Decrypt",
+        "kms:DescribeKey",
+    }
+    document = _document("assessment_delete")
+    deleting = next(s for s in _statements(document) if '"DeleteAssessmentObjects"' in s)
+    resources = re.search(r"resources\s*=\s*\[(.*?)\]", deleting, re.DOTALL)
+    assert resources
+    assert {r.strip() for r in resources.group(1).split(",") if r.strip()} == {
+        "local.upload_incoming_objects_arn",
+        "local.reports_results_objects_arn",
+    }
+    # No data key, no queue, no listing, no version-specific delete.
+    assert "var.data_kms_key_arn" not in document
+    assert "aws_sqs_queue" not in document
+    assert "s3:ListBucket" not in document
+    assert "s3:DeleteObjectVersion" not in document
+
+
+def test_delete_route_is_a_delete_on_the_assessment_resource_with_cors_for_it() -> None:
+    code = re.sub(r"\s+", " ", _code())
+    route = re.search(r"assessment_delete = \{ (function.*?)\}", code)
+    assert route
+    assert 'method = "DELETE"' in route.group(1)
+    assert "resource_id = aws_api_gateway_resource.assessment.id" in route.group(1)
+    assert 'path_parameters = ["assessment_id"]' in route.group(1)
+    assert 'function = "assessment_delete"' in route.group(1)
+    cors = re.search(
+        r"assessment = \{ resource_id = aws_api_gateway_resource.assessment.id(.*?)\}", code
+    )
+    assert cors
+    assert 'methods = "GET,DELETE,OPTIONS"' in cors.group(1)
+    # DELETE is allowed on that one resource only.
+    assert code.count("DELETE,") == 1
+
+
+BOUNDARY = INFRA / "bootstrap" / "boundary.tf"
+# Actions a function policy grants that the permissions boundary does not allow yet. Each entry
+# needs a bootstrap change (a human apply); until then the action is denied at runtime.
+KNOWN_BOUNDARY_GAPS: dict[str, set[str]] = {}
+
+
+def _boundary_allowed_actions() -> set[str]:
+    text = _strip_comments(BOUNDARY.read_text(encoding="utf-8"))
+    match = re.search(r'data "aws_iam_policy_document" "boundary" \{', text)
+    assert match
+    open_index = match.end() - 1
+    document = text[open_index : _block_end(text, open_index)]
+    actions: set[str] = set()
+    for statement in _nested(document, "statement"):
+        if re.search(r'effect\s*=\s*"Deny"', statement):
+            continue
+        for found in re.finditer(r"actions\s*=\s*\[(.*?)\]", statement, re.DOTALL):
+            actions |= set(re.findall(r'"([^"]+)"', found.group(1)))
+    return actions
+
+
+def test_function_actions_are_within_the_boundary_except_known_gaps() -> None:
+    boundary = _boundary_allowed_actions()
+    for name in sorted(EXPECTED_FUNCTIONS):
+        outside = _allowed_actions(name) - boundary
+        assert outside == KNOWN_BOUNDARY_GAPS.get(name, set()), name
+
+
+def test_known_boundary_gaps_are_still_gaps() -> None:
+    """Fails once bootstrap allows the action: then remove the entry and the iam.tf note."""
+    boundary = _boundary_allowed_actions()
+    for name, actions in KNOWN_BOUNDARY_GAPS.items():
+        assert not actions & boundary, name

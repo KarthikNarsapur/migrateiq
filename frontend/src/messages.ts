@@ -13,10 +13,18 @@ export interface UserMessage {
   readonly correlationId: string | null;
 }
 
-export function describeError(error: unknown, context: "default" | "report" = "default"): UserMessage {
+export type ErrorContext = "default" | "report" | "delete";
+
+export function describeError(error: unknown, context: ErrorContext = "default"): UserMessage {
   if (context === "report" && error instanceof ApiError && error.status === 409) {
     return {
       text: "The report for this assessment is not available. Run a new assessment to get one.",
+      correlationId: error.correlationId,
+    };
+  }
+  if (context === "delete" && error instanceof ApiError && error.status === 409) {
+    return {
+      text: "This assessment cannot be deleted while it is still running. Try again in a few minutes.",
       correlationId: error.correlationId,
     };
   }

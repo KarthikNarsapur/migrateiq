@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AppConfig } from "../config";
-import type { AssessmentState } from "../api/assessments";
+import { deleteAssessment, type AssessmentState } from "../api/assessments";
 import { pollAssessment, type PollOutcome } from "../api/poller";
 import { normaliseMonthlyCost } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
@@ -21,11 +21,14 @@ export function AssessmentScreen({
   assessmentId,
   initialCost,
   onNew,
+  onDeleted,
 }: {
   readonly config: AppConfig;
   readonly assessmentId: string;
   readonly initialCost: string | null;
   readonly onNew: () => void;
+  /** Called once the assessment has been deleted: the screen has nothing left to show. */
+  readonly onDeleted: () => void;
 }) {
   const [cost, setCost] = useState<string | null>(initialCost);
   const [costInput, setCostInput] = useState("");
@@ -34,6 +37,14 @@ export function AssessmentScreen({
   const [outcome, setOutcome] = useState<PollOutcome | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const [deleteStep, setDeleteStep] = useState<"idle" | "confirm" | "deleting">("idle");
+  const [deleteError, setDeleteError] = useState<unknown>(null);
+  const cancelDelete = useRef<HTMLButtonElement>(null);
+
+  // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident.
+  useEffect(() => {
+    if (deleteStep === "confirm") cancelDelete.current?.focus();
+  }, [deleteStep]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,6 +71,17 @@ export function AssessmentScreen({
       setError(null);
       setCost(value);
     }
+  }
+
+  function confirmDelete(): void {
+    setDeleteStep("deleting");
+    setDeleteError(null);
+    deleteAssessment(config, assessmentId)
+      .then(onDeleted)
+      .catch((caught: unknown) => {
+        setDeleteError(caught);
+        setDeleteStep("idle");
+      });
   }
 
   const settled = outcome?.kind === "settled" ? outcome.state : null;
@@ -133,11 +155,41 @@ export function AssessmentScreen({
         </>
       )}
 
-      <div className="actions">
-        <button type="button" onClick={onNew}>
-          New assessment
-        </button>
-      </div>
+      {deleteError !== null && <ErrorNotice error={deleteError} context="delete" />}
+
+      {deleteStep === "idle" ? (
+        <div className="actions">
+          <button type="button" onClick={onNew}>
+            New assessment
+          </button>
+          {/* Only once nothing can still write for it: the backend refuses running ones anyway. */}
+          {settled !== null && (
+            <button type="button" onClick={() => setDeleteStep("confirm")}>
+              Delete assessment
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="notice" role="alertdialog" aria-labelledby="delete-question">
+          <p id="delete-question">
+            Delete this assessment? The uploaded file, the result and the reports are removed. This
+            cannot be undone.
+          </p>
+          <div className="actions">
+            <button type="button" onClick={confirmDelete} disabled={deleteStep === "deleting"}>
+              {deleteStep === "deleting" ? "Deleting…" : "Yes, delete"}
+            </button>
+            <button
+              ref={cancelDelete}
+              type="button"
+              onClick={() => setDeleteStep("idle")}
+              disabled={deleteStep === "deleting"}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

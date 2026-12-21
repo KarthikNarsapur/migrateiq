@@ -12,6 +12,7 @@ open. The code is in `backend/src/migrateiq/handlers/`, `services/`, `core/` and
 | `assessment_worker` | SQS event source mapping | Read the scanned version, size it and store the result. |
 | `assessment_get` | `GET /assessments/{assessment_id}` | Return the status and, when allowed, the result. |
 | `report_url` | `GET /assessments/{assessment_id}/report/{pdf\|csv}` | Return a 5 minute pre-signed GET for the PDF or CSV report (see `docs/reports.md`). |
+| `assessment_delete` | `DELETE /assessments/{assessment_id}` | Delete the assessment's item and the objects it names (see Deleting an assessment). |
 
 All the API handlers take the tenant only from the Cognito **ID token** claim `custom:tenant_id` through
 `common.auth`. Access tokens do not carry custom attributes, so the API Gateway authorizer must be
@@ -136,6 +137,52 @@ as expired. A key outside that prefix is still a generic 500 with `tenant_isolat
 so are a corrupt document, a mismatched assessment id, access denied, throttling or a missing
 bucket.
 
+## Deleting an assessment (G-DATA-6)
+
+`DELETE /assessments/{assessment_id}` (`services/deletion.py`) lets a customer delete one of
+their own assessments. The tenant comes only from the ID-token claim through `common.auth`.
+
+| Answer | When |
+|--------|------|
+| 200 `{"assessment_id", "deleted": true}` | The objects and then the item were deleted. |
+| 400 | The id is not a canonical lower-case UUID. |
+| 403 | No tenant claim. |
+| 404 | Unknown id, another tenant's id, an item past its TTL, or an item a concurrent `DELETE` removed first: the same lookup under the caller's `TENANT#` partition, so the cases are indistinguishable. |
+| 409 | `QUEUED` (the worker would still write results), any status while the pre-signed upload form can still be used (5 minutes plus a 1 minute margin after `created_at`: an assessment can be `REJECTED` or even `COMPLETED` inside that window, and a late upload would land under `incoming/` with nothing pointing at it), or the item changed status during the delete. Call again later. |
+| 500 | A stored key that is not exactly the shape the code writes (logged as `tenant_isolation_violation`; nothing is deleted), an S3 fault (logged as `object_delete_failed` with the AWS error code only), a DynamoDB fault, an unknown status. |
+
+**Which objects.** Only the keys stored on the item: `upload_key` in the uploads bucket, which
+must be exactly `incoming/<tenant>/<assessment_id>/<uuid>`, and `result_key`, `report_pdf_key`
+and `report_csv_key` in the reports bucket, which must be exactly
+`results/<tenant>/<assessment_id>/<uuid>.json`, `.pdf` and `.csv`. A key containing `..` or `//`
+or starting with `/` is refused outright. Every key is checked before the first delete. Nothing
+from the request names a key.
+
+**Order.** Objects first, then the item, with `TenantRepository.delete_if_status` (conditional on
+the item existing in the caller's partition and still having the status that was read). If an
+object delete or the item delete fails, the item stays and the same call can be repeated:
+`DeleteObject` of an already deleted key succeeds. An item left after its objects were deleted
+does not point at nothing silently: `assessment_get` and `report_url` answer 410 for a completed
+assessment whose object is missing, and the next `DELETE` removes it. Deleting the item first
+would lose the keys and orphan the objects.
+
+**Versioned buckets.** `DeleteObject` without a version adds a delete marker. The bucket lifecycle
+expires noncurrent versions after 1 day (`uploads_noncurrent_expiration_days`,
+`reports_noncurrent_expiration_days`), so the data itself is gone about a day after the delete,
+and the expired delete marker is removed later. No function gets `s3:DeleteObjectVersion`.
+
+**What it does not remove.** Result objects whose key never reached the item cannot be found
+without `s3:ListBucket`, which no function has; they expire with the `results/` lifecycle. They
+come from attempts that crashed after writing or lost the race (see above), and from an attempt
+still running when the expiry check moved the item from `QUEUED` to `EXPIRED`: the item is then
+deletable while that attempt still writes its `results/` objects. A file the browser uploads after
+the delete cannot happen, because every assessment is refused while its upload form is valid.
+CloudWatch logs keep their own retention and hold no file content. Tenant offboarding (every
+assessment of a tenant, the Cognito users) and the retention policy are not covered here.
+
+Logged: `assessment_deleted` with the assessment id and the correlation id; no keys, file names
+or content.
+
 ## Reading a result (CLAUDE.md rule 13)
 
 `assessment_get` returns cost figures only when the stored flag `customer_presentable` is exactly
@@ -161,6 +208,10 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 | `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. No `s3:GetObject`. (The boundary also allows `s3:GetObjectVersionTagging` there; the function does not need it.) | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
 | `assessment_get` | `GetItem` | none | `s3:GetObject` on `results/*` | `Decrypt` |
 | `report_url` | `GetItem` | none | `s3:GetObject` on `results/*` (signs the download, `HeadObject`) | `Decrypt` |
+| `assessment_delete` | `GetItem`, `DeleteItem` | `s3:DeleteObject` on `incoming/*` | `s3:DeleteObject` on `results/*` | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
+
+The permissions boundary allows `s3:DeleteObject` on exactly these two prefixes
+(`DeleteAssessmentObjects` in `infra/bootstrap/boundary.tf`).
 
 **The clean-tag deny must cover `s3:GetObjectVersion` as well as `s3:GetObject`.** A version-pinned
 read is authorised as `s3:GetObjectVersion`, so a deny written only for `s3:GetObject` would not
@@ -226,7 +277,7 @@ boto3 in the layer and add it to the runtime lockfile.
   deployment.
 - **Asynchronous processing** for files that take more than 25 seconds.
 - **Orphaned results** described above: they expire with the `results/` lifecycle (retention plus
-  margin), not sooner.
+  margin), not sooner, also when the assessment itself is deleted.
 - **Alarms.** Closed in code (pending deploy): `tenant_isolation_violation`, `object_version_unavailable` and
   `assessment_rejected` each have a metric filter and an alarm (see `docs/alarms.md`).
 - No Tracer or Metrics from Powertools; logging only.

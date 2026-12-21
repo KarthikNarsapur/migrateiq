@@ -67,6 +67,14 @@ locals {
       api         = true
       queue       = false
     }
+    # Deletes one assessment's item and the objects it names (G-DATA-6).
+    assessment_delete = {
+      handler     = "migrateiq.handlers.assessment_delete.handler"
+      memory_size = 1769
+      timeout     = 10
+      api         = true
+      queue       = false
+    }
     assessment_worker = {
       handler     = "migrateiq.handlers.assessment_worker.handler"
       memory_size = 1769

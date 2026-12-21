@@ -1,11 +1,11 @@
-import { describeError } from "../messages";
+import { describeError, type ErrorContext } from "../messages";
 
 export function ErrorNotice({
   error,
   context = "default",
 }: {
   readonly error: unknown;
-  readonly context?: "default" | "report";
+  readonly context?: ErrorContext;
 }) {
   const message = describeError(error, context);
   return (

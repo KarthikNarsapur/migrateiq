@@ -1,10 +1,10 @@
-# The five functions. Code comes from S3 (the packaging workflow, T2-4, builds
+# The six functions. Code comes from S3 (the packaging workflow, T2-4, builds
 # the zip and uploads it); environment variables carry configuration only.
 #
 # Not set, and why:
 # - Tracing: Lambda active tracing is on and each role has the two X-Ray write
-#   actions (iam.tf). Until the permissions boundary allows xray:PutTraceSegments
-#   and xray:PutTelemetryRecords (bootstrap), traces are dropped, nothing fails.
+#   actions (iam.tf); the permissions boundary allows them too
+#   (TracingRequiresWildcardResource), so traces are recorded.
 # - Reserved concurrency: only when var.reserved_concurrency names the function,
 #   because the apply role has no lambda:PutFunctionConcurrency yet.
 # - Dead-letter config, VPC, code signing, environment-variable CMK: not needed
@@ -79,7 +79,7 @@ resource "aws_lambda_function" "function" {
   depends_on = [aws_iam_role_policy.function]
 }
 
-# API Gateway may invoke the four API functions, from this API only.
+# API Gateway may invoke the API functions, from this API only.
 resource "aws_lambda_permission" "api" {
   for_each = local.api_routes
 
