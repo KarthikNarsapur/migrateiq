@@ -245,11 +245,12 @@ never see the tag.
   adds little on top of openpyxl.
 - Lambda CPU scales with memory (one full vCPU at about 1,769 MB), so start at 1,769 MB or more
   on arm64 and re-measure there. Do not size down on the strength of the memory figure.
-- **A file that cannot finish in 25 seconds can never complete.** The parse now stops itself at
-  the budget instead of overrunning it, but a stop leaves the assessment pending and a retry
-  repeats the same work. Since T1-3 the parse no longer runs behind API Gateway: `assessment_worker`
-  does it from the queue with a 240-second budget (`WORKER_BUDGET_SECONDS`) inside its
-  `worker_timeout_seconds` timeout (300 by default); see "Asynchronous processing" below.
+- **A file that cannot finish within the worker's 240-second budget can never complete.** Since
+  T1-3 the parse no longer runs behind API Gateway: `assessment_worker` does it from the queue with
+  a 240-second budget (`WORKER_BUDGET_SECONDS`) inside its `worker_timeout_seconds` timeout (300 by
+  default); see "Asynchronous processing" below. The parse stops itself at the budget instead of
+  overrunning it, but a stop leaves the assessment `QUEUED` and each redelivery repeats the same
+  work until the last delivery marks it `FAILED`.
 - Environment: `TABLE_NAME`, `UPLOAD_BUCKET`, `REPORTS_BUCKET`, `DATA_KMS_KEY_ARN`,
   `ALLOWED_ORIGIN` (one exact https origin). `backend/requirements-runtime.txt` is hash pinned
   and holds powertools, openpyxl, defusedxml, et-xmlfile and their two transitive dependencies
@@ -264,8 +265,11 @@ against the version pinned in `requirements-dev.txt`, so the deployed version ca
 botocore changes defaults (checksums, endpoint rules) between releases (G-SUP-1).
 
 Every function now reports what the runtime supplied. The first stdout logger created in a process
-(each handler's module-level `get_logger`, so once per cold start) writes one INFO record with the
-message `runtime_versions` and three version strings, nothing else:
+writes one INFO record, once per cold start, with the message `runtime_versions` and three version
+strings, nothing else. That first logger is whichever module-level `get_logger` call runs first on
+import: often a service's logger (for example `_logger` in `services/pricing_source.py`) rather than
+the handler's, so the record's `service` field may not be the handler's name. Identify the function
+by the log group, not by `service`:
 
 ```json
 {"message": "runtime_versions", "boto3_version": "1.x.y", "botocore_version": "1.x.y", "python_version": "3.12.z"}

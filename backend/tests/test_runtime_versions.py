@@ -58,7 +58,10 @@ def test_stdout_logger_reports_on_creation_only_once(
     assert [r["message"] for r in records] == ["runtime_versions"]
 
 
-def test_a_logger_with_its_own_stream_never_reports(fresh_process: None) -> None:
+def test_a_logger_with_its_own_stream_never_reports(
+    fresh_process: None, capsys: pytest.CaptureFixture[str]
+) -> None:
     capture = LogCapture()
     assert capture.records == []
+    assert capsys.readouterr().out == ""
     assert mlogging._runtime_versions_logged is False

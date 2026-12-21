@@ -5,9 +5,11 @@ secret-shaped substrings are masked, long strings are truncated and bytes are ne
 Logging the whole Lambda event (the Powertools log_event option) is forbidden because the event
 contains the Authorization header and the claims; use `log_request_summary` instead.
 
-Once per process (a Lambda cold start) the first stdout logger also writes one
+Once per process (a Lambda cold start) the first stdout logger created also writes one
 `runtime_versions` record with the boto3 and botocore versions the runtime supplies, so a drift
-from the tested pin in requirements-dev.txt is visible in the logs (G-SUP-1).
+from the tested pin in requirements-dev.txt is visible in the logs (G-SUP-1). That logger is
+whichever module-level `get_logger` runs first on import, often a service's rather than the
+handler's, so the record's `service` field may not name the handler.
 """
 
 from __future__ import annotations
@@ -121,7 +123,7 @@ def _module_version(name: str) -> str:
     """The `__version__` of an installed module, or "unknown". Never raises."""
     try:
         module = importlib.import_module(name)
-    except ImportError:
+    except Exception:  # any import failure: reporting must never stop a cold start
         return "unknown"
     version = getattr(module, "__version__", None)
     if isinstance(version, str) and _VERSION_PATTERN.fullmatch(version):
@@ -155,9 +157,10 @@ def log_runtime_versions_once(logger: Logger) -> bool:
 def get_logger(service: str, *, stream: IO[str] | None = None) -> Logger:
     """Create a JSON logger for `service` that redacts sensitive data.
 
-    A logger writing to stdout (every Lambda handler's module-level logger) reports the runtime
-    versions once per cold start. A logger given an explicit stream (tests, tools) does not, so it
-    only ever holds the records its caller writes.
+    The first logger writing to stdout in a process (a handler's or a service's module-level
+    logger, whichever is imported first) reports the runtime versions, once per cold start. A
+    logger given an explicit stream (tests, tools) does not, so it only ever holds the records its
+    caller writes.
     """
     logger = Logger(service=service, stream=stream, logger_formatter=RedactingFormatter())
     if stream is None:
