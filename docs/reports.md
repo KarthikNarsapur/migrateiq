@@ -69,6 +69,15 @@ Plan rates outside the Price List API; they are not included), alongside the cou
 without a rate. Stored results from earlier runs are treated the same way when that count is
 above zero.
 
+**Totals add up.** The TCO totals are the sum of the per-server On-Demand lines as stored and
+shown (each rounded half up to cents), so the sizing table's column adds up to the total to the
+cent. The result's `tco` also carries `servers_licence_not_priced` (Red Hat, SUSE or SQL Server
+licence premium not in the figure) and `servers_os_unrecognised` (priced as Linux); those servers
+have `low` confidence and make `low_confidence` true. Both counts are rows of the summary table
+(blank for results stored before they existed), the readiness findings count each note, and
+the disclaimer names Red Hat, SUSE, SQL Server and Oracle Database licences.
+Sizing rules: `docs/sizing-rules.md`.
+
 **Figures.** Amounts are validated as `Decimal`: finite, magnitude below 10^15, no finer than
 10^-20, at most 40 characters of plain digits (an `E` exponent is allowed because
 `Decimal.normalize()` writes 10 as `1E+1`). Capacities (vCPU, GiB) are rounded half-up to two

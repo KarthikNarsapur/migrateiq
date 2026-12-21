@@ -273,6 +273,29 @@ class TestCsv:
         assert values["Totals exclude servers that could not be sized"] == "yes"
         assert values["Current monthly cost"] == "1000.00 USD"
 
+    def test_licence_and_os_counts_are_in_the_summary(self) -> None:
+        servers = [server_doc("a", notes=["database_licence_not_priced"])]
+        doc = document(servers, servers_licence_not_priced=4, servers_os_unrecognised=2)
+        cells = csv_cells(build_csv(doc, generated_at=GENERATED_AT))
+        values = {row[0]: row[1] for row in cells if len(row) == 2}
+        assert values["Servers with a licence not priced"] == "4"
+        assert values["Servers with an unrecognised operating system"] == "2"
+        assert (
+            values["SQL Server or Oracle Database licence not included (detected from the VM name)"]
+            == "1"
+        )
+
+    def test_older_results_without_the_counts_still_build(self) -> None:
+        cells = csv_cells(build_csv(document(), generated_at=GENERATED_AT))
+        values = {row[0]: row[1] for row in cells if len(row) == 2}
+        assert values["Servers with a licence not priced"] == ""
+
+    def test_the_disclaimer_names_oracle_and_no_stale_note_text_remains(self) -> None:
+        from migrateiq.core import report
+
+        assert "Oracle Database" in report.DISCLAIMER
+        assert "family_fallback" not in report.NOTE_TEXT
+
     def test_output_is_deterministic(self) -> None:
         doc = document()
         assert build_csv(doc, generated_at=GENERATED_AT) == build_csv(

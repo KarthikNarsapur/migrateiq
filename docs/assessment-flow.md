@@ -60,7 +60,9 @@ the same permission, so the handler never calls HeadObject.
 5. `GetObject` with that exact `VersionId`. The response must name the same version. Then
    `ContentLength` and `ContentType` are checked on the response **before** the body is touched
    (a mismatch is REJECTED, body closed unread), and at most `limit + 1` bytes are read.
-6. Parse, size, compute TCO, write the result, then the conditional transition.
+6. Parse, size, compute TCO, write the result, then the conditional transition. Sizing picks the
+   cheapest current-generation type that covers the requirement and the totals are the sum of the
+   per-server lines (rules in `docs/sizing-rules.md`).
 
 A version uploaded after step 1 is never read: the read is pinned to the version the tag
 describes.

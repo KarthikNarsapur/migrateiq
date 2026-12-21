@@ -95,7 +95,7 @@ class TestSizingFromUtilisationNotAllocation:
         result = size_server(server(8, 32, 1, 1), provider)  # 1% is treated as 10%
         assert result.required_vcpu == Decimal("1")
         assert result.required_memory_gb == Decimal("4")
-        assert result.instance_type == "m.large"
+        assert result.instance_type == "c.large"  # 2 / 4 at 0.080 beats m.large at 0.096
 
     def test_never_sized_above_the_allocation(self, provider: StaticProvider) -> None:
         result = size_server(server(4, 16, 100, 100), provider)  # 100% x headroom would be 5 / 20
@@ -190,20 +190,21 @@ class TestSizedOnAllocatedCapacityFlag:
 
 
 class TestFamilyRulesTable:
-    """Ratio of required memory to required vCPU picks the family. See docs/sizing-rules.md."""
+    """The cheapest instance that covers both requirements wins, whatever its family.
+    See docs/sizing-rules.md. Stub rates per vCPU-hour: compute 0.040, general 0.048,
+    memory 0.063, high memory 0.150."""
 
     @pytest.mark.parametrize(
         ("vcpu", "memory", "category", "expected"),
         [
-            (4, 8, Category.COMPUTE, "c.xlarge"),
-            (4, 12, Category.COMPUTE, "c.2xlarge"),  # ratio exactly 3.0 is compute
-            (4, 12.04, Category.GENERAL, "m.xlarge"),  # just over 3.0 is general
+            (4, 8, Category.COMPUTE, "c.xlarge"),  # 0.160
+            (4, 12, Category.GENERAL, "m.xlarge"),  # 0.192, not c.2xlarge at 0.320
             (4, 16, Category.GENERAL, "m.xlarge"),
-            (4, 24, Category.GENERAL, "m.2xlarge"),  # ratio exactly 6.0 is general
-            (4, 24.04, Category.MEMORY, "r.xlarge"),  # just over 6.0 is memory
+            (4, 24, Category.MEMORY, "r.xlarge"),  # 0.252, not m.2xlarge at 0.384
             (4, 32, Category.MEMORY, "r.xlarge"),
-            (4, 48, Category.MEMORY, "r.2xlarge"),  # ratio exactly 12.0 is memory
-            (4, 48.04, Category.HIGH_MEMORY, "x.xlarge"),  # just over 12.0 is high memory
+            (4, 48, Category.MEMORY, "r.2xlarge"),  # 0.504, not x.xlarge at 0.600
+            (4, 64, Category.MEMORY, "r.2xlarge"),
+            (4, 64.04, Category.HIGH_MEMORY, "x.xlarge"),  # 0.600, not r.4xlarge at 1.008
             (4, 128, Category.HIGH_MEMORY, "x.xlarge"),
         ],
     )
@@ -214,14 +215,10 @@ class TestFamilyRulesTable:
         assert result.category is category
         assert result.instance_type == expected
 
-    def test_falls_back_to_the_next_family_when_the_preferred_one_is_too_small(
-        self, provider: StaticProvider
-    ) -> None:
-        result = size_server(
-            server(32, 64, None, None), provider
-        )  # compute family stops at 16 vCPU
+    def test_a_family_too_small_is_simply_not_a_candidate(self, provider: StaticProvider) -> None:
+        result = size_server(server(32, 64, None, None), provider)  # compute stops at 16 vCPU
         assert result.instance_type == "m.8xlarge"
-        assert "family_fallback" in result.notes
+        assert "family_fallback" not in result.notes
 
     def test_nothing_fits(self, provider: StaticProvider) -> None:
         result = size_server(server(512, 512, None, None), provider)
@@ -234,17 +231,17 @@ class TestFamilyRulesTable:
         self, provider: StaticProvider
     ) -> None:
         light = {"cpu": 15, "memory": 25}
-        assert (
-            pick(server(4, 16, **light, environment=Environment.DEVELOPMENT), provider) == "t.large"
-        )
-        assert pick(server(4, 16, **light, environment=Environment.TEST), provider) == "t.large"
-        assert (
-            pick(server(4, 16, **light, environment=Environment.PRODUCTION), provider) == "r.large"
-        )
-        assert pick(server(4, 16, **light, environment=Environment.STAGING), provider) == "r.large"
-        assert (
-            pick(server(4, 16, **light, environment=Environment.UNSPECIFIED), provider) == "r.large"
-        )
+        # Needs 0.75 vCPU / 5 GiB; sustained 0.6 vCPU fits t3.large's 2 x 30% baseline.
+        development = server(4, 16, **light, environment=Environment.DEVELOPMENT)
+        assert pick(development, provider) == "t3.large"
+        assert pick(server(4, 16, **light, environment=Environment.TEST), provider) == "t3.large"
+        for environment in (
+            Environment.PRODUCTION,
+            Environment.STAGING,
+            Environment.UNSPECIFIED,
+            Environment.DR,
+        ):
+            assert pick(server(4, 16, **light, environment=environment), provider) == "m.large"
 
     def test_burstable_needs_known_low_cpu(self, provider: StaticProvider) -> None:
         busy = server(4, 16, 25, 25, environment=Environment.DEVELOPMENT)
