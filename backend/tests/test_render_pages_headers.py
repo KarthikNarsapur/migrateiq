@@ -194,3 +194,12 @@ def test_cli_fails_without_writing_on_a_bad_config(
     assert mod.main(["--config", str(config), "--out-dir", str(tmp_path / "out")]) == 1
     assert not (tmp_path / "out").exists()
     assert "evil" not in capsys.readouterr().err
+
+
+def test_the_pages_default_wildcard_cors_header_is_removed() -> None:
+    """Rule 10: CORS only for the app domain. Pages adds `Access-Control-Allow-Origin: *`."""
+    text = _headers()
+    catch_all = text.split("\n/", 1)[0]
+    # Cloudflare Pages detaches a default header with a `! Name` line under a rule.
+    assert "  ! Access-Control-Allow-Origin" in catch_all.splitlines()
+    assert "Access-Control-Allow-Origin:" not in text
