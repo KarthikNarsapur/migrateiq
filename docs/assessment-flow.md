@@ -247,8 +247,9 @@ never see the tag.
   on arm64 and re-measure there. Do not size down on the strength of the memory figure.
 - **A file that cannot finish in 25 seconds can never complete.** The parse now stops itself at
   the budget instead of overrunning it, but a stop leaves the assessment pending and a retry
-  repeats the same work. Large workbooks on a slow Lambda need asynchronous processing (a Step
-  Functions state machine, as CLAUDE.md's stack implies) before this is production ready.
+  repeats the same work. Since T1-3 the parse no longer runs behind API Gateway: `assessment_worker`
+  does it from the queue with a 240-second budget (`WORKER_BUDGET_SECONDS`) inside its
+  `worker_timeout_seconds` timeout (300 by default); see "Asynchronous processing" below.
 - Environment: `TABLE_NAME`, `UPLOAD_BUCKET`, `REPORTS_BUCKET`, `DATA_KMS_KEY_ARN`,
   `ALLOWED_ORIGIN` (one exact https origin). `backend/requirements-runtime.txt` is hash pinned
   and holds powertools, openpyxl, defusedxml, et-xmlfile and their two transitive dependencies
@@ -260,9 +261,35 @@ never see the tag.
 
 boto3 is not in `requirements-runtime.txt`; the Lambda runtime supplies its own. The tests run
 against the version pinned in `requirements-dev.txt`, so the deployed version can differ, and
-botocore changes defaults (checksums, endpoint rules) between releases. Before relying on a
-runtime, print its `boto3.__version__` in a smoke test and compare it with the dev pin, or package
-boto3 in the layer and add it to the runtime lockfile.
+botocore changes defaults (checksums, endpoint rules) between releases (G-SUP-1).
+
+Every function now reports what the runtime supplied. The first stdout logger created in a process
+(each handler's module-level `get_logger`, so once per cold start) writes one INFO record with the
+message `runtime_versions` and three version strings, nothing else:
+
+```json
+{"message": "runtime_versions", "boto3_version": "1.x.y", "botocore_version": "1.x.y", "python_version": "3.12.z"}
+```
+
+A module that cannot be imported reads `unknown`. Loggers given an explicit stream (tests) do not
+write it. To compare with the tested pin:
+
+1. Read the pin: `grep -E '^(boto3|botocore)==' backend/requirements-dev.txt`.
+2. Find the deployed values in CloudWatch Logs Insights over the function log groups
+   (`/aws/lambda/migrateiq-dev-*`):
+
+   ```
+   fields @timestamp, @log, boto3_version, botocore_version, python_version
+   | filter message = "runtime_versions"
+   | stats latest(boto3_version) as boto3, latest(botocore_version) as botocore by @log
+   ```
+
+3. A different major or minor version than the pin is drift: run the backend tests against the
+   runtime's version (install it in a scratch virtual environment) before relying on that runtime,
+   or package boto3 in the Lambda package and add it to the runtime lockfile.
+
+This makes drift visible; it does not stop it. Nothing alarms on it and the comparison is manual,
+so G-SUP-1 stays open (partially addressed).
 
 ## Open gaps
 
@@ -273,14 +300,18 @@ boto3 in the layer and add it to the runtime lockfile.
   confirmation. Uploads under `incoming/` expire after 7 days (see `infra/modules/storage`).
 - **Rate limiting.** No per-tenant quota on creating assessments or calling start. Needs API
   Gateway usage plans and a cap on pending assessments per tenant.
-- **Pricing provider.** The AWS Price List provider does not exist, so nothing can complete in a
-  deployment.
-- **Asynchronous processing** for files that take more than 25 seconds.
+- **Price snapshot refresh.** The sealed AWS Price List snapshot (T1-1,
+  `backend/src/migrateiq/core/price_snapshot.json`) is refused 35 days after it was generated, and
+  refreshing it is a manual script run (G-PRC-3 in `docs/ftr/gaps.md`).
 - **Orphaned results** described above: they expire with the `results/` lifecycle (retention plus
   margin), not sooner, also when the assessment itself is deleted.
-- **Alarms.** Closed in code (pending deploy): `tenant_isolation_violation`, `object_version_unavailable` and
-  `assessment_rejected` each have a metric filter and an alarm (see `docs/alarms.md`).
-- No Tracer or Metrics from Powertools; logging only.
+- **boto3 drift** (G-SUP-1): reported per cold start, compared by hand (section "boto3 drift").
+- No Tracer or Metrics from Powertools; logging only (Lambda active tracing is on in
+  `infra/modules/api`).
+
+Closed and no longer listed here: the pricing provider (T1-1), asynchronous processing (T1-3,
+below) and the `tenant_isolation_violation`, `object_version_unavailable` and `assessment_rejected`
+alarms (metric filters and alarms in `infra/modules/alarms`, see `docs/alarms.md`).
 
 ## Asynchronous processing (T1-3)
 
