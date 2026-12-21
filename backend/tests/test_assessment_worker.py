@@ -582,6 +582,9 @@ class TestProcessing:
         item = item_of(api_env, "tenant-a", assessment)
         assert item["summary"]["servers_sized_on_allocated"] == 2
         assert item["summary"]["low_confidence"] is True
+        # rvtools_row defaults to Red Hat: the licence premium is not priced and is counted.
+        assert item["summary"]["servers_licence_not_priced"] == 2
+        assert item["summary"]["servers_os_unrecognised"] == 0
 
     @pytest.mark.parametrize(
         ("content", "content_type", "expected"),

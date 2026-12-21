@@ -58,6 +58,8 @@ const SUMMARY_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["Servers priced", "servers_priced"],
   ["Servers not sized", "servers_unsized"],
   ["Sized on allocated capacity", "servers_sized_on_allocated"],
+  ["Licence not priced (Red Hat, SUSE, SQL Server, Oracle)", "servers_licence_not_priced"],
+  ["Operating system not recognised", "servers_os_unrecognised"],
   ["Low confidence", "low_confidence"],
   ["Servers without a Savings Plan rate", "servers_without_sp_rate"],
   ["Complete", "is_complete"],

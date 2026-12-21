@@ -45,9 +45,15 @@ data modules in dev, the uploads bucket scan policy, the scan role, the API Gate
 Done and merged in code: parser, sizing, TCO core, the three handlers (`upload_url`, `assessment_start`,
 `assessment_get`), services, hash-pinned runtime requirements.
 Since merged in code: pricing provider (T1-1), RVTools headers (T1-2), async processing (T1-3),
-reports (T1-4, `docs/reports.md`), scan module (T2-1), bootstrap widening (T2-2), API module (T2-3),
-web hosting (T2-5), alarms (T2-6). Not built: frontend, packaging and deploy, lifecycle rules, the
-end-to-end runbook, FTR evidence.
+reports (T1-4, `docs/reports.md`), frontend (T1-5), FTR evidence pack (T1-6, `docs/ftr/`), scan module
+(T2-1), bootstrap widening (T2-2), API module (T2-3), packaging and the dev deploy workflow (T2-4),
+web hosting (T2-5; dev is served from Cloudflare Pages, CloudFront is gated off), alarms (T2-6, with
+the alarm email subscription), lifecycle rules (T2-7), the end-to-end runbook (T2-8,
+`docs/runbooks/e2e-dev.md`), self sign-up (`docs/self-signup.md`) and assessment deletion. A sealed
+AWS Price List snapshot for `ap-south-1` is committed (`backend/src/migrateiq/core/price_snapshot.json`),
+so `assessment_start` no longer returns 503 for want of a provider while the snapshot is in date.
+Deployed: `main` deploys to dev through GitHub Actions. Not done: the end-to-end runbook has been run
+against dev only in part (G-PEND-4 in `docs/ftr/gaps.md`); open gaps are listed in `docs/ftr/gaps.md`.
 
 ## 4. Work items
 
@@ -170,6 +176,13 @@ T2-4 after T2-3     T2-8 last (needs everything)  T1-6 can run any time, finalis
 Per-tenant rate limiting and quotas, an alarm target that someone reads, a separate prod account with its
 own boundary, a `kms:EncryptionContext:aws:s3:arn` condition on the data key policy, the GuardDuty maximum
 object size and plan ARN format (verify), and Mumbai pricing coverage in the snapshot.
+
+Current state of each (details and ids in `docs/ftr/gaps.md`): per-tenant rate limiting and quotas are
+not built (G-API-1); the alarm email subscription exists and is confirmed, but nobody is named as on
+call (G-LOG-4); there is no prod account (G-ACC-1); the data key policy has no encryption context
+condition (G-ENC-4); the GuardDuty size limit and plan ARN format are unverified (G-SCAN-1, G-SCAN-2);
+the snapshot covers `ap-south-1` with recorded coverage gaps, and coverage of real inventories is
+unverified (G-PRC-2).
 
 ## 8. Definition of done
 

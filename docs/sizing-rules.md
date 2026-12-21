@@ -42,39 +42,72 @@ For each of vCPU and memory:
   display only (`_without_snapshot_utilisation` in `sizing.py`). Use the CSV template to supply
   peak utilisation that drives right-sizing.
 
-## Family
+## Instance choice
 
-The ratio is required memory in GB divided by required vCPU.
+The cheapest current-generation instance that covers both the required vCPU and the required
+memory is chosen, across the compute, general purpose, memory optimised and high memory families.
+Ties go to the lowest instance name. AWS families are about 2, 4 and 8 GiB per vCPU, so a fixed
+ratio-to-family table over-costs common shapes (a 4 vCPU / 12 GiB VM on an 8 vCPU compute type
+instead of a 4 vCPU / 16 GiB general purpose one: about 70% more in ap-south-1). The family the
+result lands in is reported as `category`; there is no `family_fallback` note any more.
 
-| Ratio | Family |
-|-------|--------|
-| 3.0 or less | Compute optimised |
-| above 3.0, up to 6.0 | General purpose |
-| above 6.0, up to 12.0 | Memory optimised |
-| above 12.0 | High memory |
+- Previous-generation families are never recommended, even when priced: `c4`, `m4`, `r3`, `r4`,
+  `t2`, `x1`, `x1e` (`PREVIOUS_GENERATION_FAMILIES` in `core/sizing.py`).
+- Flex types (`*-flex`, for example `m7i-flex`) cannot sustain full CPU all the time. By owner
+  decision (2026-12-21) they are recommended only for development and test servers.
+- If no instance is large enough the server is `no_fit` and the notes say
+  `exceeds_largest_instance`. In the current snapshot the largest is 896 vCPU / 16,384 GiB.
 
-Burstable instances are tried first for development and test servers whose known CPU utilisation
-is 20% or less. Servers with unknown CPU utilisation are never sized as burstable.
+### Burstable
 
-Within a family the cheapest instance that covers both requirements is chosen. Ties go to the
-lowest instance name. If the family has nothing large enough, the next family in the order
-compute, general purpose, memory, high memory is tried, and the result notes `family_fallback`.
-If no instance is large enough the server is `no_fit` and the notes say
-`exceeds_largest_instance`.
+Burstable instances are candidates only for development and test servers whose known CPU
+utilisation is 20% or less, and only on a type whose published baseline covers the measured load:
+
+    allocated vCPU x max(utilisation, floor) <= instance vCPU x baseline per vCPU
+
+| Size | nano | micro | small | medium | large | xlarge | 2xlarge |
+|------|------|-------|-------|--------|-------|--------|---------|
+| Baseline per vCPU (`t3`, `t3a`, `t4g`) | 5% | 10% | 20% | 20% | 30% | 40% | 40% |
+
+Above the baseline, unlimited mode bills surplus CPU credits that the On-Demand rate does not
+include, so such a type would under-cost. Burstable families without a known baseline (for
+example `t8i`) are not used. Servers with unknown CPU utilisation are never sized as burstable.
+A burstable result carries `burstable_for_light_non_production`.
 
 ## Architecture and operating system
 
 - x86 only by default. With `prefer_graviton` set, Arm instances are allowed for recognised Linux
-  only. Windows and unrecognised operating systems stay on x86.
-- Windows is priced licence included.
-- Red Hat and SUSE licence premiums and SQL Server licences are not priced. The result carries
-  `os_licence_not_priced` or `sql_licence_not_priced`.
-- An unrecognised operating system is priced as Linux and carries `os_unrecognised`.
+  only. Windows and unrecognised operating systems stay on x86 (the snapshot also has no Windows
+  price for any Graviton type).
+- Windows is priced licence included (Windows Server).
+- Red Hat and SUSE licence premiums and SQL Server licences are not priced: the snapshot holds
+  only `Linux` and `Windows` prices. The result carries `os_licence_not_priced` or
+  `sql_licence_not_priced`, its confidence is `low`, and the TCO counts it in
+  `servers_licence_not_priced`. The figure is right for bring-your-own-licence and understates
+  licence-included.
+- RVTools reports only the guest OS, so a SQL Server or Oracle Database VM looks like plain
+  Windows or Linux. The VM name is checked token by token (case-insensitive):
+  - a token containing `sql` (`MSSQL`, `SQL01`, `SQLPROD01`, `PRODSQL01`, `WEBSQL`, `SQLSRV`)
+    marks SQL Server, unless it names a free engine (`sqlite`, `mysql`, `postgresql`, `pgsql`,
+    `nosql`, also inside a longer token such as `prodmysql01`);
+  - a token starting `oracle` or `oradb` marks Oracle Database. Where it may just be the Oracle
+    Linux OS (the guest OS is Oracle Linux, the token starts `oraclelinux`, or the next token is
+    `linux`) another token must be a database marker: `rac`, `db`, `db` plus digits, `oradb...`,
+    `database`, `dbs...`, or `ora` plus digits. So `PROD-ORACLE-RAC-01` on Oracle Linux and
+    `oracle-linux-db-01` are flagged; `oraclelinux-web-01` and `oracle-linux-app-02` are not.
+
+  A match adds `database_licence_not_priced`, `low` confidence and a count in
+  `servers_licence_not_priced`. It never changes the price. Annotation and folder text would be
+  a better signal but the parser does not carry them.
+- An unrecognised operating system is priced as Linux, carries `os_unrecognised`, has `low`
+  confidence and is counted in `servers_os_unrecognised`.
 - A server whose fitting instances have no price for its operating system is `unpriced`.
 
 ## Storage
 
-Storage is the provisioned size at the gp3 rate per GB-month. Disk utilisation is not collected.
+Storage is the provisioned size, rounded up to whole GiB (EBS volumes are provisioned in whole
+GiB), at the gp3 rate per GiB-month. Disk utilisation is not collected. The inventory carries only
+the total of a VM's disks, so per-volume rounding and minimum volume sizes are not applied.
 
 ## Hours
 
@@ -93,7 +126,9 @@ A month is 730 hours.
   in `savings_plan_unavailable_reason`); an on-demand number is never shown as a Savings Plan one.
   `servers_without_sp_rate` still counts the servers without a rate. Results stored before this
   change are suppressed on read when that count is above zero.
-- Totals are summed unrounded, then rounded half up to cents once.
+- Each server's line (compute + storage) is rounded half up to cents, as the result and the
+  reports show it, and the totals are the sum of those lines, so the per-server column adds up to
+  the total to the cent.
 - Savings = current - AWS, from the rounded figures. A negative value means AWS costs more.
   Percentages and annual figures are derived from the rounded figures and are `None` when the
   current cost is zero.
@@ -101,6 +136,9 @@ A month is 730 hours.
   `is_complete` is false.
 - `servers_sized_on_allocated` and `low_confidence_share_pct` show how much of the AWS figure
   rests on servers sized from allocated capacity.
+- `low_confidence` is true when any server is sized on allocated capacity, or when any priced
+  server has `low` confidence (a licence premium not priced, or an unrecognised operating system).
+  An unsized server's licence note does not count, because it is not in the total.
 
 ## Input limits (inventory parsing)
 
