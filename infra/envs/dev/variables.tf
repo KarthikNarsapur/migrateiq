@@ -28,7 +28,7 @@ variable "allowed_origin" {
 }
 
 variable "enable_cloudfront" {
-  description = "Create the CloudFront distribution for the web app and what depends on it (module.web). Off until AWS has verified the account; the app is then served from the origin in web_app_origin (Cloudflare Pages, docs/web-hosting.md). Every other web resource exists either way."
+  description = "Create the CloudFront distribution for the web app and everything only it uses (module.web: the web bucket, its KMS key and the CloudFront-scope web ACL). Off until AWS has verified the account; the app is then served from the origin in web_app_origin (Cloudflare Pages, docs/web-hosting.md) and those resources do not exist. Only the free origin access control and response headers policy exist either way."
   type        = bool
   default     = false
 }

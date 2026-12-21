@@ -9,7 +9,7 @@ built, tested and switched off until AWS verifies the account.
 | Switch | `WEB_HOSTING` unset or `cloudflare-pages` | repository variable `WEB_HOSTING=cloudfront` |
 | Published by | `publish-web` job (wrangler) | `deploy` job (`aws s3 sync`, invalidation) |
 | Headers | `_headers` file from `scripts/render_pages_headers.py` | CloudFront response headers policy |
-| Edge WAF, rate limit | none (see gaps) | AWS WAF web ACL (already created, us-east-1) |
+| Edge WAF, rate limit | none (see gaps) | AWS WAF web ACL (us-east-1, created with the distribution) |
 
 Why Pages and not S3 behind Cloudflare: CloudFront's private-origin access (OAC) does not work with Cloudflare, and
 CLAUDE.md rule 8 forbids a public bucket. Pages stores the static files itself.
@@ -18,24 +18,46 @@ CLAUDE.md rule 8 forbids a public bucket. Pages stores the static files itself.
 
 Two layers, both default to Pages and off for CloudFront:
 
-- Terraform: `enable_cloudfront` (module `web` and `infra/envs/dev`, default `false`). It gates only
-  `aws_cloudfront_distribution.web` (a `count`) and what needs the distribution: the `AllowCloudFrontReadOnly`
-  statement of the bucket policy and the `AllowCloudFrontToDecrypt` statement of the key policy (both `dynamic`
-  blocks), and the distribution outputs (`null` while off). Everything that already exists in state keeps its
-  address and is untouched: the bucket and its settings, the origin access control, the response headers policy and the
-  us-east-1 web ACL. No `moved` block, no destroy. The KMS key, its alias, the bucket's SSE-KMS configuration and
-  the bucket policy (the TLS deny) are not gated: they were never created because they waited for the distribution, and
-  they now exist with or without it.
+- Terraform: `enable_cloudfront` (module `web` and `infra/envs/dev`, default `false`). It gates the distribution and
+  everything that costs money and is used only by it, all with `count`: `aws_cloudfront_distribution.web`, the web
+  bucket and every setting on it (public access block, ownership controls, versioning, SSE-KMS, access logging,
+  lifecycle, bucket policy), the bucket's KMS key and alias, and the CloudFront-scope web ACL in us-east-1. The two
+  policy documents (bucket and key) are gated with them, so their CloudFront statements are plain statements again.
+  The outputs for gated resources are `null` while it is off. The origin access control and the response headers
+  policy are free and stay ungated, so they never churn. `infra/modules/web/moved.tf` maps each formerly ungated
+  resource to instance `[0]`: with the switch on, nothing is renamed or replaced.
 - Workflows: the repository variable `WEB_HOSTING` (`cloudflare-pages`, the default, or `cloudfront`) makes
   `deploy-dev.yml` and `terraform-plan.yml` pass `-var=enable_cloudfront=true` and makes the `deploy` job publish to S3
   instead of handing a bundle to `publish-web`.
 
 To move to CloudFront after AWS verifies the account: set `WEB_HOSTING=cloudfront` (and leave `WEB_APP_ORIGIN` empty),
-merge nothing else, and run the dev deploy twice. The first creates the distribution and the S3 content; the API CORS
+merge nothing else, and run the dev deploy twice. The first creates the bucket, its key, the web ACL, the distribution
+and the S3 content; the API CORS
 origin cannot be wired to the distribution inside Terraform without a dependency cycle (the web CSP needs the API
 origin), so the second deploy reads the origin from state and applies it. Nothing in Cloudflare or the old web
-resources is deleted by the switch. Switching back is the same in reverse; Terraform would then destroy the
-distribution, which is a deliberate step the owner approves.
+resources is deleted by the switch. Switching back is the same in reverse; Terraform then destroys the distribution,
+the bucket, its key (scheduled for deletion, 30-day window) and the web ACL, which is a deliberate step the owner
+approves. No resource sets `force_destroy`, so the bucket (versioned) must be emptied by a person, every object version
+and delete marker, before that deploy, or its destroy fails.
+
+## What exists in each mode, and what it costs
+
+| Resource (module `web`) | `enable_cloudfront = false` (dev now) | `true` | Cost (approximate, list prices) |
+|---|---|---|---|
+| Origin access control, response headers policy | yes | yes | free |
+| CloudFront distribution | no | yes | per request and per GB |
+| Web bucket and its settings and policy | no | yes | storage and requests (small) |
+| KMS key `alias/<prefix>-web` | no | yes | about 1 USD a month, plus requests |
+| WAF web ACL (CLOUDFRONT scope, us-east-1), 4 rules | no | yes | about 5 USD a month per ACL plus 1 USD per rule (about 9 USD a month), plus requests |
+
+Before this gate the bucket, key and web ACL existed in dev with no distribution in front of them, so they protected
+nothing and cost about 10 USD a month of a 15 USD budget. The first dev deploy with the gate destroys them (the plan
+should list up to 11 gated `module.web` resources as destroys and nothing else; a resource that was never created
+simply does not appear). The alias destroy needs `kms:DeleteAlias` on the key in the apply role's `ManageTaggedKeys`,
+so this change must merge only after that bootstrap change is applied; otherwise the deploy fails with AccessDenied
+on the alias and the key stays billed. The storage module's log bucket policy still names the web bucket
+as a log source; that is free, and keeps the switch back a single deploy.
+
 
 ## `web_app_origin`: where the browser loads the app from
 
@@ -131,7 +153,7 @@ the `/*` rule detaches it with `! Access-Control-Allow-Origin` (found by the liv
 Module: `infra/modules/web`, wired into `infra/envs/dev`. With `enable_cloudfront` it serves the React build from a
 private S3 bucket through CloudFront.
 
-### What the module creates
+### What the module creates (with `enable_cloudfront = true`)
 
 - Private web bucket `migrateiq-dev-web-<account>-<region>`: Block Public Access, SSE-KMS with its own
   customer managed key, versioning, access logs to the storage module's log bucket (prefix `web/`), and a
@@ -145,7 +167,7 @@ private S3 bucket through CloudFront.
 
 ### Who uploads the build
 
-Terraform creates the empty bucket only. The deploy workflow (T2-4) builds `frontend/`, uploads `dist/` to the
+Terraform creates the empty bucket only (and only with `enable_cloudfront`). The deploy workflow (T2-4) builds `frontend/`, uploads `dist/` to the
 bucket named by the `web_bucket_name` output (its role needs `kms:GenerateDataKey` on the web key, output
 `kms_key_arn` of the module) and invalidates the distribution named by `web_distribution_id`.
 

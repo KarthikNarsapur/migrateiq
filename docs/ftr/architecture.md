@@ -28,7 +28,7 @@ flowchart LR
 
   subgraph TB1["TB1 AWS edge"]
     CF["CloudFront + OAC (off in dev)<br/>response headers policy"]
-    WAFW["WAF (CLOUDFRONT scope, us-east-1)<br/>attached to nothing while CloudFront is off"]
+    WAFW["WAF (CLOUDFRONT scope, us-east-1)<br/>not created while CloudFront is off"]
     APIGW["API Gateway REST (REGIONAL)<br/>Cognito ID-token authorizer<br/>request validation, throttling"]
     WAFA["WAF (REGIONAL)"]
     COG["Cognito user pool<br/>MFA ON (TOTP), self sign-up"]
@@ -46,7 +46,7 @@ flowchart LR
   end
 
   subgraph TB3["TB3 Workload account: data"]
-    S3W["S3 web bucket (KMS)"]
+    S3W["S3 web bucket (KMS)<br/>not created while CloudFront is off"]
     S3U["S3 uploads bucket<br/>incoming/&lt;tenant&gt;/... (KMS, versioned)"]
     S3R["S3 reports bucket<br/>results/&lt;tenant&gt;/... (KMS)"]
     S3L["S3 access-log bucket (SSE-S3)"]
@@ -95,7 +95,7 @@ flowchart LR
   S3U & S3R & S3W --> S3L
   GH --> PLAN & APPLY --> STATE
   classDef off stroke-dasharray: 5 5,color:#666
-  class CF,WAFW off
+  class CF,WAFW,S3W off
   GH -- "package, sha256 checked" --> S3A
   S3A --> L1 & L2 & L3 & L4 & W & PTG
   GH -- "publish job, no AWS credentials" --> CFP
@@ -107,8 +107,8 @@ Where each component is defined:
 |---|---|
 | CloudFront (count-gated, off), OAC, response headers policy | `infra/modules/web/cloudfront.tf` |
 | Security headers, one source for both hosts | `infra/modules/web/security_headers.json`, `scripts/render_pages_headers.py` |
-| WAF for CloudFront (attached to nothing while CloudFront is off) | `infra/modules/web/waf.tf` |
-| Web bucket and its key (not the dev host) | `infra/modules/web/main.tf` |
+| WAF for CloudFront (not created while CloudFront is off) | `infra/modules/web/waf.tf` |
+| Web bucket and its key (not created while CloudFront is off; not the dev host) | `infra/modules/web/main.tf` |
 | Cloudflare Pages publishing and runtime config | `.github/workflows/deploy-dev.yml`, `scripts/validate_frontend_config.py`, `docs/web-hosting.md` |
 | Frontend | `frontend/src/auth/tokenStore.ts`, `frontend/src/auth/oauth.ts`, `frontend/src/api/client.ts` |
 | Sign-up trigger (Pre Token Generation Lambda, role, log group) | `infra/modules/auth/pre_token.tf`, `backend/src/migrateiq/handlers/pre_token_generation.py`, `backend/src/migrateiq/common/cognito_trigger.py` |
