@@ -26,7 +26,7 @@ PACK_FILES = ("README.md", "architecture.md", "controls.md", "gaps.md")
 EVIDENCE_DIR = FTR / "evidence"
 E2E_EVIDENCE = "docs/ftr/evidence/e2e-dev-2026-12-21.md"
 # Gaps closed only by a person observing the running account, recorded in E2E_EVIDENCE.
-CLOSED_BY_LIVE_OBSERVATION = ("G-LOG-3", "G-LOG-7", "G-SCAN-3", "G-AUTH-5")
+CLOSED_BY_LIVE_OBSERVATION = ("G-LOG-3", "G-LOG-7", "G-SCAN-3", "G-AUTH-5", "G-HOST-5")
 
 PATH_PREFIXES = ("infra/", "backend/", "frontend/", "docs/", ".github/", "scripts/", ".claude/")
 ROOT_FILES = ("README.md", "SECURITY.md", "CLAUDE.md")
@@ -40,8 +40,8 @@ BARE_TEST = re.compile(r"^test_[a-z0-9_]+$")
 # pack must keep every one of them as "Needs human evidence" and must not count them as met.
 HUMAN_EVIDENCE_CONTROLS = 12
 STATUS_COUNTS = {
-    "Met": 50,
-    "Partially met": 20,
+    "Met": 48,
+    "Partially met": 22,
     "Gap": 15,
     "Needs human evidence": HUMAN_EVIDENCE_CONTROLS,
     "Not applicable": 1,
@@ -275,7 +275,7 @@ def test_the_end_to_end_run_stays_an_open_gap_until_a_person_has_done_it() -> No
     assert "docs/runbooks/e2e-dev.md" in open_part
     assert E2E_EVIDENCE in open_part
     # The steps not yet run are still named, so the gap cannot be silently emptied.
-    for step in ("past TTL", "wrong TOTP", "live response headers"):
+    for step in ("past TTL", "browser storage", "link expiry", "G-HOST-6"):
         assert step in open_part, f"G-PEND-4 no longer names the open step {step!r}"
 
 
@@ -290,14 +290,22 @@ def test_gaps_closed_by_live_observation_cite_the_evidence_file() -> None:
         assert E2E_EVIDENCE in what and E2E_EVIDENCE in evidence, gap_id
 
 
+# Identifiers that must appear nowhere in the pack or the evidence files (CLAUDE.md rules 4 and 7).
 _IDENTIFIERS = {
     "a 12-digit number (account ID)": re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])"),
-    "an @ (email address)": re.compile(r"@"),
     "an ARN": re.compile(r"\barn:", re.I),
     "a UUID (user, assessment or correlation ID)": re.compile(
         r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I
     ),
     "a JWT": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}"),
+    # A real API host; the bare words "execute-api endpoint" are fine.
+    "an API Gateway host": re.compile(r"[a-z0-9]+\.execute-api\.", re.I),
+    "a Cognito user pool ID": re.compile(r"\b[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]{9}\b"),
+    "a tenant ID": re.compile(r"\bt-[0-9a-f]{8}"),
+}
+# Only for evidence files: the pack itself legitimately mentions `@` (for example `npx wrangler@`).
+_EVIDENCE_ONLY_IDENTIFIERS = {
+    "an @ (email address)": re.compile(r"@"),
     "an SNS unsubscribe link": re.compile(r"unsubscribe", re.I),
 }
 
@@ -305,7 +313,15 @@ _IDENTIFIERS = {
 def test_evidence_files_exist_and_hold_no_identifiers() -> None:
     names = _evidence_files()
     assert f"evidence/{Path(E2E_EVIDENCE).name}" in names
+    patterns = {**_IDENTIFIERS, **_EVIDENCE_ONLY_IDENTIFIERS}
     for name in names:
+        text = _read(name)
+        for what, pattern in patterns.items():
+            assert not pattern.search(text), f"docs/ftr/{name} contains {what} (CLAUDE.md rule 4)"
+
+
+def test_pack_files_hold_no_identifiers() -> None:
+    for name in PACK_FILES:
         text = _read(name)
         for what, pattern in _IDENTIFIERS.items():
             assert not pattern.search(text), f"docs/ftr/{name} contains {what} (CLAUDE.md rule 4)"
@@ -381,13 +397,18 @@ def test_the_identifier_check_catches_what_it_should() -> None:
         "a 12-digit number (account ID)": "account " + "0" * 12,
         "an @ (email address)": "someone" + "@" + "example.com",
         "an ARN": "arn" + ":aws:sns:region:x:topic",
+        "an API Gateway host": "abcde12345" + ".execute-api." + "region.amazonaws.com",
+        "a Cognito user pool ID": "ap-south-1" + "_" + "AbCdEfGh1",
+        "a tenant ID": "t-" + "0a1b2c3d",
         "a UUID (user, assessment or correlation ID)": "-".join("a" * n for n in (8, 4, 4, 4, 12)),
         "a JWT": "eyJ" + "hbGciOiJSUzI1NiJ9",
         "an SNS unsubscribe link": "unsubscribe-v2.html",
     }
+    patterns = {**_IDENTIFIERS, **_EVIDENCE_ONLY_IDENTIFIERS}
     for what, sample in samples.items():
-        assert _IDENTIFIERS[what].search(sample), what
-    assert not any(p.search("t- plus sub, 932.41 USD, 81.35 %") for p in _IDENTIFIERS.values())
+        assert patterns[what].search(sample), what
+    harmless = "t- plus sub, `t-<sub>`, the default `execute-api` endpoint, 932.41 USD, 81.35 %"
+    assert not any(p.search(harmless) for p in patterns.values())
 
 
 def test_fenced_blocks_and_ordinary_code_spans_are_not_references() -> None:
