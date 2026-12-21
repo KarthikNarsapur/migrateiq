@@ -19,7 +19,7 @@ Module: `infra/modules/alarms`, wired in `infra/envs/dev`. Everything is named `
 
 ## Email subscription
 
-The subscription exists only when `alarm_email` is non-empty. The address is personal data and must never be committed. Supply it at apply time as `TF_VAR_alarm_email` (pipeline secret or variable, or your shell for a manual plan).
+The subscription exists only when `alarm_email` is non-empty. The address is personal data and must never be committed. The deploy workflow supplies it from the GitHub Actions secret `ALARM_EMAIL` as the sensitive variable `TF_VAR_alarm_email`, so plan and apply output show `(sensitive value)`. Pull request plans get no secret and show the subscription as removed; only the deploy applies. A person confirms the subscription from the email SNS sends. SNS deletes an unconfirmed email subscription after about three days; the next deploy creates it again and sends a new confirmation email.
 
 SNS then sends a "AWS Notification - Subscription Confirmation" email. A person must open it and click Confirm subscription. Until then the subscription is pending and nothing is delivered. Check with the SNS console (subscription status `Confirmed`) or the output `email_subscription_pending`, which only says Terraform created it. Removing the variable removes the subscription at the next apply.
 

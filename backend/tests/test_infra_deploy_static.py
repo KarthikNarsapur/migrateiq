@@ -98,8 +98,8 @@ def test_deploy_workflow_permissions_are_minimal_and_oidc_only() -> None:
     assert "if: ${{ github.ref == 'refs/heads/main' }}" in text
     for secret in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
         assert secret not in text
-    # The only secret is the Cloudflare Pages token. AWS has none: OIDC only.
-    assert set(re.findall(r"secrets\.(\w+)", text)) == {"CLOUDFLARE_API_TOKEN"}
+    # Secrets: the Cloudflare Pages token and the alarm recipient. AWS has none: OIDC only.
+    assert set(re.findall(r"secrets\.(\w+)", text)) == {"CLOUDFLARE_API_TOKEN", "ALARM_EMAIL"}
     assert "vars.AWS_APPLY_ROLE_ARN" in text
     # No `environment:` key: the apply role trusts the branch subject only.
     assert not re.search(r"^\s+environment:", text, re.MULTILINE)
@@ -382,3 +382,26 @@ def test_the_origin_check_accepts_only_a_bare_https_origin() -> None:
             ["/bin/bash", "-c", script, "bash", value], check=False
         )
         assert (result.returncode == 0) == ok, value
+
+
+def test_alarm_email_reaches_terraform_only_as_a_sensitive_variable() -> None:
+    """The recipient is personal data: a secret, only in the plan steps, never printed."""
+    root = Path(__file__).resolve().parents[2]
+    workflows = root / ".github" / "workflows"
+    text = (workflows / "deploy-dev.yml").read_text()
+    uses = [ln.strip() for ln in text.splitlines() if "ALARM_EMAIL" in ln]
+    assert uses == ["TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}"]
+    assert "alarm_email" not in text.replace("TF_VAR_alarm_email", "")
+    # Only the "Terraform plan" step's env holds it, never a job-level env.
+    start = text.index("      - name: Terraform plan\n")
+    step = text[start : text.index("\n      - name:", start + 1)]
+    assert "TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}" in step
+    assert "run: |" in step[step.index("TF_VAR_alarm_email") :]
+    # Pull request plans hold an OIDC token and stay secret-free.
+    plan_workflow = (workflows / "terraform-plan.yml").read_text()
+    assert "ALARM_EMAIL" not in plan_workflow and "TF_VAR_alarm_email" not in plan_workflow
+    for tf in ("infra/modules/alarms/variables.tf", "infra/envs/dev/variables.tf"):
+        code = (root / tf).read_text()
+        block = code[code.index('variable "alarm_email"') :]
+        block = block[: block.index("\n}\n")]
+        assert "sensitive   = true" in block, tf

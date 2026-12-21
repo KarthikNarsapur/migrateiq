@@ -87,15 +87,20 @@ snapshot.
 
 ### 0.3 Alarm email
 
-The alarm subscription is not created by the pipeline today. The `alarm_email` variable defaults to
-empty and `deploy-dev.yml` does not pass `TF_VAR_alarm_email`; it must not be committed (personal
-data, `docs/alarms.md`, "Email subscription"). So one of these is needed first, each by a person:
+The deploy workflow passes the GitHub Actions secret `ALARM_EMAIL` to Terraform as the sensitive
+variable `alarm_email` (`TF_VAR_alarm_email`); the address is never committed or printed (personal data,
+`docs/alarms.md`, "Email subscription"). If the secret is not set, no subscription exists. So,
+before this run, a person:
 
-- a reviewed change to the protected workflow that passes `TF_VAR_alarm_email` from a repository
-  secret or variable, then a deploy; or
-- for this run only, an email subscription added by hand to the SNS topic `migrateiq-dev-alarms`
-  in the SNS console by a dev administrator (note that a later `alarm_email` value would add a
-  second subscription for the same address).
+- sets the repository secret `ALARM_EMAIL` and lets a deploy run (any merge to `main`, or a manual
+  run of the deploy workflow);
+- confirms the subscription from the email SNS sends ("AWS Notification - Subscription
+  Confirmation"); until then the subscription is `PendingConfirmation` and nothing is delivered.
+
+Pull request plans do not receive the secret, so their plan shows the subscription as removed;
+that is expected and harmless (only the deploy applies).
+SNS deletes an unconfirmed email subscription after about three days; the next deploy creates it
+again and sends a new confirmation email.
 
 Then:
 

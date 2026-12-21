@@ -9,9 +9,10 @@ variable "name_prefix" {
 }
 
 variable "alarm_email" {
-  description = "Address that receives alarm notifications. Empty (the default) creates no subscription. It is personal data: never commit it. Supply it at apply time (TF_VAR_alarm_email). A person must confirm the subscription from the email SNS sends."
+  description = "Address that receives alarm notifications. Empty (the default) creates no subscription. It is personal data: never commit it. The deploy workflow supplies it from the GitHub secret ALARM_EMAIL (TF_VAR_alarm_email). A person must confirm the subscription from the email SNS sends."
   type        = string
   default     = ""
+  sensitive   = true
 
   validation {
     condition     = var.alarm_email == "" || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alarm_email))
