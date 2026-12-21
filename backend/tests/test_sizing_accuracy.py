@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -52,6 +53,9 @@ BASELINE_PCT = {
     "2xlarge": 40,
 }
 BURSTABLE_FAMILIES = {"t3", "t3a", "t4g"}
+# Name tokens that say a commercial database runs on the VM (RVTools carries the engine only in
+# free text such as the VM name, annotation or folder).
+DATABASE_PREFIXES = ("mssql", "sqlsrv", "sqlserver", "oracle", "oradb")  # or a token "sql", "sql01"
 LICENCE_WORDS = ("red hat", "rhel", "suse", "sles")
 FREE_LINUX = (
     "ubuntu",
@@ -105,6 +109,10 @@ def oracle(s: Server) -> Expected:
         ("sql" in os_text and os_key == "windows")
         or (os_key == "linux" and any(w in os_text for w in LICENCE_WORDS))
         or (os_key == "linux" and not any(w in os_text for w in FREE_LINUX + LICENCE_WORDS))
+        or any(
+            token.startswith(DATABASE_PREFIXES) or re.fullmatch(r"sql[0-9]*", token)
+            for token in re.split(r"[^a-z0-9]+", s.name.casefold())
+        )
     )
     need_v = oracle_required(Decimal(s.vcpu), s.cpu_utilisation_pct)
     need_m = oracle_required(d(s.memory_gb), s.memory_utilisation_pct)
@@ -273,6 +281,37 @@ class TestLicencesAreNotSilentlyUnderCosted:
             assert result.architecture is not None and result.architecture.value == "x86_64"
 
 
+class TestDatabaseLicenceFromName:
+    """The stress inventory's PROD-MSSQL-* VMs report only "Windows Server" as the OS."""
+
+    @pytest.mark.parametrize(
+        "name",
+        ["PROD-MSSQL-STD-01", "prod-sql-02", "SQLSRV01", "db_sql_server_7", "PROD-ORACLE-RAC-01"],
+    )
+    def test_flagged(self, snapshot: SnapshotPricingProvider, name: str) -> None:
+        result = size_server(vm(4, 32, os=WINDOWS, name=name), snapshot)
+        assert "database_licence_not_priced" in result.notes
+        assert result.confidence is Confidence.LOW
+        tco = compute_tco("0", size_servers([vm(4, 32, os=WINDOWS, name=name)], snapshot))
+        assert tco.servers_licence_not_priced == 1
+
+    @pytest.mark.parametrize(
+        "name", ["PROD-MYSQL-01", "pg-postgresql-02", "PROD-DB-01", "web-01", "sqlite-cache"]
+    )
+    def test_not_flagged(self, snapshot: SnapshotPricingProvider, name: str) -> None:
+        result = size_server(vm(4, 32, os=WINDOWS, name=name, cpu=50, memory=50), snapshot)
+        assert "database_licence_not_priced" not in result.notes
+
+    def test_one_vcpu_sixteen_gib_is_not_put_on_high_memory(
+        self, snapshot: SnapshotPricingProvider
+    ) -> None:
+        # Stress file DEV-VM-0005: was x8i.large (high memory); r6a.large (2 / 16) covers it.
+        for os in (UBUNTU, WINDOWS):
+            result = size_server(vm(1, 16, os=os, name="DEV-VM-0005"), snapshot)
+            assert result.instance_type == oracle(vm(1, 16, os=os)).name
+            assert result.category is not None and result.category.value == "memory"
+
+
 class TestStorage:
     def test_billed_in_whole_gib(self, snapshot: SnapshotPricingProvider) -> None:
         result = size_server(vm(2, 4, storage_gb=40.25), snapshot)
@@ -330,7 +369,17 @@ def complex_estate(count: int = 200, seed: int = 20261221) -> list[Server]:
     estate: list[Server] = []
     for n in range(count):
         measured = rng.random() < 0.5
-        kind = "poweredoff" if n % 17 == 0 else "tmpl" if n % 23 == 0 else "vm"
+        kind = (
+            "poweredoff"
+            if n % 17 == 0
+            else "tmpl"
+            if n % 23 == 0
+            else "PROD-MSSQL"
+            if n % 29 == 0
+            else "ora-oracle"
+            if n % 31 == 0
+            else "vm"
+        )
         # Multi-disk VMs arrive as the sum of their disks, often not a whole GiB.
         disks = [rng.choice([0, 0.5, 16, 40.25, 60, 100, 250.75, 500, 2048]) for _ in range(3)]
         estate.append(

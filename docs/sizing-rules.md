@@ -77,6 +77,12 @@ A burstable result carries `burstable_for_light_non_production`.
   `sql_licence_not_priced`, its confidence is `low`, and the TCO counts it in
   `servers_licence_not_priced`. The figure is right for bring-your-own-licence and understates
   licence-included.
+- RVTools reports only the guest OS, so a SQL Server or Oracle Database VM looks like plain
+  Windows or Linux. When a token of the VM name is `MSSQL`, `SQL` (or `SQL01`), `SQLSRV`,
+  `SQLSERVER`, `ORACLE` or `ORADB` (case-insensitive; `MySQL`, `PostgreSQL` and `SQLite` do not
+  match) the result carries `database_licence_not_priced`, has `low` confidence and is counted in
+  `servers_licence_not_priced`. A heuristic: it never changes the price. Annotation and folder
+  text would be a better signal but the parser does not carry them.
 - An unrecognised operating system is priced as Linux, carries `os_unrecognised`, has `low`
   confidence and is counted in `servers_os_unrecognised`.
 - A server whose fitting instances have no price for its operating system is `unpriced`.

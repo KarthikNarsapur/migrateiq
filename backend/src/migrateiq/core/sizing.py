@@ -23,6 +23,7 @@ The rules are also written up in docs/sizing-rules.md. In short:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
@@ -64,7 +65,18 @@ BURSTABLE_BASELINE_PCT: Mapping[str, Mapping[str, Decimal]] = {
 }
 
 # Notes that mean part of the cost is not priced. Each makes the server's confidence LOW.
-LICENCE_NOT_PRICED_NOTES = frozenset({"os_licence_not_priced", "sql_licence_not_priced"})
+LICENCE_NOT_PRICED_NOTES = frozenset(
+    {"os_licence_not_priced", "sql_licence_not_priced", "database_licence_not_priced"}
+)
+
+# RVTools reports the guest OS only, so a SQL Server or Oracle Database VM looks like a plain
+# Windows or Linux one. The VM name is the one free-text field that reaches sizing: a name token
+# such as MSSQL, SQL, SQL01, SQLSRV or ORACLE marks a commercial database whose licence is not
+# priced. MySQL, PostgreSQL and SQLite tokens do not match. A heuristic: it only lowers confidence.
+_NAME_TOKEN = re.compile(r"[a-z0-9]+", re.ASCII)
+_DATABASE_TOKEN = re.compile(
+    r"(?:mssql|sqlsrv|sqlserver|oracle|oradb)[a-z0-9]*|sql[0-9]*", re.ASCII
+)
 OS_UNRECOGNISED_NOTE = "os_unrecognised"
 
 
@@ -220,6 +232,10 @@ def _within_baseline(instance: InstanceType, sustained_vcpu: Decimal) -> bool:
     return pct is not None and sustained_vcpu <= Decimal(instance.vcpu) * pct / _ONE_HUNDRED
 
 
+def _names_a_commercial_database(name: str) -> bool:
+    return any(_DATABASE_TOKEN.fullmatch(token) for token in _NAME_TOKEN.findall(name.casefold()))
+
+
 def _billed_storage_gb(provisioned: float) -> Decimal:
     """EBS volumes are provisioned in whole GiB; the total is never less than its ceiling."""
     return _decimal(provisioned).to_integral_value(rounding=ROUND_CEILING)
@@ -242,6 +258,8 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
 
     os_class = classify_os(server.os)
     notes.extend(os_class.notes)
+    if _names_a_commercial_database(server.name) and "sql_licence_not_priced" not in notes:
+        notes.append("database_licence_not_priced")
 
     architectures = {Architecture.X86_64}
     if options.prefer_graviton and os_class.family is OsFamily.LINUX and os_class.recognised:
