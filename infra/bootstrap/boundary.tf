@@ -10,6 +10,9 @@ locals {
   boundary_name = "${var.project_prefix}-permissions-boundary"
   arn_base      = "arn:${local.partition}"
   region        = var.aws_region
+
+  # results/* of the dev reports bucket (result JSON, PDF and CSV reports).
+  boundary_reports_results_objects_arn = "${local.arn_base}:s3:::${var.project_prefix}-dev-reports-${local.account_id}-${local.region}/results/*"
 }
 
 data "aws_iam_policy_document" "boundary" {
@@ -53,6 +56,19 @@ data "aws_iam_policy_document" "boundary" {
       "s3:GetObjectTagging",
     ]
     resources = ["${local.arn_base}:s3:::${var.project_prefix}-*/*"]
+  }
+
+  # Customer-initiated deletion of one assessment (DELETE /assessments/{id},
+  # G-DATA-6). Only the two prefixes that hold assessment objects: uploads under
+  # incoming/* and results and reports under results/*. No DeleteObjectVersion:
+  # on the versioned buckets a delete adds a delete marker and the lifecycle
+  # expires noncurrent versions after one day. The function's own role narrows
+  # this further to the objects named by the caller's tenant-scoped item.
+  statement {
+    sid       = "DeleteAssessmentObjects"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObject"]
+    resources = [local.scan_prefix_objects_arn, local.boundary_reports_results_objects_arn]
   }
 
   # Lambda runtime roles read the GuardDuty scan tag and a specific object

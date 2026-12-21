@@ -234,6 +234,9 @@ data "aws_iam_policy_document" "apply_storage" {
     actions = [
       "kms:CancelKeyDeletion",
       "kms:CreateAlias",
+      # DeleteAlias needs permission on the key as well as on the alias
+      # (ManageDevAlias); without it no dev key alias can be destroyed.
+      "kms:DeleteAlias",
       "kms:DescribeKey",
       "kms:EnableKeyRotation",
       "kms:GetKeyPolicy",

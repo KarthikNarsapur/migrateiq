@@ -640,3 +640,25 @@ def test_cognito_may_be_granted_invoke_on_the_pre_token_function_only() -> None:
     assert 'values   = ["cognito-idp.amazonaws.com"]' in block
     assert "dev_function_arn" not in block
     assert text.count("cognito-idp.amazonaws.com") == 1
+
+
+def test_boundary_allows_object_deletion_only_on_the_assessment_prefixes() -> None:
+    boundary = [s for s in _allows() if s.document == "boundary"]
+    deleting = [s for s in boundary if any(a.startswith("s3:Delete") for a in s.actions)]
+    assert [s.sid for s in deleting] == ["DeleteAssessmentObjects"]
+    (stmt,) = deleting
+    assert stmt.actions == ["s3:DeleteObject"]
+    # Data-source parts (partition, account, region) resolve to UNKNOWN here.
+    assert sorted(r.split(":::", 1)[1] for r in stmt.resources) == [
+        f"{PREFIX}-dev-reports-UNKNOWN-UNKNOWN/results/*",
+        f"{PREFIX}-dev-uploads-UNKNOWN-UNKNOWN/incoming/*",
+    ]
+    assert not any("DeleteObjectVersion" in a or a == "s3:*" for s in boundary for a in s.actions)
+
+
+def test_tagged_dev_keys_can_lose_their_alias_and_the_state_key_stays_protected() -> None:
+    (stmt,) = [s for s in _allows() if s.sid == "ManageTaggedKeys"]
+    assert {"kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"} <= set(stmt.actions)
+    assert "aws:ResourceTag/Project" in stmt.raw and "aws:ResourceTag/Environment" in stmt.raw
+    denies = [s for s in _statements() if s.sid == "DenyStateKeyManagement"]
+    assert denies and all(s.effect == "Deny" for s in denies)
