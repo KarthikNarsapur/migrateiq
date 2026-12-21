@@ -234,12 +234,21 @@ describe("landing page (signed in)", () => {
   });
 });
 
-describe("sign-up start failure", () => {
+describe("failure to start the redirect", () => {
   it("shows the same generic alert when sign-in fails to start from Login", async () => {
     vi.mocked(beginSignIn).mockImplementation(() => Promise.reject(new SignInError("x")));
     const view = render(<App config={testConfig()} signInError={null} />);
     const [login] = buttonsNamed(view, /^Login$/);
     act(() => login?.click());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(view.querySelector("[role=alert]")?.textContent).toContain("Sign-in could not be completed");
+  });
+
+  it("shows the same generic alert when sign-up fails to start from Signup", async () => {
+    vi.mocked(beginSignUp).mockImplementation(() => Promise.reject(new SignInError("x")));
+    const view = render(<App config={testConfig()} signInError={null} />);
+    const [signup] = buttonsNamed(view, /^Signup$/);
+    act(() => signup?.click());
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(view.querySelector("[role=alert]")?.textContent).toContain("Sign-in could not be completed");
   });

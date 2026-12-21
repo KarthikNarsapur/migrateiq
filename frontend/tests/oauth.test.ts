@@ -121,6 +121,26 @@ describe("beginSignUp", () => {
   });
 });
 
+describe("sign-up redirect failures", () => {
+  it("rejects a wrong state after beginSignUp, and the pending entry is gone afterwards", async () => {
+    const d = deps();
+    await beginSignUp(config, "/", d);
+    await expect(completeSignIn(config, callback({ code: "auth-code-123", state: "x" }), d)).rejects.toMatchObject({
+      reason: "state_mismatch",
+    });
+    expect(d.storage.getItem(PENDING_KEY)).toBeNull();
+    expect(d.fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a callback with no pending entry (for example another tab or browser)", async () => {
+    const d = deps();
+    await expect(completeSignIn(config, callback({ code: "auth-code-123", state: "x" }), d)).rejects.toMatchObject({
+      reason: "no_pending_sign_in",
+    });
+    expect(d.fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("completeSignIn", () => {
   async function ready(tokenClaims?: (nonce: string) => Record<string, unknown>) {
     const d = deps();

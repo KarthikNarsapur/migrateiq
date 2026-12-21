@@ -196,7 +196,7 @@ export function loadConfig(env: Env): AppConfig {
     // Reported as an invalid redirect URI below.
   }
   const flag = env[SELF_SIGNUP_ENV_NAME];
-  if (flag !== undefined && flag !== "" && flag !== "true" && flag !== "false" && typeof flag !== "boolean") {
+  if (flag !== undefined && flag !== "" && !["true", "false", true, false].includes(flag)) {
     throw new ConfigError(SELF_SIGNUP_ENV_NAME);
   }
   return validate(
@@ -234,7 +234,7 @@ export function parseRuntimeConfig(value: unknown, appOrigin: string): AppConfig
     if (!known) throw new ConfigError("config.json");
   }
   const flag = record.selfSignUpEnabled;
-  if (flag !== undefined && typeof flag !== "boolean") throw new ConfigError(name("selfSignUpEnabled" as Field));
+  if (flag !== undefined && typeof flag !== "boolean") throw new ConfigError("config.json selfSignUpEnabled");
   const raw = Object.fromEntries(RUNTIME_CONFIG_KEYS.map((f) => [f, record[f]])) as RawConfig;
   const config = validate(raw, { name, allowLocalhost: false }, flag !== false);
   if (new URL(config.redirectUri).origin !== appOrigin) throw new ConfigError(name("redirectUri"));
