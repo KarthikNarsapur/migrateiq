@@ -30,6 +30,22 @@ generic messages with the correlation ID only (rule 7). The API exposes `X-Corre
 API Gateway error responses). React escapes all text; there is no
 `dangerouslySetInnerHTML`, `innerHTML` or inline style (ESLint and a static test enforce this).
 
+## Landing page
+
+Signed-out visitors see a public landing page (`src/landing/`), styled after the CloudThat brand.
+Every call to action (Login, Signup, Get Started, Sign in, Sign up) starts the same managed login
+flow as before (`beginSignIn`); the managed login page offers sign-up. Signed-in users never see it.
+
+- `tokens.css` holds every colour, font, radius, shadow, spacing and motion value (`--mq-*`),
+  for the light theme on `:root` and the dark theme on `.landing[data-theme="dark"]`, with the
+  WCAG contrast of each pair noted. Restyle by editing tokens only.
+- Roboto is self-hosted from `@fontsource/roboto` (latin, 300/400/500/700); font files are served
+  from `'self'` (`font-src` falls back to `default-src 'self'`).
+- The theme follows `prefers-color-scheme` until the visitor uses the toggle. The choice is kept in
+  memory for the tab only: web storage stays reserved for the OAuth redirect.
+- `BrandLogo.tsx` is the slot for an official logo file; it renders the text wordmark today.
+- No external images, fonts, scripts or links; icons are inline SVG (`icons.tsx`).
+
 ## Sign-in (CLAUDE.md rule 1)
 
 - Cognito managed login, OAuth 2.0 authorization code flow with **PKCE (S256)**, `state` and an

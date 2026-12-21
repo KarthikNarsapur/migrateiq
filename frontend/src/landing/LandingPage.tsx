@@ -1,14 +1,20 @@
 /**
- * Public landing page for signed-out visitors. Static content only: no data, no network, no
- * external assets. Both calls to action start the existing managed login flow through the
- * `onSignIn` / `onGetStarted` callbacks the App passes in; this component never talks to auth.
+ * Public landing page for signed-out visitors, styled after the CloudThat brand (tokens.css).
+ * Static content only: no data, no network, no external assets. Every call to action starts the
+ * existing managed login flow through the `onSignIn` / `onGetStarted` callbacks the App passes in;
+ * this component never talks to auth.
  *
  * CSP (infra/modules/web/security_headers.json): script-src and style-src 'self', so all styling
  * is in landing.css / tokens.css (no style attributes) and icons are inline SVG components.
  */
 
 import type { ReactNode } from "react";
+import "@fontsource/roboto/latin-300.css";
+import "@fontsource/roboto/latin-400.css";
+import "@fontsource/roboto/latin-500.css";
+import "@fontsource/roboto/latin-700.css";
 import { ErrorNotice } from "../components/ErrorNotice";
+import { BrandLogo } from "./BrandLogo";
 import {
   ArrowRightIcon,
   CheckIcon,
@@ -18,18 +24,20 @@ import {
   GaugeIcon,
   KeyIcon,
   LockIcon,
-  LogoMark,
+  MoonIcon,
   ReportIcon,
   ScaleIcon,
   ScanIcon,
   ServerIcon,
+  SheetIcon,
   ShieldIcon,
   StorageIcon,
-  TagIcon,
+  SunIcon,
   TrashIcon,
   UploadIcon,
   UsersIcon,
 } from "./icons";
+import { useTheme } from "./theme";
 import "./tokens.css";
 import "./landing.css";
 
@@ -40,10 +48,53 @@ export interface LandingPageProps {
 }
 
 const NAV_LINKS: ReadonlyArray<readonly [string, string]> = [
+  ["#capabilities", "Capabilities"],
   ["#how-it-works", "How it works"],
-  ["#features", "Features"],
   ["#security", "Security"],
   ["#faq", "FAQ"],
+];
+
+const CAPABILITIES: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
+  {
+    title: "RVTools and CSV import",
+    text: "Upload the RVTools .xlsx export of your VMware estate, or a CSV with one row per server.",
+    icon: <SheetIcon />,
+  },
+  {
+    title: "Right-sized EC2 instances",
+    text: "Each server is sized from its measured utilisation where available, with headroom, and matched to the cheapest instance type that fits.",
+    icon: <ServerIcon />,
+  },
+  {
+    title: "EBS gp3 storage sizing",
+    text: "Provisioned disk capacity is carried across and priced as EBS gp3 storage, per server.",
+    icon: <StorageIcon />,
+  },
+  {
+    title: "AWS Price List pricing",
+    text: "Monthly On-Demand cost from AWS Price List rates for ap-south-1 (Mumbai), plus a 1-year Savings Plan figure where a rate is available.",
+    icon: <CoinIcon />,
+  },
+  {
+    title: "TCO against current cost",
+    text: "Enter what you pay each month today and see the monthly and annual difference on AWS.",
+    icon: <ScaleIcon />,
+  },
+  {
+    title: "PDF and CSV reports",
+    text: "A presentable PDF for stakeholders and a CSV for your own analysis, with spreadsheet-safe cells.",
+    icon: <DownloadIcon />,
+  },
+  {
+    title: "Tenant isolation and MFA",
+    text: "Each organisation's data is kept separate, and every account signs in with multi-factor authentication.",
+    icon: <UsersIcon />,
+  },
+  {
+    title: "Malware-scanned uploads",
+    text: "Files are scanned for malware and processed only once the scan is clean; they are encrypted and never executed.",
+    icon: <ScanIcon />,
+  },
 ];
 
 const STEPS: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
@@ -61,39 +112,6 @@ const STEPS: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
     title: "Download your report",
     text: "Review the results in the browser, then download the assessment as a PDF to share and a CSV to work with.",
     icon: <ReportIcon />,
-  },
-];
-
-const FEATURES: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
-  {
-    title: "Right-sized EC2 instances",
-    text: "A recommended instance type for every server, sized from its vCPU and memory, using utilisation where your export includes it.",
-    icon: <ServerIcon />,
-  },
-  {
-    title: "EBS storage per server",
-    text: "Provisioned disk capacity carried across to EBS, priced alongside compute.",
-    icon: <StorageIcon />,
-  },
-  {
-    title: "Monthly On-Demand cost",
-    text: "A per-server and total monthly On-Demand figure from published AWS prices.",
-    icon: <CoinIcon />,
-  },
-  {
-    title: "1-year Savings Plan view",
-    text: "A 1-year Savings Plan monthly figure where a rate is available, shown next to On-Demand.",
-    icon: <TagIcon />,
-  },
-  {
-    title: "TCO against today",
-    text: "Enter what you spend each month today and see the monthly and annual difference on AWS.",
-    icon: <ScaleIcon />,
-  },
-  {
-    title: "PDF and CSV export",
-    text: "A presentable PDF for stakeholders and a CSV for your own analysis, with spreadsheet-safe cells.",
-    icon: <DownloadIcon />,
   },
 ];
 
@@ -157,9 +175,9 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "Are software licences included?",
     a: (
       <p>
-        No. Commercial licences such as SQL Server and the Red Hat or SUSE premium are not included
-        in the price: they are treated as bring your own licence (BYOL), and the report notes every
-        server where this applies.
+        Windows Server is priced with its licence included. Other commercial licences, such as
+        SQL Server and the Red Hat or SUSE premium, are not included in the price: they are treated
+        as bring your own licence (BYOL), and the report notes every server where this applies.
       </p>
     ),
   },
@@ -298,19 +316,32 @@ function ResultsPreview() {
   );
 }
 
+function ThemeToggle({ theme, onToggle }: { readonly theme: "light" | "dark"; readonly onToggle: () => void }) {
+  const dark = theme === "dark";
+  return (
+    <button
+      type="button"
+      className="lp-btn lp-btn-icon"
+      aria-label="Dark mode"
+      aria-pressed={dark}
+      onClick={onToggle}
+    >
+      {dark ? <SunIcon /> : <MoonIcon />}
+    </button>
+  );
+}
+
 export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps) {
+  const [theme, toggleTheme] = useTheme();
   const hasError = error !== null && error !== undefined;
   return (
-    <div className="landing">
+    <div className="landing" data-theme={theme}>
       <a className="skip-link" href="#main">
         Skip to content
       </a>
       <header className="lp-nav">
         <div className="lp-container lp-nav-inner">
-          <span className="lp-brand">
-            <LogoMark />
-            <span className="lp-brand-name">MigrateIQ</span>
-          </span>
+          <BrandLogo />
           <nav aria-label="Page sections" className="lp-nav-links">
             <ul>
               {NAV_LINKS.map(([href, label]) => (
@@ -321,12 +352,13 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
             </ul>
           </nav>
           <div className="lp-nav-actions">
-            <button type="button" className="lp-btn lp-btn-ghost" onClick={onSignIn}>
-              Sign in
+            <button type="button" className="lp-btn lp-btn-primary" onClick={onSignIn}>
+              Login
             </button>
-            <button type="button" className="lp-btn lp-btn-primary" onClick={onGetStarted}>
-              Get started
+            <button type="button" className="lp-btn lp-btn-signup" onClick={onGetStarted}>
+              Signup
             </button>
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
           </div>
         </div>
       </header>
@@ -339,54 +371,94 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
         )}
 
         <section className="lp-hero" aria-labelledby="hero-title">
-          <div className="lp-container lp-hero-grid">
-            <div className="lp-hero-copy">
-              <p className="lp-pill">Pilot: on-premises and VMware to AWS (ap-south-1)</p>
-              <h1 id="hero-title">
-                Turn your server inventory into a right-sized <span className="lp-highlight">AWS</span>{" "}
-                migration plan
-              </h1>
-              <p className="lp-hero-sub">
-                Upload an RVTools export or a CSV. MigrateIQ recommends an EC2 instance type and EBS
-                storage for every server, prices it with the AWS Price List and compares the total
-                with what you pay today.
-              </p>
-              <div className="lp-cta-row">
-                <button type="button" className="lp-btn lp-btn-primary lp-btn-lg" onClick={onGetStarted}>
-                  Get started
-                  <ArrowRightIcon className="icon icon-sm" />
-                </button>
-                <a className="lp-btn lp-btn-secondary lp-btn-lg" href="#how-it-works">
-                  See how it works
-                </a>
-              </div>
-              <ul className="lp-checks">
-                <li>
-                  <CheckIcon className="icon icon-sm" />
-                  RVTools .xlsx or CSV
-                </li>
-                <li>
-                  <CheckIcon className="icon icon-sm" />
-                  PDF and CSV report
-                </li>
-                <li>
-                  <CheckIcon className="icon icon-sm" />
-                  MFA on every account
-                </li>
-              </ul>
+          <div className="lp-container lp-hero-inner">
+            <p className="lp-eyebrow">AWS migration assessment</p>
+            <h1 id="hero-title" className="lp-display">
+              MigrateIQ
+            </h1>
+            <p className="lp-hero-tagline">
+              Turn your server inventory into a right-sized AWS migration plan.
+            </p>
+            <p className="lp-hero-sub">
+              Upload an RVTools export or a CSV of your on-premises or VMware servers. MigrateIQ
+              recommends an EC2 instance type and EBS storage for every server, prices them with the
+              AWS Price List for ap-south-1, compares the total with what you pay today, and gives you
+              the assessment as a PDF and a CSV.
+            </p>
+            <div className="lp-cta-row lp-cta-center">
+              <button type="button" className="lp-btn lp-btn-primary lp-btn-lg" onClick={onGetStarted}>
+                Get Started
+                <ArrowRightIcon className="icon icon-sm" />
+              </button>
             </div>
+            <ul className="lp-checks">
+              <li>
+                <CheckIcon className="icon icon-sm" />
+                RVTools .xlsx or CSV
+              </li>
+              <li>
+                <CheckIcon className="icon icon-sm" />
+                PDF and CSV report
+              </li>
+              <li>
+                <CheckIcon className="icon icon-sm" />
+                MFA on every account
+              </li>
+            </ul>
             <ResultsPreview />
           </div>
         </section>
 
-        <section id="how-it-works" className="lp-section" aria-labelledby="how-title">
+        <section id="capabilities" className="lp-section" aria-labelledby="capabilities-title">
+          <div className="lp-container">
+            <SectionHeading
+              id="capabilities-title"
+              eyebrow="Our capabilities"
+              title="Everything you need for a first migration estimate"
+              lead="Sizing, pricing and a total cost comparison, worked out per server from the inventory you already have."
+            />
+            <ul className="lp-grid lp-grid-2">
+              {CAPABILITIES.map((item) => (
+                <li key={item.title} className="lp-card lp-capability">
+                  <span className="lp-icon-tile">{item.icon}</span>
+                  <div>
+                    <h3>{item.title}</h3>
+                    <p>{item.text}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section className="lp-band" aria-labelledby="band-title">
+          <div className="lp-container lp-band-inner">
+            <div className="lp-band-copy">
+              <h2 id="band-title" className="visually-hidden">
+                Inventory plus AWS cost
+              </h2>
+              <p>
+                MigrateIQ reads the server inventory you already have, sizes every server for Amazon
+                EC2 and EBS, and prices the result with the AWS Price List, so you can compare a move
+                to AWS with what you spend today before you plan the migration.
+              </p>
+            </div>
+            <p className="lp-band-words" aria-hidden="true">
+              <span>Inventory</span>
+              <span>+</span>
+              <span>AWS Cost</span>
+            </p>
+          </div>
+        </section>
+
+        <section id="how-it-works" className="lp-section lp-section-alt" aria-labelledby="how-title">
           <div className="lp-container">
             <SectionHeading
               id="how-title"
               eyebrow="How it works"
               title="From inventory to assessment in three steps"
             />
-            <ol className="lp-steps">
+            <ol className="lp-grid lp-grid-3">
               {STEPS.map((step, index) => (
                 <li key={step.title} className="lp-card lp-step">
                   <span className="lp-step-number" aria-hidden="true">
@@ -401,26 +473,6 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
                 </li>
               ))}
             </ol>
-          </div>
-        </section>
-
-        <section id="features" className="lp-section lp-section-alt" aria-labelledby="features-title">
-          <div className="lp-container">
-            <SectionHeading
-              id="features-title"
-              eyebrow="Features"
-              title="Everything you need for a first migration estimate"
-              lead="Sizing, pricing and a total cost comparison, worked out per server from the inventory you already have."
-            />
-            <ul className="lp-grid lp-grid-3">
-              {FEATURES.map((feature) => (
-                <li key={feature.title} className="lp-card lp-feature">
-                  <span className="lp-icon-tile">{feature.icon}</span>
-                  <h3>{feature.title}</h3>
-                  <p>{feature.text}</p>
-                </li>
-              ))}
-            </ul>
           </div>
         </section>
 
@@ -454,10 +506,10 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
               title="Built to keep your inventory data safe"
               lead="Server inventories describe your estate. MigrateIQ treats them that way."
             />
-            <ul className="lp-grid lp-grid-security">
+            <ul className="lp-grid lp-grid-3">
               {SECURITY.map((item) => (
-                <li key={item.title} className="lp-card lp-security-item">
-                  <span className="lp-icon-tile lp-icon-tile-accent">{item.icon}</span>
+                <li key={item.title} className="lp-card lp-capability">
+                  <span className="lp-icon-tile">{item.icon}</span>
                   <div>
                     <h3>{item.title}</h3>
                     <p>{item.text}</p>
@@ -494,12 +546,12 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
             <h2 id="final-title">Ready to size your estate for AWS?</h2>
             <p>Create an account, upload your inventory and get your first assessment.</p>
             <div className="lp-cta-row lp-cta-center">
-              <button type="button" className="lp-btn lp-btn-accent lp-btn-lg" onClick={onGetStarted}>
-                Get started
+              <button type="button" className="lp-btn lp-btn-on-band lp-btn-lg" onClick={onGetStarted}>
+                Get Started
                 <ArrowRightIcon className="icon icon-sm" />
               </button>
-              <button type="button" className="lp-btn lp-btn-on-dark lp-btn-lg" onClick={onSignIn}>
-                Sign in
+              <button type="button" className="lp-btn lp-btn-outline-on-band lp-btn-lg" onClick={onSignIn}>
+                Login
               </button>
             </div>
           </div>
@@ -508,13 +560,30 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
 
       <footer className="lp-footer">
         <div className="lp-container lp-footer-inner">
-          <span className="lp-brand lp-brand-footer">
-            <LogoMark />
-            <span className="lp-brand-name">MigrateIQ</span>
-          </span>
-          <p>AWS migration assessments by CloudThat.</p>
+          <div className="lp-footer-brand">
+            <BrandLogo variant="footer" />
+            <p>by CloudThat</p>
+            <p className="lp-footer-line">
+              Right-sized AWS migration assessments from your server inventory.
+            </p>
+          </div>
+          <nav aria-label="Account" className="lp-footer-links">
+            <ul>
+              <li>
+                <button type="button" className="lp-link-button" onClick={onSignIn}>
+                  Sign in
+                </button>
+              </li>
+              <li>
+                <button type="button" className="lp-link-button" onClick={onGetStarted}>
+                  Sign up
+                </button>
+              </li>
+            </ul>
+          </nav>
           <p className="lp-footer-small">
-            AWS, Amazon EC2 and Amazon EBS are trademarks of Amazon.com, Inc. or its affiliates.
+            © 2026 CloudThat Technologies. AWS, Amazon EC2 and Amazon EBS are trademarks of
+            Amazon.com, Inc. or its affiliates.
           </p>
         </div>
       </footer>

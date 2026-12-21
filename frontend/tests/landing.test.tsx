@@ -18,6 +18,7 @@ vi.mock("../src/auth/oauth", async (importOriginal) => {
 import { App } from "../src/App";
 import { beginSignIn, SignInError } from "../src/auth/oauth";
 import { clearSession, setSession } from "../src/auth/tokenStore";
+import { resetThemeChoice } from "../src/landing/theme";
 import { testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,6 +47,7 @@ afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   clearSession();
+  resetThemeChoice();
   window.history.replaceState(null, "", "/");
 });
 
@@ -53,40 +55,85 @@ describe("landing page (signed out)", () => {
   it("renders for signed-out visitors with one h1 and the page landmarks", () => {
     const view = render(<App config={testConfig()} signInError={null} />);
     expect(view.querySelectorAll("h1")).toHaveLength(1);
-    expect(view.querySelector("h1")?.textContent).toMatch(/AWS/);
+    expect(view.querySelector("h1")?.textContent).toBe("MigrateIQ");
     expect(view.querySelectorAll("main")).toHaveLength(1);
     expect(view.querySelector("header nav")).not.toBeNull();
     expect(view.querySelector("footer")).not.toBeNull();
-    for (const id of ["how-it-works", "features", "what-you-get", "security", "faq"]) {
+    for (const id of ["capabilities", "how-it-works", "what-you-get", "security", "faq"]) {
       expect(view.querySelector(`section#${id}`), id).not.toBeNull();
     }
-    expect(view.textContent).toContain("by CloudThat");
+    expect(view.querySelector("footer")?.textContent).toContain("by CloudThat");
+    expect(view.querySelector("footer")?.textContent).toContain("© 2026 CloudThat Technologies");
+    expect(view.querySelectorAll("section#capabilities li.lp-card")).toHaveLength(8);
     expect(view.querySelector("input[type=file]")).toBeNull();
   });
 
-  it("offers Sign in and Get started, and both start the existing managed login flow", () => {
+  it("starts the existing managed login flow from every sign-in and sign-up control", () => {
     const config = testConfig();
     const view = render(<App config={config} signInError={null} />);
-    const signIn = buttonsNamed(view, /^Sign in$/);
-    const getStarted = buttonsNamed(view, /^Get started/);
-    expect(signIn.length).toBeGreaterThanOrEqual(1);
-    expect(getStarted.length).toBeGreaterThanOrEqual(2); // nav and hero at least
-    for (const button of [...signIn, ...getStarted]) {
+    const nav = view.querySelector("header") as HTMLElement;
+    expect(buttonsNamed(nav, /^Login$/)).toHaveLength(1);
+    expect(buttonsNamed(nav, /^Signup$/)).toHaveLength(1);
+    const ctas = buttonsNamed(view, /^(Login|Signup|Get Started|Sign in|Sign up)$/);
+    // header Login + Signup, hero Get Started, final Get Started + Login, footer Sign in + Sign up
+    expect(ctas).toHaveLength(7);
+    for (const button of ctas) {
       act(() => button.click());
     }
     const calls = vi.mocked(beginSignIn).mock.calls;
-    expect(calls).toHaveLength(signIn.length + getStarted.length);
+    expect(calls).toHaveLength(ctas.length);
     for (const [usedConfig, returnTo] of calls) {
       expect(usedConfig).toBe(config);
       expect(returnTo).toBe("/");
     }
   });
 
+  it("toggles between light and dark themes, starting from the system preference", () => {
+    const listeners: Array<() => void> = [];
+    const query = {
+      matches: true,
+      addEventListener: (_: string, fn: () => void) => listeners.push(fn),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal("matchMedia", vi.fn(() => query));
+    const view = render(<App config={testConfig()} signInError={null} />);
+    const landing = view.querySelector(".landing") as HTMLElement;
+    const toggle = view.querySelector("button[aria-label='Dark mode']") as HTMLButtonElement;
+    expect(landing.dataset.theme).toBe("dark");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    act(() => toggle.click());
+    expect(landing.dataset.theme).toBe("light");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    // An explicit choice wins over later system changes.
+    query.matches = true;
+    expect(listeners.length).toBeGreaterThan(0);
+    act(() => listeners.forEach((fn) => fn()));
+    expect(landing.dataset.theme).toBe("light");
+    expect(vi.mocked(beginSignIn)).not.toHaveBeenCalled();
+  });
+
+  it("defaults to light without matchMedia, and follows a system change before any choice", () => {
+    const first = render(<App config={testConfig()} signInError={null} />);
+    expect((first.querySelector(".landing") as HTMLElement).dataset.theme).toBe("light");
+    act(() => root?.unmount());
+    first.remove();
+
+    const listeners: Array<() => void> = [];
+    const query = { matches: false, addEventListener: (_: string, fn: () => void) => listeners.push(fn), removeEventListener: vi.fn() };
+    vi.stubGlobal("matchMedia", vi.fn(() => query));
+    const view = render(<App config={testConfig()} signInError={null} />);
+    const landing = view.querySelector(".landing") as HTMLElement;
+    expect(landing.dataset.theme).toBe("light");
+    query.matches = true;
+    act(() => listeners.forEach((fn) => fn()));
+    expect(landing.dataset.theme).toBe("dark");
+  });
+
   it("keeps the deep-link return path for a signed-out assessment URL", () => {
     const id = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
     window.history.replaceState(null, "", `/assessments/${id}`);
     const view = render(<App config={testConfig()} signInError={null} />);
-    const [signIn] = buttonsNamed(view, /^Sign in$/);
+    const [signIn] = buttonsNamed(view, /^Login$/);
     act(() => signIn?.click());
     expect(vi.mocked(beginSignIn).mock.calls[0]?.[1]).toBe(`/assessments/${id}`);
   });
@@ -96,7 +143,7 @@ describe("landing page (signed out)", () => {
     expect(view.querySelector("[role=alert]")?.textContent).toContain("Sign-in could not be completed");
 
     vi.mocked(beginSignIn).mockImplementation(() => Promise.reject(new SignInError("x")));
-    const [getStarted] = buttonsNamed(view, /^Get started/);
+    const [getStarted] = buttonsNamed(view, /^Get Started/);
     act(() => getStarted?.click());
     expect(view.querySelector("[role=alert]")).toBeNull(); // cleared on a new attempt
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -149,7 +196,8 @@ describe("landing page (signed in)", () => {
     setSession({ idToken: "a.b.c", expiresAt: Date.now() / 1000 + 1800, email: "user@example.com" });
     const view = render(<App config={testConfig()} signInError={null} />);
     expect(view.querySelector("section#how-it-works")).toBeNull();
-    expect(buttonsNamed(view, /^Get started/)).toHaveLength(0);
+    expect(buttonsNamed(view, /^Get Started/)).toHaveLength(0);
+    expect(view.querySelector(".landing")).toBeNull();
     expect(view.querySelector("input[type=file]")).not.toBeNull();
   });
 });

@@ -121,7 +121,8 @@ describe("built index.html against the CSP", () => {
   it("emits static files only: index.html and hashed assets", () => {
     expect(files).toContain("index.html");
     for (const file of files) {
-      expect(file).toMatch(/^(index\.html|assets\/[A-Za-z0-9_-]+\.(js|css))$/);
+      // Fonts are the self-hosted Roboto files (@fontsource/roboto), served from 'self'.
+      expect(file).toMatch(/^(index\.html|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
     }
     expect(files.some((f) => f.endsWith(".map"))).toBe(false);
   });

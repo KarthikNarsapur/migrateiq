@@ -196,23 +196,28 @@ export function ChevronIcon(props: IconProps) {
   );
 }
 
-/** The product mark: a stylised cloud with an upward arrow. */
-export function LogoMark(props: IconProps) {
+export function MoonIcon(props: IconProps) {
   return (
-    <svg
-      className={props.className ?? "logo-mark"}
-      viewBox="0 0 32 32"
-      width="32"
-      height="32"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <rect width="32" height="32" rx="8" className="logo-mark-bg" />
-      <path
-        d="M10.5 21.5h11a4 4 0 0 0 .6-7.95A6 6 0 0 0 10.6 12.2a4.75 4.75 0 0 0-.1 9.3z"
-        className="logo-mark-cloud"
-      />
-      <path d="M16 19.5v-6M13.25 16 16 13.25 18.75 16" className="logo-mark-arrow" />
-    </svg>
+    <Icon {...props}>
+      <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" />
+    </Icon>
+  );
+}
+
+export function SunIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4" />
+    </Icon>
+  );
+}
+
+export function SheetIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="4" y="3.5" width="16" height="17" rx="2" />
+      <path d="M4 9h16M4 14.5h16M10 9v11.5" />
+    </Icon>
   );
 }
