@@ -235,6 +235,8 @@ def _summary(tco: TcoResult) -> dict[str, Any]:
         "servers_unsized": tco.servers_unsized,
         "servers_without_sp_rate": tco.servers_without_sp_rate,
         "servers_sized_on_allocated": tco.servers_sized_on_allocated,
+        "servers_licence_not_priced": tco.servers_licence_not_priced,
+        "servers_os_unrecognised": tco.servers_os_unrecognised,
         "low_confidence": tco.low_confidence,
         "low_confidence_share_pct": None
         if tco.low_confidence_share_pct is None

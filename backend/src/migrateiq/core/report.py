@@ -66,8 +66,10 @@ NOTE_TEXT = {
     "os_unrecognised": "Operating system not recognised: priced as Linux",
     "os_licence_not_priced": "Red Hat or SUSE licence premium not included",
     "sql_licence_not_priced": "SQL Server licence not included",
+    "database_licence_not_priced": (
+        "SQL Server or Oracle Database licence not included (detected from the VM name)"
+    ),
     "burstable_for_light_non_production": "Burstable instance: lightly used, not production",
-    "family_fallback": "Preferred instance family too small: next family used",
     "exceeds_largest_instance": "Larger than the largest instance in the catalogue: not sized",
     "no_price_for_os": "No price for this operating system: not priced",
 }
@@ -76,8 +78,8 @@ STATUS_TEXT = {"sized": "Sized", "no_fit": "No fit", "unpriced": "Not priced"}
 DISCLAIMER = (
     "Estimates use AWS public On-Demand prices for compute and gp3 storage only; 1-year Compute "
     "Savings Plan figures are shown only when every priced server has a Savings Plan rate. "
-    "Licence premiums for Red Hat, SUSE and SQL Server, data transfer, backup and support are "
-    "not included. Servers that could not be sized are excluded from the totals."
+    "Licence premiums for Red Hat, SUSE, SQL Server and Oracle Database, data transfer, backup "
+    "and support are not included. Servers that could not be sized are excluded from the totals."
 )
 
 
@@ -281,6 +283,8 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
             "servers_unsized",
             "servers_without_sp_rate",
             "servers_sized_on_allocated",
+            "servers_licence_not_priced",
+            "servers_os_unrecognised",
         )
     }
     sp_available = bool(amount["aws_one_year_sp_monthly"])
@@ -309,6 +313,8 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
         ("Servers without a Savings Plan rate", amount["servers_without_sp_rate"]),
         ("Servers sized on allocated capacity", amount["servers_sized_on_allocated"]),
         ("Share of AWS cost sized on allocated capacity", _pct(amount["low_confidence_share_pct"])),
+        ("Servers with a licence not priced", amount["servers_licence_not_priced"]),
+        ("Servers with an unrecognised operating system", amount["servers_os_unrecognised"]),
     ]
     if not sp_available:
         rows.insert(9, ("Savings Plan figures: not available", SP_UNAVAILABLE_REASON))

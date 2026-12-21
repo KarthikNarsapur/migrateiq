@@ -45,7 +45,8 @@ _ONE_HUNDRED = Decimal(100)
 
 # Families AWS has superseded (Haswell/Broadwell era and the first burstable generation). They are
 # priced in the snapshot but never recommended: capacity is limited and a current type is cheaper
-# or equal for the same shape. The Price List marks them `currentGeneration: No`.
+# or equal for the same shape. The snapshot does not carry the Price List's `currentGeneration`
+# attribute, so this set is maintained by hand until scripts/build_price_snapshot.py records it.
 PREVIOUS_GENERATION_FAMILIES = frozenset({"c4", "m4", "r3", "r4", "t2", "x1", "x1e"})
 
 # AWS published baseline CPU, percent per vCPU, of the unlimited-mode burstable families
@@ -70,13 +71,19 @@ LICENCE_NOT_PRICED_NOTES = frozenset(
 )
 
 # RVTools reports the guest OS only, so a SQL Server or Oracle Database VM looks like a plain
-# Windows or Linux one. The VM name is the one free-text field that reaches sizing: a name token
-# such as MSSQL, SQL, SQL01, SQLSRV or ORACLE marks a commercial database whose licence is not
-# priced. MySQL, PostgreSQL and SQLite tokens do not match. A heuristic: it only lowers confidence.
+# Windows or Linux one. The VM name is the one free-text field that reaches sizing. A heuristic
+# that only lowers confidence, never the price:
+# - a name token containing "sql" (MSSQL, SQL01, SQLPROD01, PRODSQL01, WEBSQL, SQLSRV) marks SQL
+#   Server, unless it names a free engine (SQLite, MySQL, PostgreSQL, PgSQL, NoSQL);
+# - a token starting "oracle" or "oradb" marks Oracle Database, unless it is the Oracle Linux OS
+#   (the guest OS is Oracle Linux, the token is "oraclelinux...", or the next token is "linux").
 _NAME_TOKEN = re.compile(r"[a-z0-9]+", re.ASCII)
-_DATABASE_TOKEN = re.compile(
-    r"(?:mssql|sqlsrv|sqlserver|oracle|oradb)[a-z0-9]*|sql[0-9]*", re.ASCII
-)
+_FREE_SQL_ENGINES = ("sqlite", "mysql", "postgresql", "pgsql", "nosql")
+_ORACLE_PREFIXES = ("oracle", "oradb")
+
+# Owner decision 2026-12-21: flex types (no sustained 100% CPU) only for development and test.
+_NON_PRODUCTION = (Environment.DEVELOPMENT, Environment.TEST)
+FLEX_SUFFIX = "-flex"
 OS_UNRECOGNISED_NOTE = "os_unrecognised"
 
 
@@ -218,7 +225,7 @@ def _required(
 
 def _burstable_eligible(server: Server, options: SizingOptions) -> bool:
     return (
-        server.environment in (Environment.DEVELOPMENT, Environment.TEST)
+        server.environment in _NON_PRODUCTION
         and server.cpu_utilisation_pct is not None
         and server.cpu_utilisation_pct <= options.burstable_max_cpu_pct
     )
@@ -232,8 +239,17 @@ def _within_baseline(instance: InstanceType, sustained_vcpu: Decimal) -> bool:
     return pct is not None and sustained_vcpu <= Decimal(instance.vcpu) * pct / _ONE_HUNDRED
 
 
-def _names_a_commercial_database(name: str) -> bool:
-    return any(_DATABASE_TOKEN.fullmatch(token) for token in _NAME_TOKEN.findall(name.casefold()))
+def _names_a_commercial_database(name: str, os_text: str) -> bool:
+    tokens = _NAME_TOKEN.findall(name.casefold())
+    on_oracle_linux = "oracle linux" in os_text.casefold()
+    for index, token in enumerate(tokens):
+        if "sql" in token and not any(free in token for free in _FREE_SQL_ENGINES):
+            return True
+        if token.startswith(_ORACLE_PREFIXES) and not on_oracle_linux:
+            following = tokens[index + 1] if index + 1 < len(tokens) else ""
+            if not token.startswith("oraclelinux") and not following.startswith("linux"):
+                return True
+    return False
 
 
 def _billed_storage_gb(provisioned: float) -> Decimal:
@@ -258,7 +274,10 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
 
     os_class = classify_os(server.os)
     notes.extend(os_class.notes)
-    if _names_a_commercial_database(server.name) and "sql_licence_not_priced" not in notes:
+    if (
+        _names_a_commercial_database(server.name, server.os)
+        and "sql_licence_not_priced" not in notes
+    ):
         notes.append("database_licence_not_priced")
 
     architectures = {Architecture.X86_64}
@@ -276,6 +295,7 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
         t
         for t in catalogue.recommendable
         if t.architecture in architectures
+        and (not t.family.endswith(FLEX_SUFFIX) or server.environment in _NON_PRODUCTION)
         and Decimal(t.vcpu) >= need_vcpu
         and _decimal(t.memory_gb) >= need_memory
         and (
@@ -380,6 +400,7 @@ def size_servers(
 
 __all__ = [
     "BURSTABLE_BASELINE_PCT",
+    "FLEX_SUFFIX",
     "HOURS_PER_MONTH",
     "LICENCE_NOT_PRICED_NOTES",
     "OS_UNRECOGNISED_NOTE",

@@ -47,6 +47,8 @@ result lands in is reported as `category`; there is no `family_fallback` note an
 
 - Previous-generation families are never recommended, even when priced: `c4`, `m4`, `r3`, `r4`,
   `t2`, `x1`, `x1e` (`PREVIOUS_GENERATION_FAMILIES` in `core/sizing.py`).
+- Flex types (`*-flex`, for example `m7i-flex`) cannot sustain full CPU all the time. By owner
+  decision (2026-12-21) they are recommended only for development and test servers.
 - If no instance is large enough the server is `no_fit` and the notes say
   `exceeds_largest_instance`. In the current snapshot the largest is 896 vCPU / 16,384 GiB.
 
@@ -78,11 +80,17 @@ A burstable result carries `burstable_for_light_non_production`.
   `servers_licence_not_priced`. The figure is right for bring-your-own-licence and understates
   licence-included.
 - RVTools reports only the guest OS, so a SQL Server or Oracle Database VM looks like plain
-  Windows or Linux. When a token of the VM name is `MSSQL`, `SQL` (or `SQL01`), `SQLSRV`,
-  `SQLSERVER`, `ORACLE` or `ORADB` (case-insensitive; `MySQL`, `PostgreSQL` and `SQLite` do not
-  match) the result carries `database_licence_not_priced`, has `low` confidence and is counted in
-  `servers_licence_not_priced`. A heuristic: it never changes the price. Annotation and folder
-  text would be a better signal but the parser does not carry them.
+  Windows or Linux. The VM name is checked token by token (case-insensitive):
+  - a token containing `sql` (`MSSQL`, `SQL01`, `SQLPROD01`, `PRODSQL01`, `WEBSQL`, `SQLSRV`)
+    marks SQL Server, unless it names a free engine (`sqlite`, `mysql`, `postgresql`, `pgsql`,
+    `nosql`, also inside a longer token such as `prodmysql01`);
+  - a token starting `oracle` or `oradb` marks Oracle Database, unless it is the Oracle Linux OS:
+    the guest OS is Oracle Linux, the token starts `oraclelinux`, or the next token is `linux`.
+    So an Oracle Database VM whose guest OS is Oracle Linux is not detected.
+
+  A match adds `database_licence_not_priced`, `low` confidence and a count in
+  `servers_licence_not_priced`. It never changes the price. Annotation and folder text would be
+  a better signal but the parser does not carry them.
 - An unrecognised operating system is priced as Linux, carries `os_unrecognised`, has `low`
   confidence and is counted in `servers_os_unrecognised`.
 - A server whose fitting instances have no price for its operating system is `unpriced`.
@@ -120,8 +128,9 @@ A month is 730 hours.
   `is_complete` is false.
 - `servers_sized_on_allocated` and `low_confidence_share_pct` show how much of the AWS figure
   rests on servers sized from allocated capacity.
-- `low_confidence` is true when any server has `low` confidence: sized on allocated capacity, a
-  licence premium not priced, or an unrecognised operating system.
+- `low_confidence` is true when any server is sized on allocated capacity, or when any priced
+  server has `low` confidence (a licence premium not priced, or an unrecognised operating system).
+  An unsized server's licence note does not count, because it is not in the total.
 
 ## Input limits (inventory parsing)
 

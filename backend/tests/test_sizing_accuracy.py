@@ -53,9 +53,32 @@ BASELINE_PCT = {
     "2xlarge": 40,
 }
 BURSTABLE_FAMILIES = {"t3", "t3a", "t4g"}
+# Owner decision 2026-12-21: flex types (not for sustained high CPU) only for dev and test.
+NON_PRODUCTION = (Environment.DEVELOPMENT, Environment.TEST)
 # Name tokens that say a commercial database runs on the VM (RVTools carries the engine only in
 # free text such as the VM name, annotation or folder).
-DATABASE_PREFIXES = ("mssql", "sqlsrv", "sqlserver", "oracle", "oradb")  # or a token "sql", "sql01"
+# A name token containing "sql" names SQL Server unless it is one of the free engines; a token
+# starting "oracle" or "oradb" names Oracle Database unless it is the Oracle Linux OS.
+FREE_SQL_ENGINES = ("sqlite", "mysql", "postgresql", "pgsql", "nosql")
+
+
+def names_commercial_database(name: str, os_text: str) -> bool:
+    tokens = [t for t in re.split(r"[^a-z0-9]+", name.casefold()) if t]
+    for index, token in enumerate(tokens):
+        if "sql" in token and not any(free in token for free in FREE_SQL_ENGINES):
+            return True
+        if token.startswith(("oracle", "oradb")):
+            following = tokens[index + 1] if index + 1 < len(tokens) else ""
+            oracle_linux = (
+                "oracle linux" in os_text
+                or token.startswith("oraclelinux")
+                or following.startswith("linux")
+            )
+            if not oracle_linux:
+                return True
+    return False
+
+
 LICENCE_WORDS = ("red hat", "rhel", "suse", "sles")
 FREE_LINUX = (
     "ubuntu",
@@ -109,22 +132,21 @@ def oracle(s: Server) -> Expected:
         ("sql" in os_text and os_key == "windows")
         or (os_key == "linux" and any(w in os_text for w in LICENCE_WORDS))
         or (os_key == "linux" and not any(w in os_text for w in FREE_LINUX + LICENCE_WORDS))
-        or any(
-            token.startswith(DATABASE_PREFIXES) or re.fullmatch(r"sql[0-9]*", token)
-            for token in re.split(r"[^a-z0-9]+", s.name.casefold())
-        )
+        or names_commercial_database(s.name, os_text)
     )
     need_v = oracle_required(Decimal(s.vcpu), s.cpu_utilisation_pct)
     need_m = oracle_required(d(s.memory_gb), s.memory_utilisation_pct)
     low = s.cpu_utilisation_pct is None or s.memory_utilisation_pct is None or unpriced_licence
     may_burst = (
-        s.environment in (Environment.DEVELOPMENT, Environment.TEST)
+        s.environment in NON_PRODUCTION
         and s.cpu_utilisation_pct is not None
         and s.cpu_utilisation_pct <= 20
     )
     best: tuple[Decimal, str] | None = None
     for entry in RAW["instance_types"]:
         if entry["architecture"] != "x86_64" or entry["family"] in PREVIOUS_GENERATION:
+            continue
+        if entry["family"].endswith("-flex") and s.environment not in NON_PRODUCTION:
             continue
         if d(entry["vcpu"]) < need_v or d(entry["memory_gb"]) < need_m:
             continue
@@ -252,6 +274,31 @@ class TestBurstableBaseline:
         assert size_server(over, provider).instance_type == "t3.xlarge"
 
 
+class TestFlexOnlyForNonProduction:
+    def test_flex_is_never_chosen_outside_dev_and_test(
+        self, snapshot: SnapshotPricingProvider
+    ) -> None:
+        for environment in Environment:
+            for vcpu, memory_gb in ((2, 8), (4, 16), (8, 32), (16, 64), (2, 4), (8, 64)):
+                s = vm(vcpu, memory_gb, cpu=60, memory=60, environment=environment)
+                result = size_server(s, snapshot)
+                assert result.instance_type == oracle(s).name
+                family = (result.instance_type or "").split(".")[0]
+                if environment not in NON_PRODUCTION:
+                    assert not family.endswith("-flex"), (environment, result.instance_type)
+
+    def test_dev_may_use_flex_when_it_is_cheapest(self) -> None:
+        provider = StaticProvider(
+            extra=[
+                ("m7i-flex.2xlarge", Category.GENERAL, Architecture.X86_64, 8, 32, Decimal("0.1"))
+            ]
+        )
+        dev = server(8, 32, 50, 50, environment=Environment.DEVELOPMENT)
+        prod = server(8, 32, 50, 50, environment=Environment.PRODUCTION)
+        assert size_server(dev, provider).instance_type == "m7i-flex.2xlarge"
+        assert size_server(prod, provider).instance_type == "m.2xlarge"
+
+
 class TestLicencesAreNotSilentlyUnderCosted:
     @pytest.mark.parametrize("os", [RHEL, SUSE, WINDOWS_SQL, *UNKNOWN])
     def test_low_confidence_and_counted(self, snapshot: SnapshotPricingProvider, os: str) -> None:
@@ -262,6 +309,19 @@ class TestLicencesAreNotSilentlyUnderCosted:
         tco = compute_tco("1000", report)
         assert tco.low_confidence is True
         assert tco.servers_licence_not_priced + tco.servers_os_unrecognised == 1
+
+    def test_an_unsized_licensed_server_does_not_make_the_total_low_confidence(
+        self, snapshot: SnapshotPricingProvider
+    ) -> None:
+        servers = [
+            vm(4, 16, os=UBUNTU, cpu=50, memory=50, name="a"),
+            vm(4, 24576, os=RHEL, cpu=50, memory=100, name="too-big"),
+        ]
+        report = size_servers(servers, snapshot)
+        assert report.results[1].status is SizingStatus.NO_FIT
+        tco = compute_tco("1000", report)
+        assert tco.low_confidence is False
+        assert tco.servers_licence_not_priced == 0
 
     def test_plain_linux_and_windows_stay_normal(self, snapshot: SnapshotPricingProvider) -> None:
         servers = [
@@ -286,7 +346,20 @@ class TestDatabaseLicenceFromName:
 
     @pytest.mark.parametrize(
         "name",
-        ["PROD-MSSQL-STD-01", "prod-sql-02", "SQLSRV01", "db_sql_server_7", "PROD-ORACLE-RAC-01"],
+        [
+            "PROD-MSSQL-STD-01",
+            "prod-sql-02",
+            "SQLSRV01",
+            "db_sql_server_7",
+            "PROD-ORACLE-RAC-01",
+            "sqlprod01",
+            "SQLDB01",
+            "sqlclus01",
+            "prodsql01",
+            "websql",
+            "dbsql01",
+            "oradb-02",
+        ],
     )
     def test_flagged(self, snapshot: SnapshotPricingProvider, name: str) -> None:
         result = size_server(vm(4, 32, os=WINDOWS, name=name), snapshot)
@@ -296,11 +369,35 @@ class TestDatabaseLicenceFromName:
         assert tco.servers_licence_not_priced == 1
 
     @pytest.mark.parametrize(
-        "name", ["PROD-MYSQL-01", "pg-postgresql-02", "PROD-DB-01", "web-01", "sqlite-cache"]
+        "name",
+        [
+            "PROD-MYSQL-01",
+            "mysqldb01",
+            "prodmysql01",
+            "pg-postgresql-02",
+            "pgsql-01",
+            "PROD-DB-01",
+            "web-01",
+            "sqlite-cache",
+            "sqlite3-01",
+            "nosql-cluster",
+            "oraclelinux-web-01",
+            "oracle-linux-app-02",
+        ],
     )
     def test_not_flagged(self, snapshot: SnapshotPricingProvider, name: str) -> None:
         result = size_server(vm(4, 32, os=WINDOWS, name=name, cpu=50, memory=50), snapshot)
         assert "database_licence_not_priced" not in result.notes
+
+    def test_oracle_in_the_name_of_an_oracle_linux_vm_is_the_os(
+        self, snapshot: SnapshotPricingProvider
+    ) -> None:
+        linux = vm(
+            4, 32, os="Oracle Linux 8 (64-bit)", name="PROD-ORACLE-APP-01", cpu=50, memory=50
+        )
+        assert "database_licence_not_priced" not in size_server(linux, snapshot).notes
+        windows = vm(4, 32, os=WINDOWS, name="PROD-ORACLE-APP-01", cpu=50, memory=50)
+        assert "database_licence_not_priced" in size_server(windows, snapshot).notes
 
     def test_one_vcpu_sixteen_gib_is_not_put_on_high_memory(
         self, snapshot: SnapshotPricingProvider
@@ -405,11 +502,12 @@ def complex_estate(count: int = 200, seed: int = 20261221) -> list[Server]:
     return estate
 
 
-class TestComplexEstate:
-    @pytest.fixture(scope="class")
-    def estate(self) -> list[Server]:
-        return complex_estate()
+@pytest.fixture(scope="module")
+def estate() -> list[Server]:
+    return complex_estate()
 
+
+class TestComplexEstate:
     def test_every_server_matches_the_oracle(
         self, snapshot: SnapshotPricingProvider, estate: list[Server]
     ) -> None:

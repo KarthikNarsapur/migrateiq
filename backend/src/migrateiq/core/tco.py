@@ -146,12 +146,14 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
     for result in report.results:
         if result.sized_on_allocated_capacity:
             flagged += 1
-        if result.confidence is Confidence.LOW:
-            any_low = True
         if result.status is not SizingStatus.SIZED:
             unsized += 1
             continue
         priced += 1
+        # Only a figure that is in the total can make the total low confidence. A server sized on
+        # allocated capacity counts either way (it is `servers_sized_on_allocated`).
+        if result.confidence is Confidence.LOW:
+            any_low = True
         if LICENCE_NOT_PRICED_NOTES.intersection(result.notes):
             licence += 1
         if OS_UNRECOGNISED_NOTE in result.notes:
@@ -194,7 +196,7 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         servers_sized_on_allocated=flagged,
         servers_licence_not_priced=licence,
         servers_os_unrecognised=unrecognised,
-        low_confidence=any_low,
+        low_confidence=flagged > 0 or any_low,
         low_confidence_share_pct=share,
         is_complete=unsized == 0,
         pricing_source=report.pricing_source,

@@ -105,3 +105,24 @@ describe("ResultsView Savings Plan figures", () => {
     expect(view.textContent).not.toContain("Not available");
   });
 });
+
+describe("ResultsView summary counts", () => {
+  it("shows the licence and operating system counts", () => {
+    const view = render({
+      summary: { servers_licence_not_priced: 5, servers_os_unrecognised: 3 },
+      tco: { ...COMMON, servers_licence_not_priced: 5, servers_os_unrecognised: 3 },
+      servers: [{ name: "a", on_demand_monthly: "10.00", one_year_sp_monthly: null }],
+    });
+    expect(rowValue(view, "Licence not priced (Red Hat, SUSE, SQL Server, Oracle)")).toBe("5");
+    expect(rowValue(view, "Operating system not recognised")).toBe("3");
+  });
+
+  it("shows a dash for results stored before the counts existed", () => {
+    const view = render({
+      summary: {},
+      tco: { ...COMMON },
+      servers: [{ name: "a", on_demand_monthly: "10.00", one_year_sp_monthly: null }],
+    });
+    expect(rowValue(view, "Operating system not recognised")).toBe("—");
+  });
+});
