@@ -206,7 +206,9 @@ module "web" {
   bucket_name     = local.web_bucket_name
   log_bucket_name = module.storage.log_bucket_name
 
-  # Off until AWS verifies the account. Nothing that exists is gated by it.
+  # Off until AWS verifies the account. It also gates the web bucket, its KMS
+  # key and the CloudFront web ACL, which cost money and protect nothing while
+  # the app is on Cloudflare Pages.
   enable_cloudfront = var.enable_cloudfront
 
   # The browser posts pre-signed uploads to the uploads bucket's regional
@@ -216,7 +218,7 @@ module "web" {
   api_origin     = local.api_origin
   cognito_origin = local.cognito_origin
 
-  # aws_s3_bucket_logging.web needs the log bucket policy, which is in the
+  # aws_s3_bucket_logging.site needs the log bucket policy, which is in the
   # storage module and is not reachable through log_bucket_name alone.
   depends_on = [module.storage]
 

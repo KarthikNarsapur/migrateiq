@@ -28,7 +28,7 @@ flowchart LR
 
   subgraph TB1["TB1 AWS edge"]
     CF["CloudFront + OAC (off in dev)<br/>response headers policy"]
-    WAFW["WAF (CLOUDFRONT scope, us-east-1)<br/>attached to nothing while CloudFront is off"]
+    WAFW["WAF (CLOUDFRONT scope, us-east-1)<br/>not created while CloudFront is off"]
     APIGW["API Gateway REST (REGIONAL)<br/>Cognito ID-token authorizer<br/>request validation, throttling"]
     WAFA["WAF (REGIONAL)"]
     COG["Cognito user pool<br/>MFA ON (TOTP), self sign-up"]
@@ -47,7 +47,7 @@ flowchart LR
   end
 
   subgraph TB3["TB3 Workload account: data"]
-    S3W["S3 web bucket (KMS)"]
+    S3W["S3 web bucket (KMS)<br/>not created while CloudFront is off"]
     S3U["S3 uploads bucket<br/>incoming/&lt;tenant&gt;/... (KMS, versioned)"]
     S3R["S3 reports bucket<br/>results/&lt;tenant&gt;/... (KMS)"]
     S3L["S3 access-log bucket (SSE-S3)"]
@@ -99,7 +99,7 @@ flowchart LR
   S3U & S3R & S3W --> S3L
   GH --> PLAN & APPLY --> STATE
   classDef off stroke-dasharray: 5 5,color:#666
-  class CF,WAFW off
+  class CF,WAFW,S3W off
   GH -- "package, sha256 checked" --> S3A
   S3A --> L1 & L2 & L3 & L4 & L5 & W & PTG
   GH -- "publish job, no AWS credentials" --> CFP
@@ -111,8 +111,8 @@ Where each component is defined:
 |---|---|
 | CloudFront (count-gated, off), OAC, response headers policy | `infra/modules/web/cloudfront.tf` |
 | Security headers, one source for both hosts | `infra/modules/web/security_headers.json`, `scripts/render_pages_headers.py` |
-| WAF for CloudFront (attached to nothing while CloudFront is off) | `infra/modules/web/waf.tf` |
-| Web bucket and its key (not the dev host) | `infra/modules/web/main.tf` |
+| WAF for CloudFront (not created while CloudFront is off) | `infra/modules/web/waf.tf` |
+| Web bucket and its key (not created while CloudFront is off; not the dev host) | `infra/modules/web/main.tf` |
 | Cloudflare Pages publishing and runtime config | `.github/workflows/deploy-dev.yml`, `scripts/validate_frontend_config.py`, `docs/web-hosting.md` |
 | Frontend | `frontend/src/auth/tokenStore.ts`, `frontend/src/auth/oauth.ts`, `frontend/src/api/client.ts` |
 | Sign-up trigger (Pre Token Generation Lambda, role, log group) | `infra/modules/auth/pre_token.tf`, `backend/src/migrateiq/handlers/pre_token_generation.py`, `backend/src/migrateiq/common/cognito_trigger.py` |
@@ -150,7 +150,7 @@ without those values creates no API; the dev pipeline always supplies them.
 | Id | Boundary | What crosses it | Control at the boundary | Evidence |
 |---|---|---|---|---|
 | TB0 to TB1 | Internet to AWS edge | Browser HTTPS to API Gateway; managed-login sign-in to Cognito | WAF managed rules and a per-IP rate rule on the API; Cognito threat protection. Sign-up is open, with no CAPTCHA (G-AUTH-2). | `infra/modules/api/waf.tf::aws_wafv2_web_acl.api`, `infra/modules/auth/main.tf::aws_cognito_user_pool.this` |
-| TB0 to TB6 | Internet to the static web host | Browser HTTPS to `pages.dev` for HTML, JavaScript, CSS and the public `config.json` | Strict CSP, HSTS and the other rule 10 headers from one shared file, rendered into `_headers`; no customer data passes through the host. No WAF, rate limit or access log, and the TLS floor is Cloudflare-managed (G-HOST-1, G-HOST-2, G-HOST-4). The CloudFront option (off) has a WAF and a response headers policy built from the same file. | `infra/modules/web/security_headers.json`, `scripts/render_pages_headers.py`, `infra/modules/web/waf.tf::aws_wafv2_web_acl.web`, `infra/modules/web/cloudfront.tf::aws_cloudfront_response_headers_policy.web` |
+| TB0 to TB6 | Internet to the static web host | Browser HTTPS to `pages.dev` for HTML, JavaScript, CSS and the public `config.json` | Strict CSP, HSTS and the other rule 10 headers from one shared file, rendered into `_headers`; no customer data passes through the host. No WAF, rate limit or access log, and the TLS floor is Cloudflare-managed (G-HOST-1, G-HOST-2, G-HOST-4). The CloudFront option (off) has a WAF and a response headers policy built from the same file. | `infra/modules/web/security_headers.json`, `scripts/render_pages_headers.py`, `infra/modules/web/waf.tf::aws_wafv2_web_acl.site`, `infra/modules/web/cloudfront.tf::aws_cloudfront_response_headers_policy.web` |
 | TB1 to TB2 | API Gateway to Lambda | Requests that carry a Cognito ID token that API Gateway verified | `COGNITO_USER_POOLS` authorizer on every non-OPTIONS method; request models reject unknown fields; each function re-reads the tenant only from the verified `custom:tenant_id` claim via `common.auth`; Lambda invoke permission limited to this API's execution ARN | `infra/modules/api/api.tf::aws_api_gateway_authorizer.cognito`, `backend/src/migrateiq/common/auth.py::get_tenant_context`, `infra/modules/api/lambda.tf::aws_lambda_permission.api` |
 | TB0 to TB3 (direct) | Browser to S3 uploads and reports | A pre-signed POST (upload) and a pre-signed GET (report) | 5 minute expiry, one exact key, fixed content type, `content-length-range`, required SSE-KMS key; the uploads and reports bucket policy denies non-TLS and TLS below 1.2 (the web and artifact buckets deny non-TLS only) | `backend/src/migrateiq/services/uploads.py`, `backend/src/migrateiq/services/reports.py`, `infra/modules/storage/main.tf::data.aws_iam_policy_document.data_bucket`, `backend/tests/test_infra_storage_static.py::test_data_bucket_policy_denies_non_tls_and_tls_below_1_2` |
 | TB3 untrusted to trusted | Uploaded object to parser | Customer file bytes | Readable only after GuardDuty tags the version `NO_THREATS_FOUND` (bucket policy `NoReadUnlessClean`); read pinned to the tagged `VersionId`; size and type checked before reading; parser rejects formulas, macros, archive bombs | `infra/modules/storage/main.tf`, `backend/src/migrateiq/services/processing.py`, `backend/src/migrateiq/core/_xlsx_safety.py` |

@@ -1,6 +1,10 @@
 # CloudFront web ACLs must be created in us-east-1 with scope CLOUDFRONT, so
 # every resource here uses the aws.us_east_1 provider alias. The alias carries
 # the Project and Environment default tags the apply role requires.
+#
+# The web ACL exists only while enable_cloudfront is true: a CloudFront-scope
+# ACL costs a monthly fee per ACL and per rule, and with no distribution it is
+# attached to nothing.
 
 locals {
   managed_rule_groups = {
@@ -19,10 +23,11 @@ locals {
   }
 }
 
-resource "aws_wafv2_web_acl" "web" {
+resource "aws_wafv2_web_acl" "site" {
   #checkov:skip=CKV2_AWS_31: WAF logging needs a Firehose or log group in us-east-1 that no module owns yet; sampled requests and metrics are enabled meanwhile.
   #checkov:skip=CKV_AWS_192: The Log4j rule is in AWSManagedRulesKnownBadInputsRuleSet, which is attached below.
   provider = aws.us_east_1
+  count    = local.cloudfront_count
 
   name        = "${var.name_prefix}-web"
   description = "Web ACL for the ${var.name_prefix} CloudFront distribution"

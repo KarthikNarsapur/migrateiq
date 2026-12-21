@@ -94,7 +94,7 @@ output "web_app_origin" {
 }
 
 output "web_bucket_name" {
-  description = "Name of the private web bucket the deploy workflow uploads to."
+  description = "Name of the private web bucket the deploy workflow uploads to. Null while enable_cloudfront is false."
   value       = module.web.web_bucket_name
 }
 
