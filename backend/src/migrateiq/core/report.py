@@ -63,6 +63,10 @@ BIDI_CONTROLS = frozenset("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u206
 NOTE_TEXT = {
     "cpu_utilisation_missing": "CPU utilisation missing: sized on allocated vCPU",
     "memory_utilisation_missing": "Memory utilisation missing: sized on allocated memory",
+    "utilisation_snapshot_not_used": (
+        "Utilisation in the RVTools export is a single sample, not a peak: sized on allocated"
+        " capacity"
+    ),
     "os_unrecognised": "Operating system not recognised: priced as Linux",
     "os_licence_not_priced": "Red Hat or SUSE licence premium not included",
     "sql_licence_not_priced": "SQL Server licence not included",

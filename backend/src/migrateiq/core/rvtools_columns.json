@@ -19,6 +19,11 @@
       "aliases": ["Total disk capacity MiB", "Provisioned MiB", "Total disk capacity MB", "Provisioned MB"],
       "divisor": 1024
     },
+    "storage_in_use": {
+      "required": false,
+      "aliases": ["In Use MiB", "In Use MB"],
+      "divisor": 1024
+    },
     "os": {
       "required": true,
       "aliases": ["OS according to the configuration file", "OS according to the VMware Tools"]
@@ -26,6 +31,22 @@
     "template": {
       "required": false,
       "aliases": ["Template"]
+    },
+    "srm_placeholder": {
+      "required": false,
+      "aliases": ["SRM Placeholder"]
+    },
+    "powerstate": {
+      "required": false,
+      "aliases": ["Powerstate"]
+    },
+    "vm_id": {
+      "required": false,
+      "aliases": ["VM ID"]
+    },
+    "sdk_uuid": {
+      "required": false,
+      "aliases": ["VI SDK UUID"]
     }
   }
 }

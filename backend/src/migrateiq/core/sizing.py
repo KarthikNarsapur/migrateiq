@@ -25,11 +25,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
 
-from migrateiq.core.inventory import Environment, Server
+from migrateiq.core.inventory import Environment, Server, UtilisationSource
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
     Architecture,
@@ -236,6 +236,19 @@ def _burstable_eligible(server: Server, options: SizingOptions) -> bool:
     )
 
 
+SNAPSHOT_NOT_USED_NOTE = "utilisation_snapshot_not_used"
+
+
+def _without_snapshot_utilisation(server: Server) -> Server:
+    """Snapshot guard: RVTools utilisation is one point-in-time sample, not a peak, so until the
+    sizing rules weigh it explicitly it must not drive right-sizing. Such a server is sized on
+    allocation, exactly as if it had no utilisation; the figures stay on the Server for display.
+    """
+    if server.utilisation_source is UtilisationSource.RVTOOLS_SNAPSHOT:
+        return replace(server, cpu_utilisation_pct=None, memory_utilisation_pct=None)
+    return server
+
+
 def _within_baseline(instance: InstanceType, sustained_vcpu: Decimal) -> bool:
     """True if the measured load fits under the burstable type's published baseline."""
     baseline = BURSTABLE_BASELINE_PCT.get(instance.family, {})
@@ -267,6 +280,8 @@ def _billed_storage_gb(provisioned: float) -> Decimal:
 
 
 def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> ServerSizing:
+    snapshot_ignored = server.utilisation_source is UtilisationSource.RVTOOLS_SNAPSHOT
+    server = _without_snapshot_utilisation(server)
     headroom = _decimal(options.headroom)
     floor = _decimal(options.utilisation_floor_pct)
     vcpu_allocated = Decimal(server.vcpu)
@@ -275,10 +290,14 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
     need_memory = _required(memory_allocated, server.memory_utilisation_pct, floor, headroom)
 
     notes: list[str] = []
-    if server.cpu_utilisation_pct is None:
-        notes.append("cpu_utilisation_missing")
-    if server.memory_utilisation_pct is None:
-        notes.append("memory_utilisation_missing")
+    if snapshot_ignored:
+        # The export had figures, so "missing" would be wrong: say why they were not used.
+        notes.append(SNAPSHOT_NOT_USED_NOTE)
+    else:
+        if server.cpu_utilisation_pct is None:
+            notes.append("cpu_utilisation_missing")
+        if server.memory_utilisation_pct is None:
+            notes.append("memory_utilisation_missing")
     on_allocated = bool(notes)
 
     os_class = classify_os(server.os)

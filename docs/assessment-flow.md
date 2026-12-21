@@ -43,6 +43,87 @@ signs the form first and then writes the item, so a signing failure leaves nothi
   `content-length-range [1, declared size]`. No `starts-with`.
 - Limits are per type: CSV 5 MiB and xlsx 10 MiB, the same constants the parser uses.
 
+## Inventory formats
+
+The parser is `core/inventory.py`; the RVTools column aliases are data in
+`core/rvtools_columns.json`. Limits: CSV 5 MiB, xlsx 10 MiB (64 MiB decompressed across every
+part), 5,000 servers, 10,000 scanned rows, 256 characters in any cell that is read (long `Path` or
+`Annotation` cells are not read), 1,000,000 cells visited; 32 columns for the template and 160
+for a vInfo layout.
+
+| Upload | Layout | Notes |
+|--------|--------|-------|
+| `.xlsx` | RVTools export | Only the `vInfo` tab is read, wherever it sits and also when hidden. The other tabs of a full export (vPartition, vDisk, vNetwork, vFileInfo, ...) may be longer than vInfo: the row limit binds only vInfo. They still count towards the file size and the decompressed total. |
+| `.csv` | MigrateIQ template | `name, os, vcpu, memory_gb, storage_gb, cpu_utilisation_pct, memory_utilisation_pct, environment`. |
+| `.csv` | RVTools vInfo tab saved as CSV | Recognised by its `VM` column; read with the same aliases, units and skip rules as the workbook. Large estates fit better as `.xlsx` (a vInfo row is often 1 to 2 KB of text). |
+
+CSV files are UTF-8, with or without a BOM, LF or CRLF line endings and standard quoting. The
+delimiter is a comma, or a semicolon when only a semicolon makes the header row recognisable
+(what Excel writes in locales with a decimal comma). In a semicolon file numbers use a decimal
+comma (`4,5`) and a dot is refused, because in those locales a dot groups thousands. Grouping
+separators (`16,384`, `16.384`, `16 384`) and unit suffixes are refused everywhere as
+`invalid_number`, never guessed. In a vInfo CSV the vCPU column and every field the column
+definition converts from MiB or MB (a `divisor` in `rvtools_columns.json`) accept whole numbers
+only, as RVTools writes them, so `102,400` is a row error in either delimiter. Negative numeric
+cells in a workbook, `-0.0` included, are `out_of_range`. UTF-16 ("Unicode text") and
+tab-separated files are not accepted.
+
+vInfo columns (any alias, matched ignoring case and spacing; with several aliases present the
+first non-blank one in this order is used per row):
+
+| Field | Accepted headers | Unit |
+|-------|------------------|------|
+| name | `VM`, `VM Name` | |
+| vcpu | `CPUs`, `Num CPUs` | count |
+| memory | `Memory`, `Memory MiB`, `Memory MB` | MiB (RVTools' "MB" is base 2 too) |
+| storage | `Total disk capacity MiB`, `Provisioned MiB`, `Total disk capacity MB`, `Provisioned MB` | MiB |
+| os | `OS according to the configuration file`, `OS according to the VMware Tools` | |
+| template (optional) | `Template` | rows flagged true are skipped |
+| srm_placeholder (optional) | `SRM Placeholder` | rows flagged true are skipped |
+| storage_in_use (optional) | `In Use MiB`, `In Use MB` | MiB; exposed as `storage_in_use_gb`, not costed |
+| powerstate (optional) | `Powerstate` | needed for utilisation |
+| vm_id, sdk_uuid (optional) | `VM ID`, `VI SDK UUID` | join keys for utilisation |
+
+**Utilisation from an xlsx export** (display only for now: the sizing snapshot guard in
+`docs/sizing-rules.md` sizes these servers on allocation). When vInfo has `Powerstate`, CPU utilisation is
+`Overall / Max` (MHz) from the `vCPU` tab and memory utilisation is `Consumed / Size MiB` from the
+`vMemory` tab, rounded up to 0.01; a value above 100 is capped at 100 and a negative value is
+refused. Consumed is used rather than Active because
+Active is a sampled working-set estimate that is often far below what the guest needs, and
+undersizing memory is an outage while oversizing is only a cost. Both are **one point-in-time
+sample**, not an average or a peak, so servers carry `utilisation_source = rvtools_snapshot`
+(template figures are `declared`). Rows are joined by `VM ID`, qualified by `VI SDK UUID` when
+both tabs have it; without a `VM ID` in both tabs, by VM name. A key that appears more than once
+(on either side, templates included) gets no utilisation, and so do powered-off and suspended
+VMs (their counters read zero), VMs missing from the tab and rows with an invalid value; none of
+these fails the file. A missing tab, or one without the needed columns, means no utilisation.
+The two tabs have the same row, column and per-tab work limits as vInfo, and breaking one
+rejects the file. `ParseResult.utilisation_matched` counts the servers that received a figure. A
+vInfo CSV carries no utilisation.
+
+RVTools 4.x has `Total disk capacity MiB`, the sum of the virtual disks, which is preferred.
+RVTools 3.x has only `Provisioned MB`, which also counts swap and snapshot files, so storage
+from a 3.x export is somewhat high. Powered-off and suspended VMs are included. Rows are never
+merged: the same name from two vCenters is two servers. Templates and SRM placeholders appear in
+`skipped_rows`.
+
+Workbook safety (CLAUDE.md rule 6) is unchanged by the format: macros, external links,
+embedded objects, DTDs and any formula in any worksheet reject the whole file before a cell is
+read, and text starting with `= + - @`, tab or carriage return is a row error in both formats. A
+sheet is read only if its part is an `.xml` part under `xl/worksheets/`, the parts the formula
+scan covers (any other location is `unreadable_file`), and a worksheet tag whose name or prefix
+is longer than 32 characters, or contains a non-ASCII character, is `unsafe_xml`, so neither can
+hide a formula or a row from the ASCII scan patterns. A row number that is not plain digits
+counts as too many rows, and a row start tag longer than 3,072 characters after its name is
+`unsafe_xml`, so its `r` attribute always falls inside the scan window. Every XML part must be in
+an ASCII-compatible encoding (UTF-8 in practice): a UTF-16 or UTF-32 byte order mark, or any NUL
+byte, is `unsafe_xml`, because a wide encoding would hide `<f>` and `<!DOCTYPE` from the byte
+scans while the XML parser still reads them. The scan patterns are bounded and stop at the next
+tag, so their cost is linear in the file size. The worst case measured is about 35 seconds:
+60 MiB of empty `<c/>` cells in one row, bounded by the 64 MiB decompressed cap and well inside
+the 240-second worker budget. The parser also refuses to run (`unsafe_configuration`) if openpyxl would use lxml instead of defusedxml;
+lxml is not in either lockfile, and the tests force `OPENPYXL_LXML=False`.
+
 ## Start
 
 The uploads bucket denies `s3:GetObject` on any object without a clean scan tag, and a HEAD needs

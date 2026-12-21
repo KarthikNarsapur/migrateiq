@@ -181,6 +181,11 @@ def build(requirements: Path, source: Path, output: Path) -> str:
         dependencies.mkdir()
         install_dependencies(requirements, dependencies)
         entries = _collect(dependencies, "", _excluded_dependency)
+        # With lxml importable openpyxl stops parsing workbook XML through defusedxml, and the
+        # inventory parser then refuses every workbook (unsafe_configuration).
+        lxml = sorted(name for name in entries if name.split("/")[0].lower().startswith("lxml"))
+        if lxml:
+            raise PackagingError(f"lxml must not be packaged: {lxml[0]}")
         own = _collect(source, "migrateiq", _excluded_source)
         clashes = sorted(set(entries) & set(own))
         if clashes:
