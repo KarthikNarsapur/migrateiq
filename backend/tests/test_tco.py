@@ -80,7 +80,8 @@ class TestArithmetic:
     def test_an_empty_estate(self, provider: StaticProvider) -> None:
         result = compute_tco("500", report_for(provider))
         assert result.aws_on_demand_monthly == Decimal("0.00")
-        assert result.saving_on_demand_monthly == Decimal("500.00")
+        assert result.saving_on_demand_monthly is None  # nothing to compare: not a 100 % saving
+        assert result.comparison_available is False
         assert result.servers_total == 0
 
     def test_all_servers_lacking_a_rate_gives_no_savings_plan_figures(self) -> None:

@@ -37,7 +37,11 @@ from typing import Any
 
 from migrateiq.core.inventory import MAX_ROWS
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
-from migrateiq.core.tco import SP_UNAVAILABLE_REASON, suppress_unavailable_savings_plan
+from migrateiq.core.tco import (
+    NO_COMPARISON_REASON,
+    SP_UNAVAILABLE_REASON,
+    suppress_unavailable_savings_plan,
+)
 
 PDF_CONTENT_TYPE = "application/pdf"
 CSV_CONTENT_TYPE = "text/csv; charset=utf-8"
@@ -83,8 +87,18 @@ DISCLAIMER = (
     "Estimates use AWS public On-Demand prices for compute and gp3 storage only; 1-year Compute "
     "Savings Plan figures are shown only when every priced server has a Savings Plan rate. "
     "Licence premiums for Red Hat, SUSE, SQL Server and Oracle Database, data transfer, backup "
-    "and support are not included. Servers that could not be sized are excluded from the totals."
+    "and support are not included. Servers that could not be sized, and servers that are powered "
+    "off or suspended, are excluded from the totals."
 )
+POWER_STATE_TEXT = {
+    "on": "Powered on",
+    "off": "Powered off",
+    "suspended": "Suspended",
+    "unknown": "Unknown (treated as on)",
+}
+MAX_ASSUMPTIONS = 32
+MAX_SERVICE_LINES = 32
+MAX_LICENCE_KINDS = 16
 
 
 class ReportRefusedError(ValueError):
@@ -118,6 +132,17 @@ class _Server:
     on_demand_monthly: str
     one_year_sp_monthly: str
     storage_monthly: str
+    # Absent in results stored before the pilot defaults: such a server is in the estimate.
+    included: bool = True
+    power_state: str = ""
+    storage_in_use_gb: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _ServiceLine:
+    service: str
+    servers: str
+    monthly: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +151,20 @@ class _Report:
     tco: Mapping[str, Any]
     servers: tuple[_Server, ...]
     generated: str
+    # None / empty for results stored before these existed: the sections are then left out.
+    services: tuple[_ServiceLine, ...] = ()
+    services_total: str = ""
+    licences: tuple[tuple[str, str], ...] = ()
+    has_licences: bool = False
+    assumptions: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def included(self) -> tuple[_Server, ...]:
+        return tuple(s for s in self.servers if s.included)
+
+    @property
+    def excluded(self) -> tuple[_Server, ...]:
+        return tuple(s for s in self.servers if not s.included)
 
 
 def _require_presentable(document: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -215,6 +254,56 @@ def _server(raw: object) -> _Server:
         on_demand_monthly=_amount(raw.get("on_demand_monthly")),
         one_year_sp_monthly=_amount(raw.get("one_year_sp_monthly")),
         storage_monthly=_amount(raw.get("storage_monthly")),
+        included=raw.get("included") is not False,
+        power_state=_text(raw.get("power_state")),
+        storage_in_use_gb=_quantity(raw.get("storage_in_use_gb")),
+    )
+
+
+def _mapping_list(value: object, limit: int) -> list[Mapping[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > limit:
+        raise ReportDataError("invalid_block")
+    if not all(isinstance(item, Mapping) for item in value):
+        raise ReportDataError("invalid_block")
+    return value
+
+
+def _services(document: Mapping[str, Any]) -> tuple[tuple[_ServiceLine, ...], str]:
+    block = document.get("service_summary")
+    if block is None:
+        return (), ""
+    if not isinstance(block, Mapping):
+        raise ReportDataError("invalid_block")
+    lines = tuple(
+        _ServiceLine(
+            service=_text(item.get("service")),
+            servers=_amount(item.get("servers")),
+            monthly=_amount(item.get("monthly")),
+        )
+        for item in _mapping_list(block.get("lines"), MAX_SERVICE_LINES)
+    )
+    return lines, _amount(block.get("total_monthly"))
+
+
+def _licences(document: Mapping[str, Any]) -> tuple[tuple[tuple[str, str], ...], bool]:
+    block = document.get("licences_not_included")
+    if block is None:
+        return (), False
+    if not isinstance(block, Mapping):
+        raise ReportDataError("invalid_block")
+    rows = tuple(
+        (_text(item.get("label")), _amount(item.get("servers")))
+        for item in _mapping_list(block.get("by_kind"), MAX_LICENCE_KINDS)
+    )
+    return rows, True
+
+
+def _assumptions(document: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (_text(item.get("text")), _text(item.get("value")))
+        for item in _mapping_list(document.get("assumptions"), MAX_ASSUMPTIONS)
     )
 
 
@@ -235,11 +324,18 @@ def _load(document: object, generated_at: datetime) -> _Report:
     # Results stored before Savings Plan figures were withheld: never print their on-demand
     # numbers under the Savings Plan names.
     tco, servers = suppress_unavailable_savings_plan(tco, servers)
+    services, services_total = _services(document)
+    licences, has_licences = _licences(document)
     return _Report(
         assessment_id=assessment_id,
         tco=tco,
         servers=tuple(_server(s) for s in servers),
         generated=generated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+        services=services,
+        services_total=services_total,
+        licences=licences,
+        has_licences=has_licences,
+        assumptions=_assumptions(document),
     )
 
 
@@ -289,6 +385,8 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
             "servers_sized_on_allocated",
             "servers_licence_not_priced",
             "servers_os_unrecognised",
+            "servers_excluded",
+            "excluded_would_add_monthly",
         )
     }
     sp_available = bool(amount["aws_one_year_sp_monthly"])
@@ -322,7 +420,54 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
     ]
     if not sp_available:
         rows.insert(9, ("Savings Plan figures: not available", SP_UNAVAILABLE_REASON))
+    if report.tco.get("comparison_available") is False:
+        rows.insert(
+            1,
+            (
+                "Comparison with current cost: not available",
+                _text(report.tco.get("comparison_unavailable_reason")) or NO_COMPARISON_REASON,
+            ),
+        )
+    if amount["servers_excluded"]:
+        rows.extend(
+            [
+                (
+                    "Servers left out: powered off or suspended",
+                    f"{amount['servers_excluded']} (not in any total above)",
+                ),
+                (
+                    "Would add per month if migrated, On-Demand",
+                    _money(amount["excluded_would_add_monthly"], currency),
+                ),
+            ]
+        )
     return rows
+
+
+def _service_rows(report: _Report) -> list[tuple[str, str, str]]:
+    """Service, servers, monthly On-Demand cost; the last row is the total."""
+    currency = _text(report.tco.get("currency")) or "USD"
+    rows = [(s.service, s.servers, _money(s.monthly, currency)) for s in report.services]
+    rows.append(
+        ("Total (equals AWS On-Demand monthly cost)", "", _money(report.services_total, currency))
+    )
+    return rows
+
+
+def _excluded_rows(report: _Report) -> list[tuple[str, ...]]:
+    """Name, power state, vCPU, memory, storage, would-be monthly cost of each left-out server."""
+    currency = _text(report.tco.get("currency")) or "USD"
+    return [
+        (
+            s.name,
+            POWER_STATE_TEXT.get(s.power_state, s.power_state),
+            s.vcpu,
+            s.memory_gb,
+            s.storage_gb,
+            _money(s.on_demand_monthly, currency) if s.on_demand_monthly else "not priced",
+        )
+        for s in report.excluded
+    ]
 
 
 def _note_text(code: str) -> str:
@@ -331,8 +476,10 @@ def _note_text(code: str) -> str:
 
 def _findings(report: _Report) -> list[tuple[str, str]]:
     """Readiness findings: how many servers each status and note applies to, in a fixed order."""
-    statuses = Counter(s.status for s in report.servers)
-    notes = Counter(code for s in report.servers for code in dict.fromkeys(s.notes))
+    # Servers left out of the total (powered off or suspended) are not part of the findings.
+    servers = report.included
+    statuses = Counter(s.status for s in servers)
+    notes = Counter(code for s in servers for code in dict.fromkeys(s.notes))
     rows = [
         (f"Servers: {STATUS_TEXT.get(status, status)}", str(statuses[status]))
         for status in sorted(statuses, key=lambda s: (s not in STATUS_TEXT, s))
@@ -394,6 +541,18 @@ SERVER_COLUMNS = (
     "1-year Savings Plan monthly",
     "Storage monthly",
     "Findings",
+    "Power state",
+    "Storage in use GiB (information only)",
+)
+
+
+EXCLUDED_COLUMNS = (
+    "Server",
+    "Power state",
+    "vCPU",
+    "Memory GiB",
+    "Storage GiB",
+    "Would cost per month if migrated",
 )
 
 
@@ -416,6 +575,8 @@ def _server_row(server: _Server) -> list[object]:
         server.one_year_sp_monthly or NOT_AVAILABLE,
         server.storage_monthly,
         "; ".join(_note_text(code) for code in server.notes),
+        POWER_STATE_TEXT.get(server.power_state, server.power_state),
+        server.storage_in_use_gb,
     ]
 
 
@@ -428,12 +589,34 @@ def _csv_rows(report: _Report) -> Iterable[Sequence[object]]:
     yield ()
     yield ("Total cost of ownership", "")
     yield from _summary_rows(report)
+    if report.services:
+        yield ()
+        yield ("Monthly cost by AWS service, On-Demand", "", "")
+        yield ("Service", "Servers", "Monthly cost")
+        yield from _service_rows(report)
+    if report.excluded:
+        yield ()
+        yield ("Servers left out of the total: powered off or suspended",)
+        yield (
+            "These servers are not in any total above. The last column is what each would cost "
+            "per month, On-Demand, if migrated.",
+        )
+        yield EXCLUDED_COLUMNS
+        yield from _excluded_rows(report)
+    if report.has_licences:
+        yield ()
+        yield ("Licences not included in the total", "Servers")
+        yield from report.licences
+    if report.assumptions:
+        yield ()
+        yield ("Assumption", "Value")
+        yield from report.assumptions
     yield ()
     yield ("Readiness finding", "Servers")
     yield from _findings(report)
     yield ()
     yield SERVER_COLUMNS
-    for server in report.servers:
+    for server in report.included:
         yield _server_row(server)
     yield ()
     yield ("Note", DISCLAIMER)
@@ -616,14 +799,36 @@ def _pairs(pages: _Pages, rows: Iterable[tuple[str, str]], size: float = 9) -> N
         pages.advance(size + 4)
 
 
-def _table_header(pages: _Pages, size: float) -> None:
+_EXCLUDED_TABLE = (
+    _Column("Server", 150),
+    _Column("Power state", 90),
+    _Column("vCPU", 45, True),
+    _Column("Mem GiB", 60, True),
+    _Column("Storage GiB", 70, True),
+    _Column("Would cost/mo", 100, True),
+)
+_SERVICE_TABLE = (
+    _Column("Service", 300),
+    _Column("Servers", 80, True),
+    _Column("Monthly cost", 135, True),
+)
+
+
+def _table_header(pages: _Pages, size: float, table: Sequence[_Column] = _TABLE) -> None:
     pages.shade(size + 5)
-    _table_row(pages, [c.title for c in _TABLE], size, bold=True)
+    _table_row(pages, [c.title for c in table], size, bold=True, table=table)
 
 
-def _table_row(pages: _Pages, cells: Sequence[str], size: float, *, bold: bool = False) -> None:
+def _table_row(
+    pages: _Pages,
+    cells: Sequence[str],
+    size: float,
+    *,
+    bold: bool = False,
+    table: Sequence[_Column] = _TABLE,
+) -> None:
     x = float(MARGIN)
-    for column, cell in zip(_TABLE, cells, strict=True):
+    for column, cell in zip(table, cells, strict=True):
         room = column.width - 2 * _CELL_PADDING
         data = _fit(cell, room, size, bold)
         left = x + _CELL_PADDING
@@ -656,6 +861,17 @@ def _sizing_table(pages: _Pages, servers: Sequence[_Server]) -> None:
             ],
             size,
         )
+
+
+def _simple_table(
+    pages: _Pages, table: Sequence[_Column], rows: Sequence[Sequence[str]], size: float = 8.0
+) -> None:
+    pages.ensure(2 * (size + 5))
+    _table_header(pages, size, table)
+    for row in rows:
+        if pages.ensure(size + 5):
+            _table_header(pages, size, table)
+        _table_row(pages, row, size, table=table)
 
 
 def _unsized(pages: _Pages, servers: Sequence[_Server]) -> None:
@@ -692,11 +908,34 @@ def _layout(report: _Report) -> list[list[str]]:
     )
     _heading(pages, "Total cost of ownership")
     _pairs(pages, _summary_rows(report))
+    if report.services:
+        _heading(pages, "Monthly cost by AWS service, On-Demand")
+        _simple_table(pages, _SERVICE_TABLE, _service_rows(report))
+    if report.excluded:
+        _heading(pages, "Servers left out of the total: powered off or suspended")
+        _paragraph(
+            pages,
+            "These servers are not running, so they are not in any total in this report. The "
+            "last column is what each would cost per month, On-Demand, if migrated.",
+        )
+        _simple_table(pages, _EXCLUDED_TABLE, _excluded_rows(report), 7.5)
+    if report.has_licences:
+        _heading(pages, "Licences not included in the total")
+        _paragraph(
+            pages,
+            "Prices are bring-your-own-licence: base operating system rates without these "
+            "licences. Servers in the total, by kind:",
+        )
+        _pairs(pages, list(report.licences))
+    if report.assumptions:
+        _heading(pages, "Assumptions")
+        for text, value in report.assumptions:
+            _paragraph(pages, f"{value}: {text}")
     _heading(pages, "Readiness findings")
     _pairs(pages, [(label, count) for label, count in _findings(report)])
-    _unsized(pages, report.servers)
+    _unsized(pages, report.included)
     _heading(pages, "Sizing")
-    _sizing_table(pages, report.servers)
+    _sizing_table(pages, report.included)
     _heading(pages, "Notes")
     if report.tco.get("savings_plan_available") is False:
         _paragraph(pages, f"Savings Plan figures are not available: {SP_UNAVAILABLE_REASON}.")

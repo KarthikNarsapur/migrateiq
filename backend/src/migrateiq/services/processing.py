@@ -43,6 +43,7 @@ from migrateiq.common.tenancy import (
     TenantRepository,
 )
 from migrateiq.core import inventory
+from migrateiq.core.estimate import estimate_documents
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, PricingProvider
 from migrateiq.core.report import (
@@ -190,6 +191,11 @@ def _server_document(
         "vcpu": server.vcpu,
         "memory_gb": server.memory_gb,
         "storage_gb": server.storage_gb,
+        # Information only: pricing uses storage_gb (the provisioned size).
+        "storage_in_use_gb": server.storage_in_use_gb,
+        "power_state": server.power_state.value,
+        # False for a powered-off or suspended server: its cost below is what it WOULD cost.
+        "included": sizing.in_estimate,
         "status": sizing.status.value,
         "instance_type": sizing.instance_type,
         "category": sizing.category.value if sizing.category else None,
@@ -221,6 +227,7 @@ def result_document(
     return {
         "assessment_id": assessment_id,
         "tco": _tco_document(tco),
+        **estimate_documents(report),
         "servers": [
             _server_document(server, sizing, savings_plan_available=tco.savings_plan_available)
             for server, sizing in zip(servers, report.results, strict=True)
@@ -237,6 +244,8 @@ def _summary(tco: TcoResult) -> dict[str, Any]:
         "servers_sized_on_allocated": tco.servers_sized_on_allocated,
         "servers_licence_not_priced": tco.servers_licence_not_priced,
         "servers_os_unrecognised": tco.servers_os_unrecognised,
+        "servers_excluded": tco.servers_excluded,
+        "excluded_would_add_monthly": str(tco.excluded_would_add_monthly),
         "low_confidence": tco.low_confidence,
         "low_confidence_share_pct": None
         if tco.low_confidence_share_pct is None
