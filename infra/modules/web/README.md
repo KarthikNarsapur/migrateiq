@@ -12,8 +12,8 @@ KMS key and alias, and the CloudFront-scope web ACL. The outputs for them are `n
 `""` while it is off; the calling stack then supplies the origin the app is served from (`web_app_origin` in
 `infra/envs/dev`, for example a Cloudflare Pages address).
 
-`moved.tf` maps each formerly ungated resource to instance `[0]`, so switching CloudFront on recreates them at the
-same addresses with the same settings. A static test (`backend/tests/test_infra_web_static.py`) fails if a
+The gated resources are named `site` (they were `web` before the gate) so that no state address moves: the deploy's
+targeted artifacts plan fails on any moved instance. Switching CloudFront on creates them with the same settings. A static test (`backend/tests/test_infra_web_static.py`) fails if a
 cost-bearing resource loses its gate, if a reference to a gated resource is not indexed, or if a security property of
 the gated resources changes. No resource sets `force_destroy`: a non-empty web bucket must be emptied by a person
 before CloudFront is switched off.

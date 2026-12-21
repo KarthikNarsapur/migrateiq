@@ -108,11 +108,11 @@ resource "aws_cloudfront_distribution" "web" {
   default_root_object = "index.html"
   http_version        = "http2and3"
   price_class         = "PriceClass_100"
-  web_acl_id          = aws_wafv2_web_acl.web[0].arn
+  web_acl_id          = aws_wafv2_web_acl.site[0].arn
   aliases             = local.use_custom_domain ? [var.custom_domain] : []
 
   origin {
-    domain_name              = aws_s3_bucket.web[0].bucket_regional_domain_name
+    domain_name              = aws_s3_bucket.site[0].bucket_regional_domain_name
     origin_id                = local.origin_id
     origin_access_control_id = aws_cloudfront_origin_access_control.web.id
   }

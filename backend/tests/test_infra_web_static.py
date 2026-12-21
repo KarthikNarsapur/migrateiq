@@ -48,7 +48,7 @@ def test_module_exists_and_is_wired_into_dev() -> None:
 
 
 def test_bucket_blocks_all_public_access() -> None:
-    block = _block(_web_code(), 'resource "aws_s3_bucket_public_access_block" "web"')
+    block = _block(_web_code(), 'resource "aws_s3_bucket_public_access_block" "site"')
     for flag in (
         "block_public_acls",
         "block_public_policy",
@@ -61,13 +61,13 @@ def test_bucket_blocks_all_public_access() -> None:
 
 def test_bucket_uses_sse_kms_with_a_customer_managed_key_and_versioning() -> None:
     code = _web_code()
-    sse = _block(code, 'resource "aws_s3_bucket_server_side_encryption_configuration" "web"')
+    sse = _block(code, 'resource "aws_s3_bucket_server_side_encryption_configuration" "site"')
     assert '"aws:kms"' in sse
-    assert "aws_kms_key.web[0].arn" in sse
+    assert "aws_kms_key.site[0].arn" in sse
     assert "AES256" not in sse
     assert "enable_key_rotation     = true" in code
-    assert 'status = "Enabled"' in _block(code, 'resource "aws_s3_bucket_versioning" "web"')
-    assert 'resource "aws_s3_bucket_logging" "web"' in code
+    assert 'status = "Enabled"' in _block(code, 'resource "aws_s3_bucket_versioning" "site"')
+    assert 'resource "aws_s3_bucket_logging" "site"' in code
 
 
 def test_bucket_policy_denies_non_tls_and_allows_only_cloudfront_by_source_arn() -> None:
@@ -87,7 +87,7 @@ def test_bucket_policy_denies_non_tls_and_allows_only_cloudfront_by_source_arn()
     assert 'variable = "aws:SourceArn"' in allow
     assert "local.distribution_arn" in allow
     assert allow.count("s3:") == 1 and '"s3:GetObject"' in allow
-    assert 'resources = ["${aws_s3_bucket.web[0].arn}/*"]' in allow
+    assert 'resources = ["${aws_s3_bucket.site[0].arn}/*"]' in allow
     # The only principal "*" statement is the TLS deny.
     for stmt in re.findall(r"statement \{.*?\n  \}\n", policy, re.DOTALL):
         if re.search(r'identifiers\s*=\s*\["\*"\]', stmt):
@@ -149,7 +149,7 @@ def test_web_key_policy() -> None:
         cf,
     )
     assert not re.search(r'"kms:\*"', policy)
-    key = _block(code, 'resource "aws_kms_key" "web"')
+    key = _block(code, 'resource "aws_kms_key" "site"')
     assert re.search(r"enable_key_rotation\s*=\s*true", key)
     assert re.search(r"deletion_window_in_days\s*=\s*30", key)
     assert "policy                  = data.aws_iam_policy_document.web_key[0].json" in key
@@ -251,13 +251,13 @@ def test_cors_allows_only_the_app_domain() -> None:
 
 def test_waf_is_cloudfront_scope_in_us_east_1_with_managed_and_rate_rules() -> None:
     code = (WEB / "waf.tf").read_text(encoding="utf-8")
-    acl = _block(_code(WEB / "waf.tf"), 'resource "aws_wafv2_web_acl" "web"')
+    acl = _block(_code(WEB / "waf.tf"), 'resource "aws_wafv2_web_acl" "site"')
     assert 'scope       = "CLOUDFRONT"' in acl
     assert "provider = aws.us_east_1" in acl
     assert "rate_based_statement" in acl
     assert "AWSManagedRulesCommonRuleSet" in code
     assert "AWSManagedRulesKnownBadInputsRuleSet" in code
-    assert "web_acl_id          = aws_wafv2_web_acl.web[0].arn" in _code(WEB / "cloudfront.tf")
+    assert "web_acl_id          = aws_wafv2_web_acl.site[0].arn" in _code(WEB / "cloudfront.tf")
     assert re.search(r"\n  count    = local\.cloudfront_count\n", acl)
     managed = r"managed_rule_group_statement \{\s*name\s*=\s*rule\.value\.name"
     assert len(re.findall(managed, acl)) == 1
@@ -303,19 +303,19 @@ def test_logs_bucket_policy_admits_the_web_bucket() -> None:
 # ---------------------------------------------------------------------------
 
 # Cost-bearing (or only-for-CloudFront) resources: gated by local.cloudfront_count. Each existed in
-# the dev state without a count, so each has a moved block to instance [0].
+# the dev state without a count under the name "web"; they are renamed "site" so nothing moves.
 GATED_WEB_RESOURCES = (
-    ("aws_kms_key", "web"),
-    ("aws_kms_alias", "web"),
-    ("aws_s3_bucket", "web"),
-    ("aws_s3_bucket_public_access_block", "web"),
-    ("aws_s3_bucket_ownership_controls", "web"),
-    ("aws_s3_bucket_versioning", "web"),
-    ("aws_s3_bucket_server_side_encryption_configuration", "web"),
-    ("aws_s3_bucket_logging", "web"),
-    ("aws_s3_bucket_lifecycle_configuration", "web"),
-    ("aws_s3_bucket_policy", "web"),
-    ("aws_wafv2_web_acl", "web"),
+    ("aws_kms_key", "site"),
+    ("aws_kms_alias", "site"),
+    ("aws_s3_bucket", "site"),
+    ("aws_s3_bucket_public_access_block", "site"),
+    ("aws_s3_bucket_ownership_controls", "site"),
+    ("aws_s3_bucket_versioning", "site"),
+    ("aws_s3_bucket_server_side_encryption_configuration", "site"),
+    ("aws_s3_bucket_logging", "site"),
+    ("aws_s3_bucket_lifecycle_configuration", "site"),
+    ("aws_s3_bucket_policy", "site"),
+    ("aws_wafv2_web_acl", "site"),
 )
 
 # Free resources that stay ungated, so turning CloudFront on or off never touches them.
@@ -358,27 +358,33 @@ def test_every_reference_to_a_gated_resource_is_indexed_or_splatted() -> None:
     kinds = [*GATED_WEB_RESOURCES, ("aws_cloudfront_distribution", "web")]
     for kind, name in kinds:
         refs = re.findall(rf"(?<![\w\"]){kind}\.{name}(?!\[0\]|\[\*\])(?=[.\]\s,)])", code)
-        # The only bare mentions allowed are the moved blocks' "from" and depends_on lists.
-        moved = len(re.findall(rf"from = {kind}\.{name}\n", code))
+        # The only bare mentions allowed are depends_on lists.
         depends = len(re.findall(rf"depends_on = \[{kind}\.{name}\]", code))
-        assert len(refs) == moved + depends, (kind, refs)
+        assert len(refs) == depends, (kind, refs)
     for name in GATED_WEB_DATA:
         assert not re.search(rf"data\.aws_iam_policy_document\.{name}\.", code), name
     outputs = _code(WEB / "outputs.tf")
     for kind, attr in (
-        ("aws_s3_bucket.web", "id"),
-        ("aws_s3_bucket.web", "arn"),
-        ("aws_kms_key.web", "arn"),
-        ("aws_wafv2_web_acl.web", "arn"),
+        ("aws_s3_bucket.site", "id"),
+        ("aws_s3_bucket.site", "arn"),
+        ("aws_kms_key.site", "arn"),
+        ("aws_wafv2_web_acl.site", "arn"),
     ):
         assert f"one({kind}[*].{attr})" in outputs, (kind, attr)
 
 
-def test_every_gated_resource_has_a_moved_block_to_instance_zero() -> None:
-    moved = _code(WEB / "moved.tf")
-    pairs = set(re.findall(r"moved \{\s*from = (\w+)\.(\w+)\s*to   = \1\.\2\[0\]\s*\}", moved))
-    assert pairs == set(GATED_WEB_RESOURCES)
-    assert moved.count("moved {") == len(GATED_WEB_RESOURCES)
+def test_gated_resources_have_new_names_so_nothing_is_moved() -> None:
+    """Adding count to an existing resource makes Terraform move it to [0], even
+    without a moved block, and a moved instance must be included in every
+    targeted plan. The deploy's -target=module.artifacts plan then fails. The
+    gated resources therefore have new names: the old addresses are plain
+    destroys, and the targeted plan never sees them."""
+    code = _web_code()
+    for kind, name in GATED_WEB_RESOURCES:
+        assert name != "web", kind
+        assert f'resource "{kind}" "web"' not in code, kind
+    assert "moved {" not in code
+    assert not (WEB / "moved.tf").exists()
     assert "moved {" not in _code(DEV / "main.tf")
 
 

@@ -20,20 +20,20 @@ output "app_origin" {
 
 output "web_bucket_name" {
   description = "Name of the private web bucket. The deploy workflow uploads the frontend build here. Null while enable_cloudfront is false."
-  value       = one(aws_s3_bucket.web[*].id)
+  value       = one(aws_s3_bucket.site[*].id)
 }
 
 output "web_bucket_arn" {
   description = "ARN of the private web bucket. Null while enable_cloudfront is false."
-  value       = one(aws_s3_bucket.web[*].arn)
+  value       = one(aws_s3_bucket.site[*].arn)
 }
 
 output "kms_key_arn" {
   description = "ARN of the customer managed key that encrypts the web bucket. The deploy role needs kms:GenerateDataKey on it. Null while enable_cloudfront is false."
-  value       = one(aws_kms_key.web[*].arn)
+  value       = one(aws_kms_key.site[*].arn)
 }
 
 output "web_acl_arn" {
   description = "ARN of the CloudFront-scope web ACL. Null while enable_cloudfront is false."
-  value       = one(aws_wafv2_web_acl.web[*].arn)
+  value       = one(aws_wafv2_web_acl.site[*].arn)
 }

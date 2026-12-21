@@ -24,8 +24,10 @@ Two layers, both default to Pages and off for CloudFront:
   lifecycle, bucket policy), the bucket's KMS key and alias, and the CloudFront-scope web ACL in us-east-1. The two
   policy documents (bucket and key) are gated with them, so their CloudFront statements are plain statements again.
   The outputs for gated resources are `null` while it is off. The origin access control and the response headers
-  policy are free and stay ungated, so they never churn. `infra/modules/web/moved.tf` maps each formerly ungated
-  resource to instance `[0]`: with the switch on, nothing is renamed or replaced.
+  policy are free and stay ungated, so they never churn. The gated resources are named `site`
+  (they were `web` before the gate), so no state address moves: a moved instance (explicit or the one Terraform infers
+  when `count` is added) would have to be included in the deploy's targeted `-target=module.artifacts` plan, which
+  then fails. The old `web` addresses are plain destroys, and switching CloudFront on creates the `site` ones.
 - Workflows: the repository variable `WEB_HOSTING` (`cloudflare-pages`, the default, or `cloudfront`) makes
   `deploy-dev.yml` and `terraform-plan.yml` pass `-var=enable_cloudfront=true` and makes the `deploy` job publish to S3
   instead of handing a bundle to `publish-web`.
