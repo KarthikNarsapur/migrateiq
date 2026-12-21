@@ -218,7 +218,7 @@ module "web" {
   api_origin     = local.api_origin
   cognito_origin = local.cognito_origin
 
-  # aws_s3_bucket_logging.web needs the log bucket policy, which is in the
+  # aws_s3_bucket_logging.site needs the log bucket policy, which is in the
   # storage module and is not reachable through log_bucket_name alone.
   depends_on = [module.storage]
 
