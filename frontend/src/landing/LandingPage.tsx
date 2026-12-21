@@ -1,7 +1,7 @@
 /**
  * Public landing page for signed-out visitors, styled after the CloudThat brand (tokens.css).
  * Static content only: no data, no network, no external assets. Every call to action starts the
- * existing managed login flow through the `onSignIn` / `onGetStarted` callbacks the App passes in;
+ * existing managed login flow through the `onSignIn` / `onSignUp` callbacks the App passes in;
  * this component never talks to auth.
  *
  * CSP (infra/modules/web/security_headers.json): script-src and style-src 'self', so all styling
@@ -43,7 +43,10 @@ import "./landing.css";
 
 export interface LandingPageProps {
   readonly onSignIn: () => void;
-  readonly onGetStarted: () => void;
+  /** Opens the managed login sign-up page. */
+  readonly onSignUp: () => void;
+  /** False hides Signup and Sign up; Get Started then opens sign-in. */
+  readonly selfSignUpEnabled: boolean;
   readonly error: unknown;
 }
 
@@ -323,7 +326,8 @@ function ThemeToggle({ theme, onToggle }: { readonly theme: "light" | "dark"; re
   );
 }
 
-export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps) {
+export function LandingPage({ onSignIn, onSignUp, selfSignUpEnabled, error }: LandingPageProps) {
+  const onGetStarted = selfSignUpEnabled ? onSignUp : onSignIn;
   const [theme, toggleTheme] = useTheme();
   const hasError = error !== null && error !== undefined;
   return (
@@ -347,9 +351,11 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
             <button type="button" className="lp-btn lp-btn-primary" onClick={onSignIn}>
               Login
             </button>
-            <button type="button" className="lp-btn lp-btn-signup" onClick={onGetStarted}>
-              Signup
-            </button>
+            {selfSignUpEnabled && (
+              <button type="button" className="lp-btn lp-btn-signup" onClick={onSignUp}>
+                Signup
+              </button>
+            )}
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
           </div>
         </div>
@@ -545,7 +551,10 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
         <section className="lp-final" aria-labelledby="final-title">
           <div className="lp-container lp-final-inner">
             <h2 id="final-title">Ready to size your estate for AWS?</h2>
-            <p>Create an account, upload your inventory and get your first assessment.</p>
+            <p>
+              {selfSignUpEnabled ? "Create an account" : "Sign in"}, upload your inventory and get your
+              first assessment.
+            </p>
             <div className="lp-cta-row lp-cta-center">
               <button type="button" className="lp-btn lp-btn-on-band lp-btn-lg" onClick={onGetStarted}>
                 Get Started
@@ -575,11 +584,13 @@ export function LandingPage({ onSignIn, onGetStarted, error }: LandingPageProps)
                   Sign in
                 </button>
               </li>
-              <li>
-                <button type="button" className="lp-link-button" onClick={onGetStarted}>
-                  Sign up
-                </button>
-              </li>
+              {selfSignUpEnabled && (
+                <li>
+                  <button type="button" className="lp-link-button" onClick={onSignUp}>
+                    Sign up
+                  </button>
+                </li>
+              )}
             </ul>
           </nav>
           <p className="lp-footer-small">

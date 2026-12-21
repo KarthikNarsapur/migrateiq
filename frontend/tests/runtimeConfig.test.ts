@@ -53,6 +53,15 @@ describe("runtime config (/config.json)", () => {
     expect(() => parseRuntimeConfig({ ...RUNTIME, clientId: 7 }, APP_ORIGIN)).toThrow(ConfigError);
   });
 
+  it("defaults selfSignUpEnabled to true, and accepts only a boolean", () => {
+    expect(parseRuntimeConfig(RUNTIME, APP_ORIGIN).selfSignUpEnabled).toBe(true);
+    expect(parseRuntimeConfig({ ...RUNTIME, selfSignUpEnabled: true }, APP_ORIGIN).selfSignUpEnabled).toBe(true);
+    expect(parseRuntimeConfig({ ...RUNTIME, selfSignUpEnabled: false }, APP_ORIGIN).selfSignUpEnabled).toBe(false);
+    for (const bad of ["false", 0, null, "yes"]) {
+      expect(() => parseRuntimeConfig({ ...RUNTIME, selfSignUpEnabled: bad }, APP_ORIGIN)).toThrow(ConfigError);
+    }
+  });
+
   it.each([
     ["apiBaseUrl", "http://abc123defg.execute-api.ap-south-1.amazonaws.com/dev"],
     ["cognitoDomain", "http://example-dev.auth.ap-south-1.amazoncognito.com"],
