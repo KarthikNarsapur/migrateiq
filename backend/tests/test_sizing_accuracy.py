@@ -74,7 +74,15 @@ def names_commercial_database(name: str, os_text: str) -> bool:
                 or token.startswith("oraclelinux")
                 or following.startswith("linux")
             )
-            if not oracle_linux:
+            rest = tokens[:index] + tokens[index + 1 :]
+            marker = any(
+                t in ("rac", "database")
+                or (t.startswith("db") and (t[2:].isdigit() or t[2:] == ""))
+                or t.startswith(("oradb", "dbs"))
+                or (t.startswith("ora") and t[3:].isdigit() and t[3:] != "")
+                for t in rest
+            )
+            if not oracle_linux or marker:
                 return True
     return False
 
@@ -359,6 +367,7 @@ class TestDatabaseLicenceFromName:
             "websql",
             "dbsql01",
             "oradb-02",
+            "oracle-linux-db-01",
         ],
     )
     def test_flagged(self, snapshot: SnapshotPricingProvider, name: str) -> None:
@@ -398,6 +407,33 @@ class TestDatabaseLicenceFromName:
         assert "database_licence_not_priced" not in size_server(linux, snapshot).notes
         windows = vm(4, 32, os=WINDOWS, name="PROD-ORACLE-APP-01", cpu=50, memory=50)
         assert "database_licence_not_priced" in size_server(windows, snapshot).notes
+
+    @pytest.mark.parametrize(
+        ("name", "flagged"),
+        [
+            ("PROD-ORACLE-RAC-01", True),  # the stress file's Oracle RAC node
+            ("oracle-db-01", True),
+            ("oracle-db02", True),
+            ("ORACLE-ORADB-PRIMARY", True),
+            ("oracle-database-03", True),
+            ("oracle-dbsrv-01", True),
+            ("oracle-ora19-prod", True),
+            ("oracle-linux-db-01", True),
+            ("oraclelinux-web-01", False),
+            ("oracle-linux-app-02", False),
+            ("PROD-ORACLE-APP-01", False),
+            ("oracle-dbx-01", False),
+            ("oracle-orange-01", False),
+        ],
+    )
+    def test_on_oracle_linux_a_database_marker_still_flags(
+        self, snapshot: SnapshotPricingProvider, name: str, flagged: bool
+    ) -> None:
+        s = vm(4, 32, os="Oracle Linux 8 (64-bit)", name=name, cpu=50, memory=50)
+        result = size_server(s, snapshot)
+        assert ("database_licence_not_priced" in result.notes) is flagged
+        assert (result.confidence is Confidence.LOW) is flagged
+        assert oracle(s).low_confidence is flagged
 
     def test_one_vcpu_sixteen_gib_is_not_put_on_high_memory(
         self, snapshot: SnapshotPricingProvider

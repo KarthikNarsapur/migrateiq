@@ -84,9 +84,11 @@ A burstable result carries `burstable_for_light_non_production`.
   - a token containing `sql` (`MSSQL`, `SQL01`, `SQLPROD01`, `PRODSQL01`, `WEBSQL`, `SQLSRV`)
     marks SQL Server, unless it names a free engine (`sqlite`, `mysql`, `postgresql`, `pgsql`,
     `nosql`, also inside a longer token such as `prodmysql01`);
-  - a token starting `oracle` or `oradb` marks Oracle Database, unless it is the Oracle Linux OS:
-    the guest OS is Oracle Linux, the token starts `oraclelinux`, or the next token is `linux`.
-    So an Oracle Database VM whose guest OS is Oracle Linux is not detected.
+  - a token starting `oracle` or `oradb` marks Oracle Database. Where it may just be the Oracle
+    Linux OS (the guest OS is Oracle Linux, the token starts `oraclelinux`, or the next token is
+    `linux`) another token must be a database marker: `rac`, `db`, `db` plus digits, `oradb...`,
+    `database`, `dbs...`, or `ora` plus digits. So `PROD-ORACLE-RAC-01` on Oracle Linux and
+    `oracle-linux-db-01` are flagged; `oraclelinux-web-01` and `oracle-linux-app-02` are not.
 
   A match adds `database_licence_not_priced`, `low` confidence and a count in
   `servers_licence_not_priced`. It never changes the price. Annotation and folder text would be

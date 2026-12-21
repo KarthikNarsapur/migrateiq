@@ -76,10 +76,15 @@ LICENCE_NOT_PRICED_NOTES = frozenset(
 # - a name token containing "sql" (MSSQL, SQL01, SQLPROD01, PRODSQL01, WEBSQL, SQLSRV) marks SQL
 #   Server, unless it names a free engine (SQLite, MySQL, PostgreSQL, PgSQL, NoSQL);
 # - a token starting "oracle" or "oradb" marks Oracle Database, unless it is the Oracle Linux OS
-#   (the guest OS is Oracle Linux, the token is "oraclelinux...", or the next token is "linux").
+#   (the guest OS is Oracle Linux, the token is "oraclelinux...", or the next token is "linux")
+#   and no other token is a database marker (rac, db, db01, oradb..., database, dbs..., ora19).
 _NAME_TOKEN = re.compile(r"[a-z0-9]+", re.ASCII)
 _FREE_SQL_ENGINES = ("sqlite", "mysql", "postgresql", "pgsql", "nosql")
 _ORACLE_PREFIXES = ("oracle", "oradb")
+# Where "oracle" may just be the Oracle Linux OS, another token must say database.
+_DATABASE_MARKER = re.compile(
+    r"rac|db[0-9]*|oradb[a-z0-9]*|database|dbs[a-z0-9]*|ora[0-9]+", re.ASCII
+)
 
 # Owner decision 2026-12-21: flex types (no sustained 100% CPU) only for development and test.
 _NON_PRODUCTION = (Environment.DEVELOPMENT, Environment.TEST)
@@ -245,9 +250,13 @@ def _names_a_commercial_database(name: str, os_text: str) -> bool:
     for index, token in enumerate(tokens):
         if "sql" in token and not any(free in token for free in _FREE_SQL_ENGINES):
             return True
-        if token.startswith(_ORACLE_PREFIXES) and not on_oracle_linux:
+        if token.startswith(_ORACLE_PREFIXES):
             following = tokens[index + 1] if index + 1 < len(tokens) else ""
-            if not token.startswith("oraclelinux") and not following.startswith("linux"):
+            is_the_os = (
+                on_oracle_linux or token.startswith("oraclelinux") or following.startswith("linux")
+            )
+            others = tokens[:index] + tokens[index + 1 :]
+            if not is_the_os or any(_DATABASE_MARKER.fullmatch(other) for other in others):
                 return True
     return False
 
