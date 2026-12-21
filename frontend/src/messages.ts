@@ -24,7 +24,7 @@ export function describeError(error: unknown, context: ErrorContext = "default")
   }
   if (context === "delete" && error instanceof ApiError && error.status === 409) {
     return {
-      text: "This assessment cannot be deleted while it is still running. Try again in a few minutes.",
+      text: "This assessment cannot be deleted yet: it is still being processed, or its file was uploaded less than 6 minutes ago. Try again in a few minutes.",
       correlationId: error.correlationId,
     };
   }

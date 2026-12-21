@@ -163,9 +163,9 @@ describe("Delete on the assessment screen", () => {
 
     act(() => button(view, "Delete assessment").click());
     act(() => button(view, "Yes, delete").click());
-    await settle(() => view.textContent?.includes("still running") ?? false);
+    await settle(() => view.textContent?.includes("cannot be deleted yet") ?? false);
 
-    expect(view.textContent).toContain("cannot be deleted while it is still running");
+    expect(view.textContent).toContain("uploaded less than 6 minutes ago");
     expect(view.textContent).toContain("corr-12345678");
     expect(window.location.pathname).toBe(`/assessments/${ID}`);
     expect(button(view, "Delete assessment")).toBeTruthy();
