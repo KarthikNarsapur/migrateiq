@@ -660,5 +660,7 @@ def test_tagged_dev_keys_can_lose_their_alias_and_the_state_key_stays_protected(
     (stmt,) = [s for s in _allows() if s.sid == "ManageTaggedKeys"]
     assert {"kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"} <= set(stmt.actions)
     assert "aws:ResourceTag/Project" in stmt.raw and "aws:ResourceTag/Environment" in stmt.raw
-    denies = [s for s in _statements() if s.sid == "DenyStateKeyManagement"]
-    assert denies and all(s.effect == "Deny" for s in denies)
+    (deny,) = [s for s in _statements() if s.sid == "DenyStateKeyManagement"]
+    assert deny.effect == "Deny"
+    assert {"kms:DeleteAlias", "kms:ScheduleKeyDeletion", "kms:PutKeyPolicy"} <= set(deny.actions)
+    assert "aws_kms_alias.state.arn" in deny.raw and "aws_kms_key.state.arn" in deny.raw

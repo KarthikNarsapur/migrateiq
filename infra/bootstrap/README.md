@@ -48,6 +48,10 @@ Creates the pieces every other Terraform stack depends on:
   `VersionId` and refuse to proceed if the tag is not clean. No Lambda role has
   `s3:GetObjectVersion` or `s3:GetObjectVersionTagging` under the boundary yet;
   adding them is part of the parser module's change.
+- The boundary allows `s3:DeleteObject` only on `incoming/*` of the dev uploads
+  bucket and `results/*` of the dev reports bucket (`DeleteAssessmentObjects`),
+  for customer-initiated deletion of one assessment. No `s3:DeleteObjectVersion`:
+  a delete adds a delete marker and the lifecycle expires noncurrent versions.
 - A state bucket policy statement denies every principal except
   `state_admin_principal_arns` access to objects under `bootstrap/`. It matches
   on `aws:PrincipalArn`, which for assumed roles is the role ARN. For
