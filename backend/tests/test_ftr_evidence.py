@@ -22,6 +22,11 @@ REPO = Path(__file__).resolve().parents[2]
 FTR = REPO / "docs" / "ftr"
 TESTS = REPO / "backend" / "tests"
 PACK_FILES = ("README.md", "architecture.md", "controls.md", "gaps.md")
+# Dated records of live observations of the running dev account (docs/ftr/evidence/*.md).
+EVIDENCE_DIR = FTR / "evidence"
+E2E_EVIDENCE = "docs/ftr/evidence/e2e-dev-2026-12-21.md"
+# Gaps closed only by a person observing the running account, recorded in E2E_EVIDENCE.
+CLOSED_BY_LIVE_OBSERVATION = ("G-LOG-3", "G-LOG-7", "G-SCAN-3", "G-AUTH-5", "G-HOST-5", "G-HOST-6")
 
 PATH_PREFIXES = ("infra/", "backend/", "frontend/", "docs/", ".github/", "scripts/", ".claude/")
 ROOT_FILES = ("README.md", "SECURITY.md", "CLAUDE.md")
@@ -36,8 +41,8 @@ BARE_TEST = re.compile(r"^test_[a-z0-9_]+$")
 HUMAN_EVIDENCE_CONTROLS = 12
 STATUS_COUNTS = {
     "Met": 49,
-    "Partially met": 19,
-    "Gap": 17,
+    "Partially met": 21,
+    "Gap": 15,
     "Needs human evidence": HUMAN_EVIDENCE_CONTROLS,
     "Not applicable": 1,
 }
@@ -145,6 +150,19 @@ def _read(name: str) -> str:
     return (FTR / name).read_text(encoding="utf-8")
 
 
+def _evidence_files() -> list[str]:
+    """Names relative to docs/ftr, for example evidence/e2e-dev-2026-12-21.md."""
+    return sorted(str(p.relative_to(FTR)) for p in EVIDENCE_DIR.glob("*.md"))
+
+
+def _gap_sections() -> tuple[set[str], set[str]]:
+    """Ids of open gaps (the 5-column tables) and of closed gaps (the closing section)."""
+    open_part, closed_part = _read("gaps.md").split("## Closed since the first draft", 1)
+    open_ids = {row[0] for row in _table_rows(open_part, 5)}
+    closed_ids = {g for row in _table_rows(closed_part, 4) for g in GAP_ID.findall(row[0])}
+    return open_ids, closed_ids
+
+
 # --- The pack itself ---------------------------------------------------------------------------
 
 
@@ -157,7 +175,7 @@ def test_every_reference_in_the_pack_exists() -> None:
     test_names = _all_test_names()
     problems: list[str] = []
     count = 0
-    for name in PACK_FILES:
+    for name in (*PACK_FILES, *_evidence_files()):
         for token in _references(_read(name)):
             count += 1
             problem = _problem(token, test_names)
@@ -177,10 +195,11 @@ def test_every_control_row_has_an_allowed_status_and_evidence() -> None:
 
 
 def test_controls_that_are_not_met_name_a_gap_or_what_a_person_must_provide() -> None:
+    open_ids, _closed = _gap_sections()
     for control, status, _evidence, notes in _table_rows(_read("controls.md"), 4):
         if status in {"Gap", "Partially met"}:
-            assert GAP_ID.search(notes), (
-                f"{control}: a {status} row must name its gap id in docs/ftr/gaps.md"
+            assert set(GAP_ID.findall(notes)) & open_ids, (
+                f"{control}: a {status} row must name an open gap id in docs/ftr/gaps.md"
             )
         if status == "Needs human evidence":
             assert "provide" in notes.lower() or "decision" in notes, (
@@ -204,8 +223,9 @@ def test_every_gap_row_has_a_source_and_a_severity_and_a_unique_id() -> None:
 
 
 def test_every_gap_id_used_elsewhere_is_defined_in_gaps_md() -> None:
-    defined = {row[0] for row in _table_rows(_read("gaps.md"), 5)}
-    for name in ("controls.md", "architecture.md", "README.md"):
+    open_ids, closed_ids = _gap_sections()
+    defined = open_ids | closed_ids
+    for name in ("controls.md", "architecture.md", "README.md", *_evidence_files()):
         used = set(GAP_ID.findall(_read(name)))
         assert used <= defined, f"docs/ftr/{name} uses undefined gap ids {sorted(used - defined)}"
 
@@ -247,18 +267,70 @@ def test_the_human_evidence_controls_are_kept_and_never_counted_as_met() -> None
 
 
 def test_the_end_to_end_run_stays_an_open_gap_until_a_person_has_done_it() -> None:
-    gaps = _read("gaps.md")
-    assert "G-PEND-4" in gaps
-    assert "has not been run against dev by a person" in gaps
-    assert "docs/runbooks/e2e-dev.md" in gaps
+    open_ids, closed_ids = _gap_sections()
+    assert "G-PEND-4" in open_ids, "G-PEND-4 must stay open until every runbook step is recorded"
+    assert "G-PEND-4" not in closed_ids
+    open_part = _read("gaps.md").split("## Closed since the first draft", 1)[0]
+    assert "has been run against dev by a person only in part" in open_part
+    assert "docs/runbooks/e2e-dev.md" in open_part
+    assert E2E_EVIDENCE in open_part
+    # The steps not yet run are still named, so the gap cannot be silently emptied.
+    for step in ("past TTL", "browser storage", "link expiry", "G-SCAN-4"):
+        assert step in open_part, f"G-PEND-4 no longer names the open step {step!r}"
+
+
+def test_gaps_closed_by_live_observation_cite_the_evidence_file() -> None:
+    open_ids, closed_ids = _gap_sections()
+    closed_part = _read("gaps.md").split("## Closed since the first draft", 1)[1]
+    rows = {g: row for row in _table_rows(closed_part, 4) for g in GAP_ID.findall(row[0])}
+    for gap_id in CLOSED_BY_LIVE_OBSERVATION:
+        assert gap_id in closed_ids and gap_id not in open_ids, gap_id
+        what, evidence = rows[gap_id][1], rows[gap_id][2]
+        assert what.startswith("Closed by live observation"), gap_id
+        assert E2E_EVIDENCE in what and E2E_EVIDENCE in evidence, gap_id
+
+
+# Identifiers that must appear nowhere in the pack or the evidence files (CLAUDE.md rules 4 and 7).
+_IDENTIFIERS = {
+    "a 12-digit number (account ID)": re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])"),
+    "an ARN": re.compile(r"\barn:", re.I),
+    "a UUID (user, assessment or correlation ID)": re.compile(
+        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I
+    ),
+    "a JWT": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}"),
+    # A real API host; the bare words "execute-api endpoint" are fine.
+    "an API Gateway host": re.compile(r"[a-z0-9]+\.execute-api\.", re.I),
+    "a Cognito user pool ID": re.compile(r"\b[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]{9}\b"),
+    "a tenant ID": re.compile(r"\bt-[0-9a-f]{8}"),
+}
+# Only for evidence files: the pack itself legitimately mentions `@` (for example `npx wrangler@`).
+_EVIDENCE_ONLY_IDENTIFIERS = {
+    "an @ (email address)": re.compile(r"@"),
+    "an SNS unsubscribe link": re.compile(r"unsubscribe", re.I),
+}
+
+
+def test_evidence_files_exist_and_hold_no_identifiers() -> None:
+    names = _evidence_files()
+    assert f"evidence/{Path(E2E_EVIDENCE).name}" in names
+    patterns = {**_IDENTIFIERS, **_EVIDENCE_ONLY_IDENTIFIERS}
+    for name in names:
+        text = _read(name)
+        for what, pattern in patterns.items():
+            assert not pattern.search(text), f"docs/ftr/{name} contains {what} (CLAUDE.md rule 4)"
+
+
+def test_pack_files_hold_no_identifiers() -> None:
+    for name in PACK_FILES:
+        text = _read(name)
+        for what, pattern in _IDENTIFIERS.items():
+            assert not pattern.search(text), f"docs/ftr/{name} contains {what} (CLAUDE.md rule 4)"
 
 
 def test_closed_gaps_are_not_also_listed_as_open() -> None:
-    open_part, closed_part = _read("gaps.md").split("## Closed since the first draft", 1)
-    open_ids = {row[0] for row in _table_rows(open_part, 5)}
-    for row in _table_rows(closed_part, 4):
-        for gap_id in GAP_ID.findall(row[0]):
-            assert gap_id not in open_ids, f"{gap_id} is listed as both closed and open"
+    open_ids, closed_ids = _gap_sections()
+    both = open_ids & closed_ids
+    assert not both, f"{sorted(both)} listed as both closed and open"
 
 
 def test_no_iam_user_or_access_key_resource_exists_under_infra() -> None:
@@ -318,6 +390,25 @@ def test_the_checker_accepts_real_references() -> None:
     assert _problem("backend/tests/test_auth.py::test_empty", names) is None
     assert _problem("test_empty", names) is None
     assert _problem("backend/src/migrateiq/handlers/", names) is None
+
+
+def test_the_identifier_check_catches_what_it_should() -> None:
+    samples = {
+        "a 12-digit number (account ID)": "account " + "0" * 12,
+        "an @ (email address)": "someone" + "@" + "example.com",
+        "an ARN": "arn" + ":aws:sns:region:x:topic",
+        "an API Gateway host": "abcde12345" + ".execute-api." + "region.amazonaws.com",
+        "a Cognito user pool ID": "ap-south-1" + "_" + "AbCdEfGh1",
+        "a tenant ID": "t-" + "0a1b2c3d",
+        "a UUID (user, assessment or correlation ID)": "-".join("a" * n for n in (8, 4, 4, 4, 12)),
+        "a JWT": "eyJ" + "hbGciOiJSUzI1NiJ9",
+        "an SNS unsubscribe link": "unsubscribe-v2.html",
+    }
+    patterns = {**_IDENTIFIERS, **_EVIDENCE_ONLY_IDENTIFIERS}
+    for what, sample in samples.items():
+        assert patterns[what].search(sample), what
+    harmless = "t- plus sub, `t-<sub>`, the default `execute-api` endpoint, 932.41 USD, 81.35 %"
+    assert not any(p.search(harmless) for p in patterns.values())
 
 
 def test_fenced_blocks_and_ordinary_code_spans_are_not_references() -> None:
