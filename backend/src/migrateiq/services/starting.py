@@ -38,6 +38,7 @@ from migrateiq.core.pricing import PricingProvider
 from migrateiq.services.models import (
     CSV_TYPE,
     GUARDDUTY_TAG,
+    REJECTED_EVENT,
     REQUEUE_AFTER_SECONDS,
     SCAN_CLEAN,
     TERMINAL,
@@ -132,7 +133,7 @@ def start_assessment(
     if scan is None:
         return Outcome(202, {"status": "PENDING"})
     if scan != SCAN_CLEAN:
-        logger.warning("assessment_rejected", reason="scan_not_clean")
+        logger.warning(REJECTED_EVENT, reason="scan_not_clean")
         return settle(
             repo,
             sk,
