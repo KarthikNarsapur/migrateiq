@@ -9,10 +9,11 @@ Evidence for the AWS Foundational Technical Review (work item T1-6 in `docs/prod
   job. The end-to-end runbook `docs/runbooks/e2e-dev.md` has been run against dev in part by the
   owner (2026-12-18 and 2026-12-21), recorded in `docs/ftr/evidence/e2e-dev-2026-12-21.md`; that run
   closed G-LOG-3, G-LOG-7, G-SCAN-3, G-AUTH-5 and G-HOST-5 (the header capture was made by the
-  orchestrator), and opened G-HOST-6 (a wildcard CORS header on `pages.dev`). The rest of the run (G-PEND-4) and the 12 "Needs
+  orchestrator), and found and closed G-HOST-6 (a wildcard CORS header on `pages.dev`, removed by
+  PR #46 and re-checked live). The rest of the run (G-PEND-4) and the 12 "Needs
   human evidence" controls are the owner's. Re-run this refresh after the remaining steps.
 
-Control counts (checked by the test): 98 controls, of which 48 Met, 22 Partially met, 15 Gap,
+Control counts (checked by the test): 98 controls, of which 49 Met, 21 Partially met, 15 Gap,
 12 Needs human evidence and 1 Not applicable.
 
 ## Contents

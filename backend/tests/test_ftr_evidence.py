@@ -26,7 +26,7 @@ PACK_FILES = ("README.md", "architecture.md", "controls.md", "gaps.md")
 EVIDENCE_DIR = FTR / "evidence"
 E2E_EVIDENCE = "docs/ftr/evidence/e2e-dev-2026-12-21.md"
 # Gaps closed only by a person observing the running account, recorded in E2E_EVIDENCE.
-CLOSED_BY_LIVE_OBSERVATION = ("G-LOG-3", "G-LOG-7", "G-SCAN-3", "G-AUTH-5", "G-HOST-5")
+CLOSED_BY_LIVE_OBSERVATION = ("G-LOG-3", "G-LOG-7", "G-SCAN-3", "G-AUTH-5", "G-HOST-5", "G-HOST-6")
 
 PATH_PREFIXES = ("infra/", "backend/", "frontend/", "docs/", ".github/", "scripts/", ".claude/")
 ROOT_FILES = ("README.md", "SECURITY.md", "CLAUDE.md")
@@ -40,8 +40,8 @@ BARE_TEST = re.compile(r"^test_[a-z0-9_]+$")
 # pack must keep every one of them as "Needs human evidence" and must not count them as met.
 HUMAN_EVIDENCE_CONTROLS = 12
 STATUS_COUNTS = {
-    "Met": 48,
-    "Partially met": 22,
+    "Met": 49,
+    "Partially met": 21,
     "Gap": 15,
     "Needs human evidence": HUMAN_EVIDENCE_CONTROLS,
     "Not applicable": 1,
@@ -275,7 +275,7 @@ def test_the_end_to_end_run_stays_an_open_gap_until_a_person_has_done_it() -> No
     assert "docs/runbooks/e2e-dev.md" in open_part
     assert E2E_EVIDENCE in open_part
     # The steps not yet run are still named, so the gap cannot be silently emptied.
-    for step in ("past TTL", "browser storage", "link expiry", "G-HOST-6"):
+    for step in ("past TTL", "browser storage", "link expiry", "G-SCAN-4"):
         assert step in open_part, f"G-PEND-4 no longer names the open step {step!r}"
 
 

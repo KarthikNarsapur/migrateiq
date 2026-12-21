@@ -6,7 +6,7 @@ in dev (CloudFront) is named "off" in the diagram and drawn with a dashed outlin
 of a running control in `docs/ftr/controls.md`. The diagrams show the design on `main`. A first, partial end-to-end run on dev
 (`docs/ftr/evidence/e2e-dev-2026-12-21.md`) observed sign-up, the clean upload to report flow, the EICAR rejection,
 the scan, tenant isolation and API 5XX alarms, the expired-result answer and the live response
-headers (one finding, G-HOST-6); the rest of the run is open (G-PEND-4).
+headers (one finding, G-HOST-6, fixed and re-checked); the rest of the run is open (G-PEND-4).
 
 Region: `ap-south-1` for the workload; `us-east-1` for the CloudFront-scope WAF and the optional
 ACM certificate (provider alias `aws.us_east_1` in `infra/envs/dev/versions.tf`). One standalone dev
