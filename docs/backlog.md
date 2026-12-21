@@ -52,5 +52,5 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T4-3 | Cost: unused CloudFront WAF, web key and web bucket gated on `enable_cloudfront` and destroyed on dev (about 10 USD a month) | done, deployed | #50, #51, #52 |
 | T4-4 | Customer deletion of one assessment (`DELETE /assessments/{id}`, G-DATA-6 part) | done, deployed; not yet exercised live | #53 |
 | T4-5 | Logs CMK (G-ENC-2) | declined (cost, owner) | - |
-| T4-6 | Accuracy on complex inventories: cheapest-fit sizing, licence gaps flagged, complex RVTools parsing; then approved defaults as explained assumptions and a per-service monthly summary | doing | sizing PR |
+| T4-6 | Accuracy on complex inventories: cheapest-fit sizing, licence gaps flagged, complex RVTools parsing, approved defaults as explained assumptions, per-service monthly summary | done (needs real-file proof, T4-7) | #57, #61, estimate-defaults PR |
 | T4-7 | Real sanitised RVTools export to prove accuracy (A5) | blocked-human (H3) | - |
