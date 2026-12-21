@@ -1,8 +1,9 @@
 """Compare the customer's current monthly cost with the projected AWS cost.
 
-All money is Decimal in USD. Totals are summed unrounded and rounded half-up to cents once;
-percentages and annual figures are derived from the rounded monetary figures so that what a
-report shows is internally consistent.
+All money is Decimal in USD. Each server's monthly line (compute plus storage) is rounded half-up
+to cents, exactly as the result and the reports show it, and the totals are the sum of those
+lines, so a reader adding up the per-server column gets the total to the cent. Percentages and
+annual figures are derived from the rounded monetary figures.
 
 CLAUDE.md rule 13: figures derived from the test pricing fixture must never be shown to a
 customer. `customer_presentable` is true only for the real AWS Price List source.
@@ -16,7 +17,14 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from migrateiq.core.sizing import ServerSizing, SizingReport, SizingStatus
+from migrateiq.core.sizing import (
+    LICENCE_NOT_PRICED_NOTES,
+    OS_UNRECOGNISED_NOTE,
+    Confidence,
+    ServerSizing,
+    SizingReport,
+    SizingStatus,
+)
 
 MAX_MONTHLY_COST = Decimal(100_000_000)
 CURRENCY = "USD"
@@ -88,6 +96,10 @@ class TcoResult:
     servers_unsized: int
     servers_without_sp_rate: int
     servers_sized_on_allocated: int
+    # Priced servers whose Red Hat, SUSE or SQL Server licence premium is not in the figure, and
+    # priced servers whose unrecognised operating system was priced as Linux.
+    servers_licence_not_priced: int
+    servers_os_unrecognised: int
     low_confidence: bool
     low_confidence_share_pct: Decimal | None
     is_complete: bool
@@ -98,10 +110,18 @@ class TcoResult:
     currency: str = CURRENCY
 
 
-def _on_demand(result: ServerSizing) -> Decimal:
+def server_on_demand_monthly(result: ServerSizing) -> Decimal:
+    """One server's On-Demand line: compute plus storage, rounded half-up to cents."""
     if result.compute_on_demand_monthly is None:
         raise ValueError("a sized server must carry an on-demand price")
-    return result.compute_on_demand_monthly + result.storage_monthly
+    return _cents(result.compute_on_demand_monthly + result.storage_monthly)
+
+
+def server_savings_plan_monthly(result: ServerSizing) -> Decimal | None:
+    """One server's Savings Plan line (storage undiscounted), rounded to cents, or None."""
+    if result.compute_savings_plan_monthly is None:
+        return None
+    return _cents(result.compute_savings_plan_monthly + result.storage_monthly)
 
 
 def _percentage(saving: Decimal, current: Decimal) -> Decimal | None:
@@ -121,22 +141,30 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
     od_total = Decimal(0)
     sp_total = Decimal(0)
     flagged_od = Decimal(0)
-    priced = unsized = without_sp = flagged = 0
+    priced = unsized = without_sp = flagged = licence = unrecognised = 0
+    any_low = False
     for result in report.results:
         if result.sized_on_allocated_capacity:
             flagged += 1
+        if result.confidence is Confidence.LOW:
+            any_low = True
         if result.status is not SizingStatus.SIZED:
             unsized += 1
             continue
         priced += 1
-        server_od = _on_demand(result)
+        if LICENCE_NOT_PRICED_NOTES.intersection(result.notes):
+            licence += 1
+        if OS_UNRECOGNISED_NOTE in result.notes:
+            unrecognised += 1
+        server_od = server_on_demand_monthly(result)
         od_total += server_od
         if result.sized_on_allocated_capacity:
             flagged_od += server_od
-        if result.compute_savings_plan_monthly is None:
+        server_sp = server_savings_plan_monthly(result)
+        if server_sp is None:
             without_sp += 1
         else:
-            sp_total += result.compute_savings_plan_monthly + result.storage_monthly
+            sp_total += server_sp
 
     od = _cents(od_total)
     # A Savings Plan total is only honest when every priced server has a rate. Otherwise there is
@@ -164,7 +192,9 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         servers_unsized=unsized,
         servers_without_sp_rate=without_sp,
         servers_sized_on_allocated=flagged,
-        low_confidence=flagged > 0,
+        servers_licence_not_priced=licence,
+        servers_os_unrecognised=unrecognised,
+        low_confidence=any_low,
         low_confidence_share_pct=share,
         is_complete=unsized == 0,
         pricing_source=report.pricing_source,

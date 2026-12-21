@@ -7,22 +7,25 @@ The rules are also written up in docs/sizing-rules.md. In short:
    Measured utilisation is read as a peak or p95 figure. Where utilisation is missing the
    requirement is the allocated capacity itself, the server is flagged
    `sized_on_allocated_capacity` and its confidence is LOW.
-2. The ratio required_memory / required_vcpu picks the family:
-   <= 3 compute, <= 6 general purpose, <= 12 memory optimised, above that high memory.
-3. Development and test servers with known CPU utilisation at or below 20% try burstable first.
-4. Within a family the cheapest instance that covers both requirements wins; ties go to the
-   lowest name. If the family has nothing large enough, the next family up is tried.
-5. x86 only, unless Graviton is requested and the operating system is a recognised Linux.
-6. Windows is priced licence-included. Red Hat, SUSE and SQL Server licence premiums are not
-   priced; the result carries a note.
-7. Storage is the provisioned size at the gp3 rate, because disk utilisation is not collected.
+2. The cheapest current-generation instance that covers both requirements wins, across the
+   compute, general purpose, memory and high memory families; ties go to the lowest name.
+   Previous-generation families are never recommended.
+3. Development and test servers with known CPU utilisation at or below 20% may also be sized on
+   burstable instances, but only on a type whose published baseline CPU covers the measured load
+   (above the baseline, unlimited mode bills CPU credits the On-Demand rate does not include).
+4. x86 only, unless Graviton is requested and the operating system is a recognised Linux.
+5. Windows is priced licence-included. Red Hat, SUSE and SQL Server licence premiums are not
+   priced and an unrecognised operating system is priced as Linux: those results carry a note
+   and LOW confidence, so the gap is never silent.
+6. Storage is the provisioned size, rounded up to whole GiB, at the gp3 rate, because disk
+   utilisation is not collected and EBS volumes are provisioned in whole GiB.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
 
 from migrateiq.core.inventory import Environment, Server
@@ -39,12 +42,30 @@ from migrateiq.core.pricing import (
 HOURS_PER_MONTH = Decimal(730)
 _ONE_HUNDRED = Decimal(100)
 
-# Family ratio thresholds (GiB of memory per vCPU), see the rules table.
-COMPUTE_MAX_RATIO = Decimal(3)
-GENERAL_MAX_RATIO = Decimal(6)
-MEMORY_MAX_RATIO = Decimal(12)
+# Families AWS has superseded (Haswell/Broadwell era and the first burstable generation). They are
+# priced in the snapshot but never recommended: capacity is limited and a current type is cheaper
+# or equal for the same shape. The Price List marks them `currentGeneration: No`.
+PREVIOUS_GENERATION_FAMILIES = frozenset({"c4", "m4", "r3", "r4", "t2", "x1", "x1e"})
 
-_CATEGORY_ORDER = (Category.COMPUTE, Category.GENERAL, Category.MEMORY, Category.HIGH_MEMORY)
+# AWS published baseline CPU, percent per vCPU, of the unlimited-mode burstable families
+# (EC2 User Guide, "Baseline performance"). A burstable family not listed here is not used,
+# because its CPU credit cost cannot be bounded.
+BURSTABLE_BASELINE_PCT: Mapping[str, Mapping[str, Decimal]] = {
+    family: {
+        "nano": Decimal(5),
+        "micro": Decimal(10),
+        "small": Decimal(20),
+        "medium": Decimal(20),
+        "large": Decimal(30),
+        "xlarge": Decimal(40),
+        "2xlarge": Decimal(40),
+    }
+    for family in ("t3", "t3a", "t4g")
+}
+
+# Notes that mean part of the cost is not priced. Each makes the server's confidence LOW.
+LICENCE_NOT_PRICED_NOTES = frozenset({"os_licence_not_priced", "sql_licence_not_priced"})
+OS_UNRECOGNISED_NOTE = "os_unrecognised"
 
 
 class Confidence(StrEnum):
@@ -146,7 +167,7 @@ class SizingReport:
 
     @property
     def low_confidence(self) -> bool:
-        return self.sized_on_allocated_count > 0
+        return any(r.confidence is Confidence.LOW for r in self.results)
 
 
 # ---------------------------------------------------------------------------
@@ -157,9 +178,9 @@ class _Catalogue:
 
     def __init__(self, provider: PricingProvider) -> None:
         self.provider = provider
-        self.by_category: dict[Category, list[InstanceType]] = {}
-        for instance in provider.instance_types():
-            self.by_category.setdefault(instance.category, []).append(instance)
+        self.recommendable: list[InstanceType] = [
+            t for t in provider.instance_types() if t.family not in PREVIOUS_GENERATION_FAMILIES
+        ]
         self._prices: dict[tuple[str, OsFamily], InstancePrice | None] = {}
         self.storage_gb_month = provider.storage_gb_month()
 
@@ -168,12 +189,6 @@ class _Catalogue:
         if key not in self._prices:
             self._prices[key] = self.provider.instance_price(name, os_family)
         return self._prices[key]
-
-    def largest(self) -> tuple[float, float]:
-        types = [t for group in self.by_category.values() for t in group]
-        return max((t.vcpu for t in types), default=0), max(
-            (t.memory_gb for t in types), default=0.0
-        )
 
 
 def _decimal(value: float | int) -> Decimal:
@@ -189,22 +204,25 @@ def _required(
     return min(allocated, allocated * effective / _ONE_HUNDRED * headroom)
 
 
-def _primary_category(ratio: Decimal) -> Category:
-    if ratio <= COMPUTE_MAX_RATIO:
-        return Category.COMPUTE
-    if ratio <= GENERAL_MAX_RATIO:
-        return Category.GENERAL
-    if ratio <= MEMORY_MAX_RATIO:
-        return Category.MEMORY
-    return Category.HIGH_MEMORY
-
-
 def _burstable_eligible(server: Server, options: SizingOptions) -> bool:
     return (
         server.environment in (Environment.DEVELOPMENT, Environment.TEST)
         and server.cpu_utilisation_pct is not None
         and server.cpu_utilisation_pct <= options.burstable_max_cpu_pct
     )
+
+
+def _within_baseline(instance: InstanceType, sustained_vcpu: Decimal) -> bool:
+    """True if the measured load fits under the burstable type's published baseline."""
+    baseline = BURSTABLE_BASELINE_PCT.get(instance.family, {})
+    size = instance.name.partition(".")[2]
+    pct = baseline.get(size)
+    return pct is not None and sustained_vcpu <= Decimal(instance.vcpu) * pct / _ONE_HUNDRED
+
+
+def _billed_storage_gb(provisioned: float) -> Decimal:
+    """EBS volumes are provisioned in whole GiB; the total is never less than its ceiling."""
+    return _decimal(provisioned).to_integral_value(rounding=ROUND_CEILING)
 
 
 def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> ServerSizing:
@@ -229,54 +247,50 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
     if options.prefer_graviton and os_class.family is OsFamily.LINUX and os_class.recognised:
         architectures.add(Architecture.ARM64)
 
-    primary = _primary_category(need_memory / need_vcpu)
-    chain: list[Category] = []
-    if _burstable_eligible(server, options):
-        chain.append(Category.BURSTABLE)
-    chain.extend(_CATEGORY_ORDER[_CATEGORY_ORDER.index(primary) :])
-
+    burstable = _burstable_eligible(server, options)
+    # Sustained load without headroom: what the burstable baseline has to carry.
+    sustained_vcpu = (
+        vcpu_allocated * max(_decimal(server.cpu_utilisation_pct), floor) / _ONE_HUNDRED
+        if server.cpu_utilisation_pct is not None
+        else vcpu_allocated
+    )
+    fitting = [
+        t
+        for t in catalogue.recommendable
+        if t.architecture in architectures
+        and Decimal(t.vcpu) >= need_vcpu
+        and _decimal(t.memory_gb) >= need_memory
+        and (
+            t.category is not Category.BURSTABLE
+            or (burstable and _within_baseline(t, sustained_vcpu))
+        )
+    ]
+    priced = [
+        (price, t)
+        for t in fitting
+        if (price := catalogue.price(t.name, os_class.family)) is not None
+    ]
     chosen: InstanceType | None = None
     chosen_price: InstancePrice | None = None
-    any_fit = False
-    any_fit_unpriced = False
-    for category in chain:
-        fitting = [
-            t
-            for t in catalogue.by_category.get(category, [])
-            if t.architecture in architectures
-            and Decimal(t.vcpu) >= need_vcpu
-            and _decimal(t.memory_gb) >= need_memory
-        ]
-        if fitting:
-            any_fit = True
-        priced = [
-            (price, t)
-            for t in fitting
-            if (price := catalogue.price(t.name, os_class.family)) is not None
-        ]
-        if fitting and not priced:
-            any_fit_unpriced = True
-        if priced:
-            price, chosen = min(priced, key=lambda pair: (pair[0].on_demand_hourly, pair[1].name))
-            chosen_price = price
-            if category is Category.BURSTABLE:
-                notes.append("burstable_for_light_non_production")
-            elif category is not primary:
-                notes.append("family_fallback")
-            break
+    if priced:
+        chosen_price, chosen = min(
+            priced, key=lambda pair: (pair[0].on_demand_hourly, pair[1].name)
+        )
+        if chosen.category is Category.BURSTABLE:
+            notes.append("burstable_for_light_non_production")
 
-    storage_gb = _decimal(server.storage_gb)
+    storage_gb = _billed_storage_gb(server.storage_gb)
     storage_monthly = storage_gb * catalogue.storage_gb_month
-    confidence = Confidence.LOW if on_allocated else Confidence.NORMAL
+    cost_gap = bool(LICENCE_NOT_PRICED_NOTES.intersection(notes)) or OS_UNRECOGNISED_NOTE in notes
+    confidence = Confidence.LOW if on_allocated or cost_gap else Confidence.NORMAL
 
     if chosen is None or chosen_price is None:
-        if not any_fit:
+        if not fitting:
             notes.append("exceeds_largest_instance")
             status = SizingStatus.NO_FIT
         else:
             notes.append("no_price_for_os")
             status = SizingStatus.UNPRICED
-        del any_fit_unpriced
         return ServerSizing(
             server_name=server.name,
             status=status,
@@ -347,7 +361,11 @@ def size_servers(
 
 
 __all__ = [
+    "BURSTABLE_BASELINE_PCT",
     "HOURS_PER_MONTH",
+    "LICENCE_NOT_PRICED_NOTES",
+    "OS_UNRECOGNISED_NOTE",
+    "PREVIOUS_GENERATION_FAMILIES",
     "Confidence",
     "OsClassification",
     "ServerSizing",
@@ -358,5 +376,3 @@ __all__ = [
     "size_server",
     "size_servers",
 ]
-
-_ = Mapping  # re-exported typing helper kept for callers building option mappings
