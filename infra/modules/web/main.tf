@@ -42,7 +42,7 @@ check "custom_domain_has_certificate" {
 # require come from the provider default_tags in the calling stack.
 # ---------------------------------------------------------------------------
 
-data "aws_iam_policy_document" "web_key" {
+data "aws_iam_policy_document" "site_key" {
   #checkov:skip=CKV_AWS_33: The wildcard-principal statement is limited to this account by kms:CallerAccount and to requests made through S3 by kms:ViaService; it is the same shape as the storage module key.
   #checkov:skip=CKV_AWS_356: In a KMS key policy "*" as the resource refers only to this key, and AWS requires it.
   #checkov:skip=CKV_AWS_109: The account-root statement is the standard key-administration delegation that prevents lockout; it includes no data-use actions.
@@ -134,7 +134,7 @@ resource "aws_kms_key" "site" {
   description             = "Encrypts the ${var.name_prefix} web bucket"
   enable_key_rotation     = true
   deletion_window_in_days = 30
-  policy                  = data.aws_iam_policy_document.web_key[0].json
+  policy                  = data.aws_iam_policy_document.site_key[0].json
 }
 
 resource "aws_kms_alias" "site" {
@@ -237,7 +237,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "site" {
   depends_on = [aws_s3_bucket_versioning.site]
 }
 
-data "aws_iam_policy_document" "web_bucket" {
+data "aws_iam_policy_document" "site_bucket" {
   count = local.cloudfront_count
 
   statement {
@@ -278,7 +278,7 @@ resource "aws_s3_bucket_policy" "site" {
   count = local.cloudfront_count
 
   bucket = aws_s3_bucket.site[0].id
-  policy = data.aws_iam_policy_document.web_bucket[0].json
+  policy = data.aws_iam_policy_document.site_bucket[0].json
 
   depends_on = [aws_s3_bucket_public_access_block.site]
 }
