@@ -11,7 +11,7 @@ Evidence for the AWS Foundational Technical Review (work item T1-6 in `docs/prod
   closed G-LOG-3, G-LOG-7, G-SCAN-3 and G-AUTH-5. The rest of the run (G-PEND-4) and the 12 "Needs
   human evidence" controls are the owner's. Re-run this refresh after the remaining steps.
 
-Control counts (checked by the test): 98 controls, of which 49 Met, 21 Partially met, 15 Gap,
+Control counts (checked by the test): 98 controls, of which 50 Met, 20 Partially met, 15 Gap,
 12 Needs human evidence and 1 Not applicable.
 
 ## Contents

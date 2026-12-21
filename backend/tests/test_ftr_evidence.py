@@ -40,8 +40,8 @@ BARE_TEST = re.compile(r"^test_[a-z0-9_]+$")
 # pack must keep every one of them as "Needs human evidence" and must not count them as met.
 HUMAN_EVIDENCE_CONTROLS = 12
 STATUS_COUNTS = {
-    "Met": 49,
-    "Partially met": 21,
+    "Met": 50,
+    "Partially met": 20,
     "Gap": 15,
     "Needs human evidence": HUMAN_EVIDENCE_CONTROLS,
     "Not applicable": 1,
@@ -275,7 +275,7 @@ def test_the_end_to_end_run_stays_an_open_gap_until_a_person_has_done_it() -> No
     assert "docs/runbooks/e2e-dev.md" in open_part
     assert E2E_EVIDENCE in open_part
     # The steps not yet run are still named, so the gap cannot be silently emptied.
-    for step in ("expired result", "tenant_isolation_violation", "live response headers"):
+    for step in ("past TTL", "wrong TOTP", "live response headers"):
         assert step in open_part, f"G-PEND-4 no longer names the open step {step!r}"
 
 

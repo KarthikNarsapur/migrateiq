@@ -4,8 +4,8 @@ Part of the FTR evidence pack (`docs/ftr/README.md`). Every component below link
 Terraform, workflow or code that defines it. A component that exists in code but is switched off
 in dev (CloudFront) is named "off" in the diagram and drawn with a dashed outline (the `off` style); it is not counted as evidence
 of a running control in `docs/ftr/controls.md`. The diagrams show the design on `main`. A first, partial end-to-end run on dev
-(`docs/ftr/evidence/e2e-dev-2026-12-21.md`) observed sign-up, the clean upload to report flow, the EICAR rejection
-and the scan alarm; the rest of the run is open (G-PEND-4).
+(`docs/ftr/evidence/e2e-dev-2026-12-21.md`) observed sign-up, the clean upload to report flow, the EICAR rejection,
+the scan, tenant isolation and API 5XX alarms, and the expired-result answer; the rest of the run is open (G-PEND-4).
 
 Region: `ap-south-1` for the workload; `us-east-1` for the CloudFront-scope WAF and the optional
 ACM certificate (provider alias `aws.us_east_1` in `infra/envs/dev/versions.tf`). One standalone dev
