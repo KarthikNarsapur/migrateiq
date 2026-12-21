@@ -12,6 +12,11 @@
  *        -> 200 {status: "PENDING" | "QUEUED" | ...} or the full COMPLETED result
  *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
  *        -> 410 the result expired;  503 the result is not customer presentable (rule 13)
+ *   DELETE /assessments/{id}
+ *        -> 200 {assessment_id, deleted: true}   item, upload, result and reports removed
+ *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
+ *        -> 409 still running (queued, or its upload form is still valid), or it changed
+ *               during the delete: try again later
  *
  * Every response is validated here before the UI sees it. Unknown shapes are treated as errors.
  */
@@ -247,4 +252,13 @@ export async function getAssessment(
 ): Promise<AssessmentState> {
   const response = await apiRequest(config, { method: "GET", path: assessmentPath(assessmentId) });
   return parseState(response.body);
+}
+
+/** Delete an assessment and its stored files. Resolves only on the exact success answer. */
+export async function deleteAssessment(config: AppConfig, assessmentId: string): Promise<void> {
+  const response = await apiRequest(config, { method: "DELETE", path: assessmentPath(assessmentId) });
+  const body = response.body;
+  if (!isRecord(body) || body.assessment_id !== assessmentId || body.deleted !== true) {
+    throw new UnexpectedResponseError("delete");
+  }
 }

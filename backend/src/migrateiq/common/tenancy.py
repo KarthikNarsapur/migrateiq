@@ -292,3 +292,30 @@ class TenantRepository:
     def delete_item(self, sk: str) -> None:
         self._validate_sk(sk)
         self._table.delete_item(Key={PK_ATTRIBUTE: self._pk, SK_ATTRIBUTE: sk})
+
+    def delete_if_status(self, sk: str, *, status: str) -> bool:
+        """Delete an item only if it exists in this tenant's partition and is still in `status`.
+
+        Returns True if this call deleted it and False if the item is missing (another tenant's
+        item at the same sort key is, by construction, missing here) or has moved on to another
+        status, for example because a concurrent request started it. The partition key comes
+        from the tenant context; the status reaches DynamoDB only as a placeholder value. The old
+        item is returned by DynamoDB and checked to belong to this tenant, so a foreign deletion
+        cannot pass unnoticed.
+        """
+        self._validate_sk(sk)
+        self._validate_status(status)
+        try:
+            response = self._table.delete_item(
+                Key={PK_ATTRIBUTE: self._pk, SK_ATTRIBUTE: sk},
+                ConditionExpression="attribute_exists(#pk) AND #status = :status",
+                ExpressionAttributeNames={"#pk": PK_ATTRIBUTE, "#status": STATUS_ATTRIBUTE},
+                ExpressionAttributeValues={":status": status},
+                ReturnValues="ALL_OLD",
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
+        self._assert_owned(response.get("Attributes") or {}, "delete_if_status")
+        return True

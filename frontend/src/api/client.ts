@@ -94,7 +94,7 @@ export async function readBody(response: Response): Promise<unknown> {
 }
 
 export interface RequestOptions {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "DELETE";
   /** Path below the API base URL, starting with "/". */
   readonly path: string;
   readonly body?: unknown;

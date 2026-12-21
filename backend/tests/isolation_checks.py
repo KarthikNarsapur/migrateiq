@@ -118,3 +118,24 @@ def assert_transition_isolation(repo_a: Any, repo_b: Any, table: Any) -> None:
     assert repo_a.get_item("JOB#1")["status"] == "DONE"
     assert repo_b.get_item("JOB#1")["status"] == "PENDING"
     assert all(i[PK_ATTRIBUTE].startswith("TENANT#") for i in raw_items(table))
+
+
+def assert_delete_isolation(repo_a: Any, repo_b: Any, table: Any) -> None:
+    """A conditional delete by tenant A must never remove tenant B's item."""
+    repo_b.put_item("JOB#1", {"status": "DONE", "owner": "b"})
+
+    # A has no item at that sort key: nothing is deleted, and B's item stays.
+    assert repo_a.delete_if_status("JOB#1", status="DONE") is False
+    assert repo_b.get_item("JOB#1") is not None
+
+    # Both own an item at the same sort key: A's delete removes only A's.
+    repo_a.put_item("JOB#1", {"status": "DONE", "owner": "a"})
+    assert repo_a.delete_if_status("JOB#1", status="DONE") is True
+    assert repo_a.get_item("JOB#1") is None
+    other = repo_b.get_item("JOB#1")
+    assert other is not None
+    assert other["owner"] == "b"
+
+    # A sort key that looks like B's key is still looked up in A's partition.
+    assert repo_a.delete_if_status("TENANT#tenant-b#JOB#1", status="DONE") is False
+    assert [i[PK_ATTRIBUTE] for i in raw_items(table)] == [PK_B]

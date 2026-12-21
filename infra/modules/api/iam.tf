@@ -336,6 +336,70 @@ data "aws_iam_policy_document" "assessment_start" {
   }
 }
 
+# assessment_delete reads one item, deletes the objects the item names and then
+# the item itself (conditional on its status). It never reads object content,
+# never lists a bucket and never writes. DeleteObject on a versioned bucket
+# without a version adds a delete marker and needs no KMS key; the conditional
+# DeleteItem reads the encrypted item, so the table key is used to decrypt only.
+#
+# BOUNDARY GAP: the permissions boundary (infra/bootstrap/boundary.tf,
+# ProjectBucketObjects) does not allow s3:DeleteObject yet, so until bootstrap
+# adds it every object delete is denied, the function answers a generic 500 and
+# keeps the item (retryable). tests/test_infra_api_static.py pins the gap.
+data "aws_iam_policy_document" "assessment_delete" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
+  statement {
+    sid       = "WriteOwnLogs"
+    effect    = "Allow"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.function["assessment_delete"].arn}:*"]
+  }
+
+  statement {
+    sid       = "ReadAndDeleteAssessmentItem"
+    effect    = "Allow"
+    actions   = ["dynamodb:DeleteItem", "dynamodb:GetItem"]
+    resources = [var.table_arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["TENANT#*"]
+    }
+  }
+
+  statement {
+    sid       = "UseTableKeyThroughDynamoDb"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:DescribeKey"]
+    resources = [var.table_kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.${local.region}.amazonaws.com"]
+    }
+  }
+
+  # Only the two prefixes the application writes. Which tenant's keys are
+  # deleted is decided by the service (keys from the item, checked against the
+  # tenant and assessment prefix), not by IAM.
+  statement {
+    sid       = "DeleteAssessmentObjects"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObject"]
+    resources = [local.upload_incoming_objects_arn, local.reports_results_objects_arn]
+  }
+}
+
 data "aws_iam_policy_document" "assessment_worker" {
   #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
 
@@ -450,6 +514,7 @@ locals {
     assessment_get    = data.aws_iam_policy_document.assessment_get.json
     assessment_worker = data.aws_iam_policy_document.assessment_worker.json
     report_url        = data.aws_iam_policy_document.report_url.json
+    assessment_delete = data.aws_iam_policy_document.assessment_delete.json
   }
 }
 
