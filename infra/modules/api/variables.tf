@@ -105,7 +105,7 @@ variable "pending_max_age_minutes" {
 }
 
 variable "reserved_concurrency" {
-  description = "Reserved concurrency per function key (upload_url, assessment_start, assessment_get, assessment_delete, assessment_worker, report_url). Empty by default: lambda:PutFunctionConcurrency is not in the apply role, so setting one fails the apply until bootstrap allows it. Stage throttling and the worker mapping's maximum_concurrency bound load meanwhile."
+  description = "Reserved concurrency per function key (upload_url, assessment_start, assessment_get, assessment_delete, assessment_worker, report_url). Empty by default (no function reserves any). The apply role may set it on dev functions (lambda:PutFunctionConcurrency in infra/bootstrap/apply_deploy.tf). Stage throttling and the worker mapping's maximum_concurrency bound load meanwhile."
   type        = map(number)
   default     = {}
 }
@@ -124,7 +124,7 @@ variable "log_retention_days" {
 }
 
 variable "logs_kms_key_arn" {
-  description = "ARN of a customer managed key for the log groups. Empty by default: logs:AssociateKmsKey is not in the apply role, so a key here fails the apply until bootstrap allows it. Log groups are then encrypted with the CloudWatch Logs service key."
+  description = "ARN of a customer managed key for the log groups. Empty by default: log groups are then encrypted with the CloudWatch Logs service key. The apply role may associate a key with dev log groups (logs:AssociateKmsKey in infra/bootstrap/apply_deploy.tf); the key's own policy must also allow the CloudWatch Logs service."
   type        = string
   default     = ""
 }
@@ -166,7 +166,7 @@ variable "waf_rate_limit" {
 }
 
 variable "create_usage_plan" {
-  description = "Create the usage plan. Off by default: the apply role has no apigateway permission on /usageplans yet, so creating it fails the apply until bootstrap allows it. Methods carry no API key, so the plan does not limit requests until per-tenant keys exist (docs/product-plan.md section 7)."
+  description = "Create the usage plan. Off by default. The apply role may manage usage plans (/usageplans in infra/bootstrap/apply_deploy.tf) but not /apikeys. Methods carry no API key, so the plan does not limit requests until per-tenant keys exist (docs/product-plan.md section 7)."
   type        = bool
   default     = false
 }
@@ -225,7 +225,7 @@ variable "worker_max_concurrency" {
 }
 
 variable "enable_worker_event_source_mapping" {
-  description = "Connect the queue to the worker. Off by default: lambda:CreateEventSourceMapping is not in the apply role, so enabling it fails the apply until bootstrap allows it."
+  description = "Connect the queue to the worker. Off by default in the module; infra/envs/dev turns it on. The apply role may create it (lambda:CreateEventSourceMapping in infra/bootstrap/apply_deploy.tf). Without it the queue is not consumed."
   type        = bool
   default     = false
 }

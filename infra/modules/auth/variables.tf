@@ -145,7 +145,7 @@ variable "log_retention_days" {
 }
 
 variable "logs_kms_key_arn" {
-  description = "ARN of a customer managed key for the trigger's log group. Empty by default: logs:AssociateKmsKey is not in the apply role, so a key here fails the apply until bootstrap allows it. The log group is then encrypted with the CloudWatch Logs service key."
+  description = "ARN of a customer managed key for the trigger's log group. Empty by default: the log group is then encrypted with the CloudWatch Logs service key. The apply role may associate a key with dev log groups (logs:AssociateKmsKey in infra/bootstrap/apply_deploy.tf); the key's own policy must also allow the CloudWatch Logs service."
   type        = string
   default     = ""
 }
