@@ -24,7 +24,7 @@ variable "log_bucket_name" {
 }
 
 variable "enable_cloudfront" {
-  description = "Whether to create the CloudFront distribution and what depends on it (the OAC read grant in the bucket policy, the CloudFront statement in the key policy). Off until AWS has verified the account; the app is then hosted elsewhere (docs/web-hosting.md). Everything else in this module exists either way."
+  description = "Whether to create the CloudFront distribution and everything only it uses: the web bucket and all its settings and policy, the bucket's KMS key and alias, and the CloudFront-scope web ACL. Off until AWS has verified the account; the app is then hosted elsewhere (docs/web-hosting.md) and none of these exist, so they cost nothing. The free origin access control and response headers policy exist either way."
   type        = bool
   default     = false
 }

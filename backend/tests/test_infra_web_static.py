@@ -1,7 +1,9 @@
 """Static guards on the web hosting module (infra/modules/web), which need no terraform binary.
 
 They pin CLAUDE.md rules 3, 4, 8 and 10: a private bucket reachable only through CloudFront with
-OAC, and the exact security headers.
+OAC, and the exact security headers. The bucket, its key and the web ACL exist only while
+enable_cloudfront is true (they cost money and protect nothing while the app is on Cloudflare
+Pages); every security property below is what they are created with when it is switched on.
 """
 
 from __future__ import annotations
@@ -61,7 +63,7 @@ def test_bucket_uses_sse_kms_with_a_customer_managed_key_and_versioning() -> Non
     code = _web_code()
     sse = _block(code, 'resource "aws_s3_bucket_server_side_encryption_configuration" "web"')
     assert '"aws:kms"' in sse
-    assert "aws_kms_key.web.arn" in sse
+    assert "aws_kms_key.web[0].arn" in sse
     assert "AES256" not in sse
     assert "enable_key_rotation     = true" in code
     assert 'status = "Enabled"' in _block(code, 'resource "aws_s3_bucket_versioning" "web"')
@@ -74,15 +76,18 @@ def test_bucket_policy_denies_non_tls_and_allows_only_cloudfront_by_source_arn()
     assert re.search(
         r'variable\s*=\s*"aws:SecureTransport"\s*\n\s*values\s*=\s*\["false"\]', policy
     )
-    # The TLS deny is unconditional; the CloudFront read grant exists only with the distribution.
-    allow = _block(policy, 'dynamic "statement"')
-    assert "for_each = var.enable_cloudfront ? [1] : []" in allow
-    assert 'sid    = "AllowCloudFrontReadOnly"' in allow
+    # The whole document, and so both statements, exists only with the distribution.
+    assert re.search(r"^  count = local\.cloudfront_count$", policy, re.MULTILINE)
+    assert 'dynamic "statement"' not in policy
+    statements = re.findall(r"\n  statement \{.*?\n  \}\n", policy, re.DOTALL)
+    assert len(statements) == 2  # the TLS deny and the CloudFront read grant
+    allow = next(x for x in statements if 'sid    = "AllowCloudFrontReadOnly"' in x)
+    assert 'effect = "Allow"' in allow
     assert 'identifiers = ["cloudfront.amazonaws.com"]' in allow
     assert 'variable = "aws:SourceArn"' in allow
     assert "local.distribution_arn" in allow
     assert allow.count("s3:") == 1 and '"s3:GetObject"' in allow
-    assert policy.count('dynamic "statement"') == 1
+    assert 'resources = ["${aws_s3_bucket.web[0].arn}/*"]' in allow
     # The only principal "*" statement is the TLS deny.
     for stmt in re.findall(r"statement \{.*?\n  \}\n", policy, re.DOTALL):
         if re.search(r'identifiers\s*=\s*\["\*"\]', stmt):
@@ -125,25 +130,29 @@ def test_upload_origin_is_in_connect_src_and_wired_from_storage() -> None:
 def test_web_key_policy() -> None:
     code = _web_code()
     policy = _block(code, 'data "aws_iam_policy_document" "web_key"')
+    assert re.search(r"^  count = local\.cloudfront_count$", policy, re.MULTILINE)
+    assert 'dynamic "statement"' not in policy
     statements = re.findall(r"\n  statement \{.*?\n  \}\n", policy, re.DOTALL)
-    assert len(statements) == 2  # administration and use through S3 in this account
+    # Administration, use through S3 in this account, and decrypt for this distribution.
+    assert len(statements) == 3
     wildcard = [x for x in statements if re.search(r'identifiers\s*=\s*\["\*"\]', x)]
     assert wildcard
     for stmt in wildcard:
         assert 'variable = "kms:ViaService"' in stmt, stmt
         assert 'variable = "kms:CallerAccount"' in stmt, stmt
-    cf = _block(policy, 'dynamic "statement"')
-    assert "for_each = var.enable_cloudfront ? [1] : []" in cf
-    assert 'sid    = "AllowCloudFrontToDecrypt"' in cf
+    cf = next(x for x in statements if 'sid    = "AllowCloudFrontToDecrypt"' in x)
+    assert 'identifiers = ["cloudfront.amazonaws.com"]' in cf
+    assert 'actions   = ["kms:Decrypt", "kms:DescribeKey"]' in cf
     assert re.search(
         r'test\s*=\s*"StringEquals"\s*\n\s*variable = "aws:SourceArn"\s*\n'
         r"\s*values\s*=\s*\[local\.distribution_arn\]",
         cf,
     )
-    assert policy.count('dynamic "statement"') == 1
     assert not re.search(r'"kms:\*"', policy)
     key = _block(code, 'resource "aws_kms_key" "web"')
     assert re.search(r"enable_key_rotation\s*=\s*true", key)
+    assert re.search(r"deletion_window_in_days\s*=\s*30", key)
+    assert "policy                  = data.aws_iam_policy_document.web_key[0].json" in key
 
 
 def test_bucket_policy_source_arn_uses_string_equals() -> None:
@@ -248,7 +257,12 @@ def test_waf_is_cloudfront_scope_in_us_east_1_with_managed_and_rate_rules() -> N
     assert "rate_based_statement" in acl
     assert "AWSManagedRulesCommonRuleSet" in code
     assert "AWSManagedRulesKnownBadInputsRuleSet" in code
-    assert "aws_wafv2_web_acl.web.arn" in _code(WEB / "cloudfront.tf")
+    assert "web_acl_id          = aws_wafv2_web_acl.web[0].arn" in _code(WEB / "cloudfront.tf")
+    assert re.search(r"\n  count    = local\.cloudfront_count\n", acl)
+    managed = r"managed_rule_group_statement \{\s*name\s*=\s*rule\.value\.name"
+    assert len(re.findall(managed, acl)) == 1
+    assert "AWSManagedRulesAmazonIpReputationList" in code
+    assert re.search(r"block \{\}", acl)  # the rate rule blocks
     assert "configuration_aliases = [aws.us_east_1]" in (WEB / "versions.tf").read_text()
 
 
@@ -283,47 +297,97 @@ def test_logs_bucket_policy_admits_the_web_bucket() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The CloudFront switch (docs/web-hosting.md): the AWS account is not verified yet, so only
-# what that blocks is gated. Everything already in the state must keep its address.
+# The CloudFront switch (docs/web-hosting.md). The AWS account is not verified yet, so dev runs on
+# Cloudflare Pages. Everything that costs money and only the distribution uses is gated by the same
+# switch; the free CloudFront configuration objects are not.
 # ---------------------------------------------------------------------------
 
-# module.web.* addresses that exist in the dev state after the failed first deploy (read from its
-# "Refreshing state" and "Creation complete" lines). None of them may gain count or for_each.
-EXISTING_WEB_RESOURCES = (
-    ("aws_cloudfront_origin_access_control", "web"),
-    ("aws_cloudfront_response_headers_policy", "web"),
+# Cost-bearing (or only-for-CloudFront) resources: gated by local.cloudfront_count. Each existed in
+# the dev state without a count, so each has a moved block to instance [0].
+GATED_WEB_RESOURCES = (
+    ("aws_kms_key", "web"),
+    ("aws_kms_alias", "web"),
     ("aws_s3_bucket", "web"),
+    ("aws_s3_bucket_public_access_block", "web"),
     ("aws_s3_bucket_ownership_controls", "web"),
     ("aws_s3_bucket_versioning", "web"),
-    ("aws_s3_bucket_public_access_block", "web"),
+    ("aws_s3_bucket_server_side_encryption_configuration", "web"),
     ("aws_s3_bucket_logging", "web"),
     ("aws_s3_bucket_lifecycle_configuration", "web"),
+    ("aws_s3_bucket_policy", "web"),
     ("aws_wafv2_web_acl", "web"),
 )
 
+# Free resources that stay ungated, so turning CloudFront on or off never touches them.
+UNGATED_WEB_RESOURCES = (
+    ("aws_cloudfront_origin_access_control", "web"),
+    ("aws_cloudfront_response_headers_policy", "web"),
+)
 
-def test_only_the_distribution_is_count_gated_and_existing_resources_keep_their_address() -> None:
+GATED_WEB_DATA = ("web_key", "web_bucket")
+
+
+def test_the_cloudfront_count_local_follows_the_switch() -> None:
     code = _web_code()
-    gated = re.findall(r'resource "(\w+)" "(\w+)" \{\s*(?:#[^\n]*\n\s*)*(count|for_each)\b', code)
-    assert gated == [("aws_cloudfront_distribution", "web", "count")]
-    for kind, name in EXISTING_WEB_RESOURCES:
-        block = _block(code, f'resource "{kind}" "{name}"')
-        assert not re.search(r"^  (count|for_each)\s*=", block, re.MULTILINE), (kind, name)
+    assert "cloudfront_count = var.enable_cloudfront ? 1 : 0" in code
     dist = _block(code, 'resource "aws_cloudfront_distribution" "web"')
     assert re.search(r"count\s*=\s*var\.enable_cloudfront \? 1 : 0", dist)
 
 
-def test_no_moved_block_and_nothing_destroys_on_the_switch() -> None:
-    code = _web_code() + _code(DEV / "main.tf")
-    assert "moved {" not in code
+def test_every_cost_bearing_web_resource_is_gated_and_nothing_else() -> None:
+    code = _web_code()
+    header = r'resource "(\w+)" "(\w+)" \{\s*(?:#[^\n]*\n\s*)*(?:provider[^\n]*\n\s*)?count\b'
+    gated = set(re.findall(header, code))
+    assert gated == {*GATED_WEB_RESOURCES, ("aws_cloudfront_distribution", "web")}
+    for kind, name in GATED_WEB_RESOURCES:
+        block = _block(code, f'resource "{kind}" "{name}"')
+        assert re.search(r"^  count\s*=\s*local\.cloudfront_count$", block, re.MULTILINE), kind
+    for name in GATED_WEB_DATA:
+        block = _block(code, f'data "aws_iam_policy_document" "{name}"')
+        assert re.search(r"^  count = local\.cloudfront_count$", block, re.MULTILINE), name
+    for kind, name in UNGATED_WEB_RESOURCES:
+        block = _block(code, f'resource "{kind}" "{name}"')
+        assert not re.search(r"^  (count|for_each)\s*=", block, re.MULTILINE), kind
+    assert "for_each" not in code.replace("for_each = local.managed_rule_groups", "").replace(
+        "for_each = local.use_custom_domain ? [1] : []", ""
+    )
+
+
+def test_every_reference_to_a_gated_resource_is_indexed_or_splatted() -> None:
+    code = _web_code()
+    kinds = [*GATED_WEB_RESOURCES, ("aws_cloudfront_distribution", "web")]
+    for kind, name in kinds:
+        refs = re.findall(rf"(?<![\w\"]){kind}\.{name}(?!\[0\]|\[\*\])(?=[.\]\s,)])", code)
+        # The only bare mentions allowed are the moved blocks' "from" and depends_on lists.
+        moved = len(re.findall(rf"from = {kind}\.{name}\n", code))
+        depends = len(re.findall(rf"depends_on = \[{kind}\.{name}\]", code))
+        assert len(refs) == moved + depends, (kind, refs)
+    for name in GATED_WEB_DATA:
+        assert not re.search(rf"data\.aws_iam_policy_document\.{name}\.", code), name
+    outputs = _code(WEB / "outputs.tf")
+    for kind, attr in (
+        ("aws_s3_bucket.web", "id"),
+        ("aws_s3_bucket.web", "arn"),
+        ("aws_kms_key.web", "arn"),
+        ("aws_wafv2_web_acl.web", "arn"),
+    ):
+        assert f"one({kind}[*].{attr})" in outputs, (kind, attr)
+
+
+def test_every_gated_resource_has_a_moved_block_to_instance_zero() -> None:
+    moved = _code(WEB / "moved.tf")
+    pairs = set(re.findall(r"moved \{\s*from = (\w+)\.(\w+)\s*to   = \1\.\2\[0\]\s*\}", moved))
+    assert pairs == set(GATED_WEB_RESOURCES)
+    assert moved.count("moved {") == len(GATED_WEB_RESOURCES)
+    assert "moved {" not in _code(DEV / "main.tf")
+
+
+def test_nothing_is_force_destroyed_or_removed() -> None:
     for path in sorted(WEB.glob("*.tf")):
-        text = path.read_text(encoding="utf-8")
-        assert "removed {" not in text
-        assert "create_before_destroy" not in text
-    # The key is protected, and the flag does not reach it.
-    key = _block(_web_code(), 'resource "aws_kms_key" "web"')
-    assert "prevent_destroy = true" in key
-    assert "enable_cloudfront" not in key
+        text = _code(path)
+        assert "force_destroy" not in text, path
+        assert "removed {" not in text, path
+        assert "create_before_destroy" not in text, path
 
 
 def test_the_switch_defaults_off_in_the_module_and_the_stack() -> None:

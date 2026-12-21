@@ -91,8 +91,9 @@ resource "aws_cloudfront_response_headers_policy" "web" {
 }
 
 # Count-gated: AWS blocks a first distribution until the account is verified.
-# Nothing else in this module is gated by that, so everything already created
-# stays at its address.
+# The bucket, its key and the web ACL share the same switch (local.cloudfront_count
+# in main.tf); the origin access control and the response headers policy above
+# are free and are not gated.
 resource "aws_cloudfront_distribution" "web" {
   #checkov:skip=CKV_AWS_174: With the default cloudfront.net certificate CloudFront ignores minimum_protocol_version, so TLS 1.2+ is enforced only once custom_domain and acm_certificate_arn are given (documented gap). TLSv1.2_2021 is set for that case.
   #checkov:skip=CKV_AWS_310: A second origin for failover is not needed for static assets from one regional bucket.
@@ -107,11 +108,11 @@ resource "aws_cloudfront_distribution" "web" {
   default_root_object = "index.html"
   http_version        = "http2and3"
   price_class         = "PriceClass_100"
-  web_acl_id          = aws_wafv2_web_acl.web.arn
+  web_acl_id          = aws_wafv2_web_acl.web[0].arn
   aliases             = local.use_custom_domain ? [var.custom_domain] : []
 
   origin {
-    domain_name              = aws_s3_bucket.web.bucket_regional_domain_name
+    domain_name              = aws_s3_bucket.web[0].bucket_regional_domain_name
     origin_id                = local.origin_id
     origin_access_control_id = aws_cloudfront_origin_access_control.web.id
   }

@@ -1,16 +1,22 @@
 # web module
 
-Private web bucket (SSE-KMS, versioned, logged, TLS-only), the CloudFront origin access control, the response
-headers policy, the us-east-1 WAF web ACL and, only when `enable_cloudfront` is true, the CloudFront distribution.
+Private web bucket (SSE-KMS, versioned, logged, TLS-only) and its KMS key, the CloudFront origin access control, the
+response headers policy, the us-east-1 WAF web ACL and the CloudFront distribution.
 
 `enable_cloudfront` (default `false`) exists because AWS blocks the first distribution on an account until the account
-is verified. It gates `aws_cloudfront_distribution.web` (a `count`) and what needs the distribution: the
-CloudFront statements in the bucket policy and the key policy (`dynamic` blocks) and the distribution outputs, which
-are `null` while it is off. `app_origin` is `""` while it is off; the calling stack then supplies the origin the app
-is served from (`web_app_origin` in `infra/envs/dev`, for example a Cloudflare Pages address).
+is verified. While it is off the app is served from elsewhere (Cloudflare Pages in dev) and the module creates only
+the two free CloudFront configuration objects: `aws_cloudfront_origin_access_control.web` and
+`aws_cloudfront_response_headers_policy.web`. Everything that costs money and is used only by the distribution has
+`count = local.cloudfront_count`: the distribution itself, the web bucket and all its settings and policy, the bucket's
+KMS key and alias, and the CloudFront-scope web ACL. The outputs for them are `null` while it is off. `app_origin` is
+`""` while it is off; the calling stack then supplies the origin the app is served from (`web_app_origin` in
+`infra/envs/dev`, for example a Cloudflare Pages address).
 
-Nothing that already exists may gain a `count` or `for_each`, which would destroy it: a static test
-(`backend/tests/test_infra_web_static.py`) lists the resources in the dev state and fails if any is gated or moved.
+`moved.tf` maps each formerly ungated resource to instance `[0]`, so switching CloudFront on recreates them at the
+same addresses with the same settings. A static test (`backend/tests/test_infra_web_static.py`) fails if a
+cost-bearing resource loses its gate, if a reference to a gated resource is not indexed, or if a security property of
+the gated resources changes. No resource sets `force_destroy`: a non-empty web bucket must be emptied by a person
+before CloudFront is switched off.
 
 `security_headers.json` is the one definition of the CSP directives (with a `{connect_src}` placeholder), HSTS,
 X-Frame-Options, X-Content-Type-Options, Referrer-Policy and Permissions-Policy. `cloudfront.tf` reads it with
