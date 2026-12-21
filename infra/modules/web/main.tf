@@ -128,7 +128,7 @@ data "aws_region" "current" {}
 # No prevent_destroy: the key must be destroyable when CloudFront is switched
 # off (it then encrypts nothing). The 30-day deletion window still allows a
 # CancelKeyDeletion.
-resource "aws_kms_key" "web" {
+resource "aws_kms_key" "site" {
   count = local.cloudfront_count
 
   description             = "Encrypts the ${var.name_prefix} web bucket"
@@ -137,11 +137,11 @@ resource "aws_kms_key" "web" {
   policy                  = data.aws_iam_policy_document.web_key[0].json
 }
 
-resource "aws_kms_alias" "web" {
+resource "aws_kms_alias" "site" {
   count = local.cloudfront_count
 
   name          = "alias/${var.name_prefix}-web"
-  target_key_id = aws_kms_key.web[0].key_id
+  target_key_id = aws_kms_key.site[0].key_id
 }
 
 # ---------------------------------------------------------------------------
@@ -149,7 +149,7 @@ resource "aws_kms_alias" "web" {
 # on it exist only while enable_cloudfront is true.
 # ---------------------------------------------------------------------------
 
-resource "aws_s3_bucket" "web" {
+resource "aws_s3_bucket" "site" {
   #checkov:skip=CKV_AWS_144: Cross-region replication is not required in dev; the build is versioned and rebuilt by the deploy workflow.
   #checkov:skip=CKV2_AWS_62: Event notifications are not needed for static assets.
   count = local.cloudfront_count
@@ -157,59 +157,59 @@ resource "aws_s3_bucket" "web" {
   bucket = var.bucket_name
 }
 
-resource "aws_s3_bucket_public_access_block" "web" {
+resource "aws_s3_bucket_public_access_block" "site" {
   count = local.cloudfront_count
 
-  bucket                  = aws_s3_bucket.web[0].id
+  bucket                  = aws_s3_bucket.site[0].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
 }
 
-resource "aws_s3_bucket_ownership_controls" "web" {
+resource "aws_s3_bucket_ownership_controls" "site" {
   count = local.cloudfront_count
 
-  bucket = aws_s3_bucket.web[0].id
+  bucket = aws_s3_bucket.site[0].id
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
 }
 
-resource "aws_s3_bucket_versioning" "web" {
+resource "aws_s3_bucket_versioning" "site" {
   count = local.cloudfront_count
 
-  bucket = aws_s3_bucket.web[0].id
+  bucket = aws_s3_bucket.site[0].id
   versioning_configuration {
     status = "Enabled"
   }
 }
 
-resource "aws_s3_bucket_server_side_encryption_configuration" "web" {
+resource "aws_s3_bucket_server_side_encryption_configuration" "site" {
   count = local.cloudfront_count
 
-  bucket = aws_s3_bucket.web[0].id
+  bucket = aws_s3_bucket.site[0].id
   rule {
     bucket_key_enabled = true
     apply_server_side_encryption_by_default {
       sse_algorithm     = "aws:kms"
-      kms_master_key_id = aws_kms_key.web[0].arn
+      kms_master_key_id = aws_kms_key.site[0].arn
     }
   }
 }
 
-resource "aws_s3_bucket_logging" "web" {
+resource "aws_s3_bucket_logging" "site" {
   count = local.cloudfront_count
 
-  bucket        = aws_s3_bucket.web[0].id
+  bucket        = aws_s3_bucket.site[0].id
   target_bucket = var.log_bucket_name
   target_prefix = "web/"
 }
 
-resource "aws_s3_bucket_lifecycle_configuration" "web" {
+resource "aws_s3_bucket_lifecycle_configuration" "site" {
   count = local.cloudfront_count
 
-  bucket = aws_s3_bucket.web[0].id
+  bucket = aws_s3_bucket.site[0].id
 
   rule {
     id     = "expire-noncurrent-versions"
@@ -234,7 +234,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "web" {
     }
   }
 
-  depends_on = [aws_s3_bucket_versioning.web]
+  depends_on = [aws_s3_bucket_versioning.site]
 }
 
 data "aws_iam_policy_document" "web_bucket" {
@@ -248,7 +248,7 @@ data "aws_iam_policy_document" "web_bucket" {
       identifiers = ["*"]
     }
     actions   = ["s3:*"]
-    resources = [aws_s3_bucket.web[0].arn, "${aws_s3_bucket.web[0].arn}/*"]
+    resources = [aws_s3_bucket.site[0].arn, "${aws_s3_bucket.site[0].arn}/*"]
     condition {
       test     = "Bool"
       variable = "aws:SecureTransport"
@@ -265,7 +265,7 @@ data "aws_iam_policy_document" "web_bucket" {
       identifiers = ["cloudfront.amazonaws.com"]
     }
     actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.web[0].arn}/*"]
+    resources = ["${aws_s3_bucket.site[0].arn}/*"]
     condition {
       test     = "StringEquals"
       variable = "aws:SourceArn"
@@ -274,11 +274,11 @@ data "aws_iam_policy_document" "web_bucket" {
   }
 }
 
-resource "aws_s3_bucket_policy" "web" {
+resource "aws_s3_bucket_policy" "site" {
   count = local.cloudfront_count
 
-  bucket = aws_s3_bucket.web[0].id
+  bucket = aws_s3_bucket.site[0].id
   policy = data.aws_iam_policy_document.web_bucket[0].json
 
-  depends_on = [aws_s3_bucket_public_access_block.web]
+  depends_on = [aws_s3_bucket_public_access_block.site]
 }

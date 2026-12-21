@@ -23,7 +23,7 @@ locals {
   }
 }
 
-resource "aws_wafv2_web_acl" "web" {
+resource "aws_wafv2_web_acl" "site" {
   #checkov:skip=CKV2_AWS_31: WAF logging needs a Firehose or log group in us-east-1 that no module owns yet; sampled requests and metrics are enabled meanwhile.
   #checkov:skip=CKV_AWS_192: The Log4j rule is in AWSManagedRulesKnownBadInputsRuleSet, which is attached below.
   provider = aws.us_east_1
