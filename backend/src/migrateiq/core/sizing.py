@@ -21,11 +21,11 @@ The rules are also written up in docs/sizing-rules.md. In short:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
 
-from migrateiq.core.inventory import Environment, Server
+from migrateiq.core.inventory import Environment, Server, UtilisationSource
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
     Architecture,
@@ -207,7 +207,18 @@ def _burstable_eligible(server: Server, options: SizingOptions) -> bool:
     )
 
 
+def _without_snapshot_utilisation(server: Server) -> Server:
+    """Snapshot guard: RVTools utilisation is one point-in-time sample, not a peak, so until the
+    sizing rules weigh it explicitly it must not drive right-sizing. Such a server is sized on
+    allocation, exactly as if it had no utilisation; the figures stay on the Server for display.
+    """
+    if server.utilisation_source is UtilisationSource.RVTOOLS_SNAPSHOT:
+        return replace(server, cpu_utilisation_pct=None, memory_utilisation_pct=None)
+    return server
+
+
 def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> ServerSizing:
+    server = _without_snapshot_utilisation(server)
     headroom = _decimal(options.headroom)
     floor = _decimal(options.utilisation_floor_pct)
     vcpu_allocated = Decimal(server.vcpu)

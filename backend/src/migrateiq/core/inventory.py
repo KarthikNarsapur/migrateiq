@@ -75,6 +75,7 @@ _NUMBER = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,6})?", re.ASCII)
 # Semicolon-separated CSV is what Excel writes in locales whose decimal separator is a comma. In
 # those locales a dot groups thousands, so a dot is refused there rather than guessed.
 _NUMBER_DECIMAL_COMMA = re.compile(r"[0-9]{1,15}(?:,[0-9]{1,6})?", re.ASCII)
+_WHOLE_NUMBER = re.compile(r"[0-9]{1,15}", re.ASCII)
 CSV_DELIMITERS = (",", ";")
 
 CSV_COLUMNS = (
@@ -290,15 +291,20 @@ def _decimal(value: object, decimal_comma: bool = False) -> Decimal:
     """Strictly parse a non-negative plain decimal from text or a spreadsheet number.
 
     Text uses a dot as the decimal separator, or with `decimal_comma` a comma and never a dot.
-    Grouping separators are never accepted.
+    Grouping separators are never accepted. A negative spreadsheet number, -0.0 included, is
+    "out_of_range" (text cannot carry a sign: the pattern has none).
     """
     if isinstance(value, bool):
         raise _BadCellError("invalid_number")
     if isinstance(value, int):
+        if value < 0:
+            raise _BadCellError("out_of_range")
         return Decimal(value)
     if isinstance(value, float):
         if not math.isfinite(value):
             raise _BadCellError("invalid_number")
+        if math.copysign(1.0, value) < 0:
+            raise _BadCellError("out_of_range")
         return Decimal(repr(value))
     if isinstance(value, str):
         if len(value) > MAX_CELL_LENGTH:
@@ -570,7 +576,12 @@ def _parse_csv(
                     continue
                 rows_read += 1
                 server = _rvtools_server(
-                    record_number, collector, columns, rv_value, decimal_comma=decimal_comma
+                    record_number,
+                    collector,
+                    columns,
+                    rv_value,
+                    decimal_comma=decimal_comma,
+                    whole_numbers=True,
                 )
                 if server is not None:
                     servers.append(server)
@@ -828,6 +839,15 @@ def _rvtools_skipped(positions: Mapping[str, list[int]], value_of: Callable[[str
     return any(positions.get(name) and _is_flag_set(value_of(name)) for name in _SKIP_FIELDS)
 
 
+def _whole_text(value: object) -> None:
+    """Text in a count or MiB column must be a plain whole number."""
+    if isinstance(value, str) and not _is_blank(value):
+        if len(value) > MAX_CELL_LENGTH:
+            raise _BadCellError("cell_too_long")
+        if not _WHOLE_NUMBER.fullmatch(value.strip(" ")):
+            raise _BadCellError("invalid_number")
+
+
 def _rvtools_server(
     row_number: int,
     collector: _Collector,
@@ -835,16 +855,31 @@ def _rvtools_server(
     value_of: Callable[[str], Any],
     *,
     decimal_comma: bool = False,
+    whole_numbers: bool = False,
 ) -> Server | None:
-    """One vInfo row as a Server, or None after recording its errors. Shared by xlsx and CSV."""
-    amount = partial(_required_decimal, decimal_comma=decimal_comma)
+    """One vInfo row as a Server, or None after recording its errors. Shared by xlsx and CSV.
+
+    With `whole_numbers` (a vInfo CSV), text in the vCPU and MiB columns must be a whole number:
+    RVTools writes them that way, so "102,400" is a row error and never 102.4.
+    """
+
+    def amount(value: object, *arguments: Any) -> Decimal:
+        if whole_numbers:
+            _whole_text(value)
+        return _required_decimal(value, *arguments, decimal_comma=decimal_comma)
+
+    def vcpu(value: object) -> int:
+        if whole_numbers:
+            _whole_text(value)
+        return _vcpu(value, decimal_comma=decimal_comma)
+
     values = _collect(
         row_number,
         collector,
         [
             ("name", _required_text, value_of("name")),
             ("os", _text, value_of("os")),
-            ("vcpu", partial(_vcpu, decimal_comma=decimal_comma), value_of("vcpu")),
+            ("vcpu", vcpu, value_of("vcpu")),
             (
                 "memory",
                 amount,
@@ -927,7 +962,7 @@ def _parse_xlsx(
         # the one openpyxl resolved for this sheet (a private attribute of the pinned openpyxl;
         # if it is ever missing, the parse fails closed).
         part = getattr(sheet, "_worksheet_path", None)
-        if not isinstance(part, str):
+        if not isinstance(part, str) or not _xlsx_safety.is_scanned_worksheet(part):
             return _file_error("unreadable_file")
         problem = _xlsx_safety.scan_worksheet_rows(data, part, MAX_SCAN_ROWS + 1)
         if problem is not None:
@@ -958,12 +993,15 @@ class _JoinKeys:
 class _VinfoJoins:
     keys: tuple[_JoinKeys, ...]
     name_counts: Mapping[str, int]
+    # Every vInfo row's (VM ID, VI SDK UUID) and bare VM ID, counted like name_counts.
+    id_counts: Mapping[tuple[str, str], int]
+    bare_id_counts: Mapping[str, int]
     has_vm_id: bool
     has_sdk_uuid: bool
     has_powerstate: bool
 
 
-_NO_JOINS = _VinfoJoins((), {}, False, False, False)
+_NO_JOINS = _VinfoJoins((), {}, {}, {}, False, False, False)
 
 
 def _key_text(value: object) -> str | None:
@@ -1011,6 +1049,8 @@ def _read_vinfo(
     servers: list[Server] = []
     keys: list[_JoinKeys] = []
     name_counts: Counter[str] = Counter()
+    id_counts: Counter[tuple[str, str]] = Counter()
+    bare_id_counts: Counter[str] = Counter()
     rows_read = skipped = non_blank = 0
     pending_blank_rows = pending_blank_cells = 0
 
@@ -1055,6 +1095,11 @@ def _read_vinfo(
         row_name = _key_text(value_of("name"))
         if row_name is not None:
             name_counts[row_name] += 1
+        row_id = _key_text(value_of("vm_id")) if positions.get("vm_id") else None
+        if row_id is not None:
+            bare_id_counts[row_id] += 1
+            row_sdk = _key_text(value_of("sdk_uuid")) if positions.get("sdk_uuid") else None
+            id_counts[(row_id, row_sdk or "")] += 1
         if _rvtools_skipped(positions, value_of):
             skipped += 1
             continue
@@ -1085,6 +1130,8 @@ def _read_vinfo(
     joins = _VinfoJoins(
         keys=tuple(keys),
         name_counts=dict(name_counts),
+        id_counts=dict(id_counts),
+        bare_id_counts=dict(bare_id_counts),
         has_vm_id=bool(positions.get("vm_id")),
         has_sdk_uuid=bool(positions.get("sdk_uuid")),
         has_powerstate=bool(positions.get("powerstate")),
@@ -1153,7 +1200,7 @@ def _read_lookup_sheet(
         return None
     sheet = workbook[title]
     part = getattr(sheet, "_worksheet_path", None)
-    if not isinstance(part, str):
+    if not isinstance(part, str) or not _xlsx_safety.is_scanned_worksheet(part):
         return _file_error("unreadable_file")
     problem = _xlsx_safety.scan_worksheet_rows(data, part, MAX_SCAN_ROWS + 1)
     if problem is not None:
@@ -1222,7 +1269,9 @@ def _percent(part: object, whole: object) -> float | None:
     try:
         if denominator <= 0:
             return None
-        value = min(numerator * _HUNDRED / denominator, _HUNDRED)
+        value = min(numerator * _HUNDRED / denominator, UTILISATION_MAX)
+        if value < UTILISATION_MIN:
+            return None
         return float(value.quantize(_PERCENT_STEP, rounding=ROUND_CEILING))
     except (InvalidOperation, OverflowError):
         return None
@@ -1245,9 +1294,18 @@ def _lookup_index(
         return None if name is None else (name,)
 
     def server_key(keys: _JoinKeys) -> _Key | None:
+        # The key must be unique on the vInfo side too, counted over every row (templates and
+        # rows with errors included): otherwise one tab row could be credited to the wrong VM.
         if by_id:
-            sdk = keys.sdk_uuid if with_sdk else ""
-            return None if keys.vm_id is None or sdk is None else (keys.vm_id, sdk)
+            if keys.vm_id is None:
+                return None
+            if with_sdk:
+                if keys.sdk_uuid is None or joins.id_counts.get((keys.vm_id, keys.sdk_uuid)) != 1:
+                    return None
+                return (keys.vm_id, keys.sdk_uuid)
+            if joins.bare_id_counts.get(keys.vm_id) != 1:
+                return None
+            return (keys.vm_id, "")
         if keys.name is None or joins.name_counts.get(keys.name, 0) != 1:
             return None
         return (keys.name,)

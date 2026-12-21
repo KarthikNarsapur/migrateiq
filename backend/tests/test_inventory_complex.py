@@ -26,7 +26,7 @@ from rvtools_builders import (
     build_rvtools_workbook,
     vinfo_csv,
 )
-from xlsx_builders import members, rewrite_zip
+from xlsx_builders import build_workbook, members, rewrite_zip, rvtools_row, zip_of
 
 
 def _code(result: Any) -> str | None:
@@ -54,6 +54,17 @@ EXPECTED = [
     ("odd-mem", 1, 1.5, 50.00048828125, "Microsoft Windows Server 2019 (64-bit)"),
     ("notes", 4, 16.0, 100.0, "Microsoft Windows Server 2019 (64-bit)"),
     ("app-01", 4, 16.0, 100.0, "Microsoft Windows Server 2019 (64-bit)"),
+]
+# RVTools writes MiB as whole numbers; a vInfo CSV accepts only those (see TestCsvWholeNumbers).
+ESTATE_CSV = [
+    *ESTATE[:5],
+    Vm("odd-mem", cpus=1, memory_mib=1536, total_disk_mib=51201),
+    *ESTATE[6:],
+]
+EXPECTED_CSV = [
+    *EXPECTED[:3],
+    ("odd-mem", 1, 1.5, 50.0009765625, "Microsoft Windows Server 2019 (64-bit)"),
+    *EXPECTED[4:],
 ]
 
 
@@ -254,20 +265,15 @@ class TestNumbersInWorkbooks:
 
 class TestVinfoSavedAsCsv:
     def test_comma_csv_with_bom_and_crlf_matches_the_workbook(self) -> None:
-        result = parse_csv(vinfo_csv(ESTATE))
+        result = parse_csv(vinfo_csv(ESTATE_CSV))
         assert result.ok, (result.file_error, result.errors)
-        assert _summary(result) == EXPECTED
+        assert _summary(result) == EXPECTED_CSV
         assert result.skipped_rows == 2
 
     def test_semicolon_csv_matches_the_workbook(self) -> None:
-        estate = [
-            *ESTATE[:5],
-            Vm("odd-mem", cpus=1, memory_mib=1536, total_disk_mib="51200,5"),
-            *ESTATE[6:],
-        ]
-        result = parse_csv(vinfo_csv(estate, delimiter=";"))
+        result = parse_csv(vinfo_csv(ESTATE_CSV, delimiter=";"))
         assert result.ok, (result.file_error, result.errors)
-        assert _summary(result) == EXPECTED
+        assert _summary(result) == EXPECTED_CSV
 
     def test_older_era_csv(self) -> None:
         result = parse_csv(vinfo_csv([Vm("old", provisioned_mib=122880)], headers=VINFO_3X))
@@ -411,3 +417,166 @@ class TestNearLimitSizes:
         assert result.ok
         assert len(result.servers) == 2000
         assert result.cells_visited == 2001 * len(VINFO_4X)
+
+
+# ---------------------------------------------------------------------------
+# Review findings
+# ---------------------------------------------------------------------------
+
+
+def _relocate_first_sheet(data: bytes, new_part: str) -> bytes:
+    """Move xl/worksheets/sheet1.xml to `new_part`, keeping the workbook consistent."""
+    parts = members(data)
+    old_part = "xl/worksheets/sheet1.xml"
+    parts[new_part] = parts.pop(old_part)
+    rels = "xl/_rels/workbook.xml.rels"
+    parts[rels] = parts[rels].replace(b"worksheets/sheet1.xml", new_part[3:].encode())
+    types = "[Content_Types].xml"
+    parts[types] = parts[types].replace(b"/" + old_part.encode(), b"/" + new_part.encode())
+    sheet_rels = "xl/worksheets/_rels/sheet1.xml.rels"
+    parts.pop(sheet_rels, None)
+    return zip_of(parts)
+
+
+class TestSheetPartLocation:
+    def test_a_sheet_stored_outside_the_worksheets_folder_is_refused(self) -> None:
+        """The archive formula scan covers xl/worksheets/ only, so nothing else may be read."""
+        data = _relocate_first_sheet(build_workbook(), "xl/data/s1.xml")
+        result = parse_rvtools_xlsx(data)
+        assert _code(result) == "unreadable_file"
+        assert result.servers == ()
+
+    def test_the_control_still_parses(self) -> None:
+        data = _relocate_first_sheet(build_workbook(), "xl/worksheets/moved.xml")
+        assert parse_rvtools_xlsx(data).ok
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("xl/worksheets/sheet1.xml", True),
+            ("xl/worksheets/sub/sheet1.xml", True),
+            ("XL/Worksheets/Sheet1.XML", True),
+            ("xl/data/s1.xml", False),
+            ("xl/worksheets/../data/s1.xml", False),
+            ("/xl/worksheets/sheet1.xml", False),
+            ("xl/worksheets/sheet1.bin", False),
+            ("xl\\worksheets\\sheet1.xml", True),
+        ],
+    )
+    def test_which_parts_count_as_scanned_worksheets(self, name: str, expected: bool) -> None:
+        assert _xlsx_safety.is_scanned_worksheet(name) is expected
+
+
+class TestRowScanAttributeSyntax:
+    @pytest.mark.parametrize(
+        "row",
+        [
+            "<row r='90'>",
+            '<row r = "90">',
+            "<row r\t=\n'90'>",
+            '<row spans="1:8" ' + 'x:dyDescent="0.25" ' * 40 + 'r="90">',
+            "<x:row r='90'>",
+        ],
+    )
+    def test_row_numbers_in_any_attribute_syntax_are_seen(self, row: str) -> None:
+        payload = ("<sheetData>" + row + "</row></sheetData>").encode()
+        data = zip_of({"xl/worksheets/sheet1.xml": payload})
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 40) == (
+            "too_many_rows"
+        )
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) is None
+
+    def test_the_owners_single_quote_case_is_caught_by_the_scan_and_the_reader(self) -> None:
+        data = build_workbook([rvtools_row("a"), rvtools_row("b")])
+        sheet = members(data)["xl/worksheets/sheet1.xml"].decode()
+        far = re.sub(r'<row r="3"', "<row r='200000'", sheet)
+        far = re.sub(r'r="([A-H])3"', r'r="\g<1>200000"', far)
+        patched = rewrite_zip(data, replace={"xl/worksheets/sheet1.xml": far.encode()})
+        assert (
+            _xlsx_safety.scan_worksheet_rows(
+                patched, "xl/worksheets/sheet1.xml", inventory.MAX_SCAN_ROWS + 1
+            )
+            == "too_many_rows"
+        )
+        assert _code(parse_rvtools_xlsx(patched)) == "too_many_rows"
+
+
+def _minimal_archive(sheet: bytes) -> bytes:
+    return zip_of(
+        {
+            "[Content_Types].xml": b"<Types/>",
+            "xl/workbook.xml": b"<workbook/>",
+            "xl/worksheets/sheet1.xml": sheet,
+        }
+    )
+
+
+class TestElementPrefixBound:
+    def test_a_formula_with_a_32_character_prefix_is_found_across_a_read_boundary(self) -> None:
+        prefix = "p" * 32
+        element = f"<{prefix}:f>1+1</{prefix}:f>".encode()
+        for offset in range(1, 48):
+            sheet = b" " * (64 * 1024 - offset) + element
+            assert _xlsx_safety.inspect_archive(_minimal_archive(sheet)) == (
+                "formulas_not_allowed"
+            ), offset
+
+    @pytest.mark.parametrize("length", [33, 40, 5000])
+    def test_a_longer_prefix_is_refused_so_it_cannot_hide_a_formula(self, length: int) -> None:
+        prefix = "p" * length
+        for offset in (0, 64 * 1024 - 20):
+            sheet = b" " * offset + f"<{prefix}:f>1+1</{prefix}:f>".encode()
+            assert _xlsx_safety.inspect_archive(_minimal_archive(sheet)) == "unsafe_xml"
+
+    def test_real_extension_elements_are_not_long_names(self) -> None:
+        sheet = (
+            b'<worksheet><extLst><ext uri="x"><x14:conditionalFormattings>'
+            b"<x14:conditionalFormatting><xm:sqref>A1</xm:sqref></x14:conditionalFormatting>"
+            b"</x14:conditionalFormattings></ext></extLst></worksheet>"
+        )
+        assert _xlsx_safety.inspect_archive(_minimal_archive(sheet)) is None
+
+    def test_a_long_run_of_name_characters_is_scanned_quickly(self) -> None:
+        sheet = (b"<" + b"a" * 2000) * 2000
+        started = time.perf_counter()
+        _xlsx_safety.inspect_archive(_minimal_archive(sheet))
+        assert time.perf_counter() - started < 3
+
+
+class TestCsvWholeNumbers:
+    """RVTools writes MiB and vCPU counts as whole numbers. In a vInfo CSV anything else is a row
+    error, so a grouped "102,400" is never read as 102.4 (semicolon) or refused only by luck."""
+
+    @pytest.mark.parametrize("delimiter", [",", ";"])
+    @pytest.mark.parametrize(
+        ("field", "value", "column"),
+        [
+            ("total_disk_mib", "102,400", "storage"),
+            ("total_disk_mib", "102400.5", "storage"),
+            ("total_disk_mib", "102400,5", "storage"),
+            ("memory_mib", "16,384", "memory"),
+            ("memory_mib", "16384.0", "memory"),
+            ("cpus", "4,0", "vcpu"),
+            ("cpus", "4.0", "vcpu"),
+        ],
+    )
+    def test_fractions_and_grouping_are_row_errors(
+        self, delimiter: str, field: str, value: str, column: str
+    ) -> None:
+        result = parse_csv(vinfo_csv([Vm("x", **{field: value}), Vm("ok")], delimiter=delimiter))
+        assert [s.name for s in result.servers] == ["ok"]
+        assert [(e.row, e.column, e.code) for e in result.errors] == [(2, column, "invalid_number")]
+
+    @pytest.mark.parametrize("delimiter", [",", ";"])
+    def test_a_fractional_in_use_value_is_unknown(self, delimiter: str) -> None:
+        result = parse_csv(vinfo_csv([Vm("x", in_use_mib="61440,5")], delimiter=delimiter))
+        assert result.ok
+        assert result.servers[0].storage_in_use_gb is None
+
+    def test_the_workbook_still_accepts_numeric_fractions(self) -> None:
+        data = build_rvtools_workbook([Vm("x", total_disk_mib=51200.5)], other_tabs=[])
+        assert parse_rvtools_xlsx(data).servers[0].storage_gb == 50.00048828125
+
+    def test_the_template_keeps_its_decimals(self) -> None:
+        result = parse_csv((CSV_HEADER + "\na,Linux,2,4.5,100.25,,,\n").encode())
+        assert result.ok

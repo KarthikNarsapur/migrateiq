@@ -33,8 +33,14 @@ For each of vCPU and memory:
   `sized_on_allocated_capacity`, its confidence is `low`, and the notes say which measurement is
   missing. A server with only one measurement missing is flagged too, and uses allocated capacity
   for that dimension only.
-- RVTools `vInfo` has no utilisation columns, so every server parsed from it is flagged. Use the
-  CSV template to supply utilisation.
+- RVTools `vInfo` has no utilisation columns. The parser reads CPU and memory utilisation from
+  the `vCPU` and `vMemory` tabs (`docs/assessment-flow.md`, Inventory formats), but those are
+  **one point-in-time sample**, not a peak or 95th percentile, and are marked
+  `utilisation_source = rvtools_snapshot`. **Snapshot guard:** until these rules weigh snapshot
+  figures explicitly, such a server is sized on allocated capacity exactly as if it had no
+  utilisation (same flag, notes and `low` confidence); the figures stay on the server for
+  display only (`_without_snapshot_utilisation` in `sizing.py`). Use the CSV template to supply
+  peak utilisation that drives right-sizing.
 
 ## Family
 

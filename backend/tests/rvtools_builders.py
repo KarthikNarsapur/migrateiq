@@ -382,11 +382,13 @@ def build_rvtools_workbook(
     hidden_tabs: Sequence[str] = ("vMetaData",),
     vcpu_headers: Sequence[str] = VCPU_4X,
     vmemory_headers: Sequence[str] = VMEMORY_4X,
+    tab_vms: Sequence[Vm] | None = None,
 ) -> bytes:
     """A full export: vInfo plus the other tabs, written with openpyxl's streaming writer.
 
     `other_tab_rows` rows go into every other tab, so a tab can be made longer than vInfo
-    (vPartition and vFileInfo usually are). vCPU and vMemory get one row per VM, as in RVTools.
+    (vPartition and vFileInfo usually are). vCPU and vMemory get one row per VM, as in RVTools,
+    or one per entry of `tab_vms` when given.
     """
     workbook = Workbook(write_only=True)
     tabs = list(other_tabs)
@@ -404,7 +406,7 @@ def build_rvtools_workbook(
             tab_headers = vcpu_headers if title == "vCPU" else vmemory_headers
             build_row = vcpu_row if title == "vCPU" else vmemory_row
             sheet.append(list(tab_headers))
-            for vm in vms:
+            for vm in vms if tab_vms is None else tab_vms:
                 sheet.append(build_row(vm, tab_headers))
             continue
         sheet.append(["VM", "Powerstate", "Template", "Capacity MiB", "VI SDK Server"])

@@ -73,15 +73,24 @@ _WORKBOOK = "xl/workbook.xml"
 _DRIVE = re.compile(r"[A-Za-z]:")
 _WORKSHEET_PREFIX = "xl/worksheets/"
 # Element names may carry a namespace prefix (<x:row>, written by the Open XML SDK and EPPlus).
-_ELEMENT_PREFIX = rb"(?:[A-Za-z_][\w.\-]*:)?"
+# The prefix is bounded so every pattern has a known maximum length, which the read-window tails
+# below must cover. Real writers use short prefixes (x, x14ac, mc); a worksheet tag whose name
+# runs past the bound is rejected outright (_LONG_NAME), so a long prefix cannot hide a formula.
+_MAX_PREFIX = 32
+_ELEMENT_PREFIX = rb"(?:[A-Za-z_][\w.\-]{0,%d}:)?" % (_MAX_PREFIX - 1)
+_LONG_NAME = re.compile(rb"</?[A-Za-z_][\w.\-]{%d}" % _MAX_PREFIX)
 _ROW_TAG = re.compile(rb"<" + _ELEMENT_PREFIX + rb"row[\s/>]")
 # A formula is an <f> element inside a cell, with or without a namespace prefix. Every kind
 # (plain, shared, array, data table) uses it, and the character after "f" cannot continue a
 # longer element name, so <font>, <fill> and <formula1> do not match.
 _FORMULA_TAG = re.compile(rb"<" + _ELEMENT_PREFIX + rb"f[\s/>]")
-_ROW_NUMBER = re.compile(rb"<" + _ELEMENT_PREFIX + rb'row\b[^>]{0,300}?\sr="([0-9]{1,12})"')
-_ROW_TAIL = 400
-_FORMULA_TAIL = 64
+# Any quoting and whitespace XML allows around the r attribute.
+_ROW_NUMBER = re.compile(rb"<" + _ELEMENT_PREFIX + rb"row\b[^>]*?\sr\s*=\s*[\"']([0-9]{1,12})[\"']")
+# A row start tag longer than this tail can straddle two reads unseen; the reader's own row
+# limit (inventory._read_vinfo) still catches such a row.
+_ROW_TAIL = 4096
+# Covers "<" + prefix + ":" + "f" + one character, and _LONG_NAME.
+_FORMULA_TAIL = 2 * _MAX_PREFIX
 
 _READ_ERRORS = (
     zipfile.BadZipFile,
@@ -96,8 +105,13 @@ _READ_ERRORS = (
 
 
 def xml_defence_active() -> bool:
-    """True when openpyxl parses workbook XML through defusedxml."""
-    return openpyxl.DEFUSEDXML is True
+    """True when openpyxl parses workbook XML through defusedxml.
+
+    openpyxl prefers lxml when it is importable, and then parses workbook.xml, the content types
+    and docProps with lxml instead of defusedxml. The Lambda package has no lxml
+    (tests/test_xml_backend.py); this refuses to run if one ever appears.
+    """
+    return openpyxl.DEFUSEDXML is True and openpyxl.LXML is False
 
 
 def classify_openpyxl_error(error: BaseException) -> str:
@@ -139,12 +153,24 @@ def _forbidden(lowered: str) -> bool:
     return lowered.endswith(_FORBIDDEN_SUFFIXES)
 
 
+def is_scanned_worksheet(name: str) -> bool:
+    """True for the part names the formula scan covers: .xml parts under xl/worksheets/.
+
+    The parser reads only sheets whose part passes this, so no part it reads escapes the scan.
+    """
+    if _unsafe_name(name):
+        return False
+    lowered = _normalised(name).lower()
+    return lowered.startswith(_WORKSHEET_PREFIX) and lowered.endswith(".xml")
+
+
 def inspect_archive(data: bytes) -> str | None:
     """Return an error code if the workbook archive is unsafe, otherwise None.
 
-    Any worksheet part that contains a formula is rejected with "formulas_not_allowed", on any
-    sheet and in any column, before a cell is read. That is cheaper than inspecting every cell
-    and also covers columns the parser never reads.
+    Any worksheet part (an .xml part under xl/worksheets/, see is_scanned_worksheet) that
+    contains a formula is rejected with "formulas_not_allowed", on any sheet and in any column,
+    before a cell is read. That is cheaper than inspecting every cell and also covers columns the
+    parser never reads. The parser refuses to read a sheet stored anywhere else.
 
     Row limits are not checked here: a full RVTools export has tabs (vPartition, vDisk,
     vNetwork, vFileInfo) with several rows per VM, and only the sheet the parser reads is bound
@@ -197,7 +223,7 @@ def _bounded_scan(archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> str
         lowered = _normalised(info.filename).lower()
         scan_dtd = bool(_DTD_MARKERS) and lowered.endswith(_XML_SUFFIXES)
         is_content_types = lowered == _CONTENT_TYPES
-        is_worksheet = lowered.startswith(_WORKSHEET_PREFIX) and lowered.endswith(".xml")
+        is_worksheet = is_scanned_worksheet(info.filename)
         formula_tail = b""
         content_head = b""
         member_total = 0
@@ -221,6 +247,8 @@ def _bounded_scan(archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> str
                         window = formula_tail + chunk
                         if _FORMULA_TAG.search(window):
                             return "formulas_not_allowed"
+                        if _LONG_NAME.search(window):
+                            return "unsafe_xml"
                         formula_tail = window[-_FORMULA_TAIL:]
                     if is_content_types and len(content_head) < CONTENT_TYPES_SCAN_BYTES:
                         content_head += chunk[: CONTENT_TYPES_SCAN_BYTES - len(content_head)]
@@ -243,7 +271,9 @@ def scan_worksheet_rows(data: bytes, member: str, max_row_number: int) -> str | 
     otherwise silently ignore the rest of the sheet.
 
     Call it only after inspect_archive passed, which bounds the decompressed size. `member` is the
-    part name openpyxl itself resolved for the sheet, so the part scanned is the part read.
+    part name openpyxl itself resolved for the sheet, so the part scanned is the part read; the
+    parser accepts it only when is_scanned_worksheet(member) is true, so the formula scan of
+    inspect_archive covered it too.
     """
     try:
         with (

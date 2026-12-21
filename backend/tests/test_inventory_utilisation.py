@@ -233,3 +233,88 @@ class TestInUseStorage:
     def test_the_csv_vinfo_layout_exposes_it_too(self) -> None:
         result = parse_csv(vinfo_csv([_vm("a", 1, in_use_mib=10240)], headers=VINFO_4X))
         assert result.servers[0].storage_in_use_gb == 10.0
+
+
+class TestReviewFindings:
+    def test_the_control_a_unique_vm_id_with_the_tab_row_is_joined(self) -> None:
+        vms = [Vm("a", vm_id="vm-1"), Vm("b", vm_id="vm-2")]
+        result = _parse(vms, tab_vms=vms[1:])
+        assert [s.utilisation_source.value for s in result.servers] == [
+            "none",
+            "rvtools_snapshot",
+        ]
+
+    def test_a_vm_id_repeated_in_vinfo_gets_no_utilisation_even_if_the_tab_has_it_once(
+        self,
+    ) -> None:
+        """Two vCenters without VI SDK UUID can both have vm-1; the tab row belongs to only one."""
+        headers = [h for h in VINFO_4X if h != "VI SDK UUID"]
+        vms = [Vm("a", vm_id="vm-1"), Vm("b", vm_id="vm-1")]
+        data = build_rvtools_workbook(
+            vms, headers=headers, other_tabs=["vCPU", "vMemory"], tab_vms=vms[1:]
+        )
+        result = parse_rvtools_xlsx(data)
+        assert result.file_error is None
+        assert [s.utilisation_source.value for s in result.servers] == ["none", "none"]
+
+    def test_a_template_sharing_the_vm_id_makes_it_ambiguous(self) -> None:
+        vms = [Vm("img", vm_id="vm-1", template="True"), Vm("a", vm_id="vm-1")]
+        result = _parse(vms, tab_vms=vms[1:])
+        assert _util(result) == {"a": (None, None, "none")}
+
+    def test_an_error_row_sharing_the_vm_id_makes_it_ambiguous(self) -> None:
+        vms = [Vm("bad", vm_id="vm-1", cpus=0), Vm("a", vm_id="vm-1")]
+        result = parse_rvtools_xlsx(
+            build_rvtools_workbook(vms, other_tabs=["vCPU", "vMemory"], tab_vms=vms[1:])
+        )
+        assert [s.name for s in result.servers] == ["a"]
+        assert result.servers[0].utilisation_source.value == "none"
+
+    @pytest.mark.parametrize("value", [-500, -0.5, -1e-9])
+    def test_negative_counters_give_no_utilisation(self, value: Any) -> None:
+        result = _parse([_vm("a", 1, cpu_overall_mhz=value, mem_consumed_mib=value)])
+        assert _util(result)["a"] == (None, None, "none")
+
+    @pytest.mark.parametrize("value", [-9600, -0.5])
+    def test_a_negative_maximum_gives_no_utilisation(self, value: Any) -> None:
+        result = _parse([_vm("a", 1, cpu_max_mhz=value, mem_size_mib=value)])
+        assert _util(result)["a"] == (None, None, "none")
+
+    @pytest.mark.parametrize("value", [-1, -1024.5])
+    def test_negative_numeric_cells_are_refused_in_vinfo(self, value: Any) -> None:
+        result = parse_rvtools_xlsx(
+            build_rvtools_workbook([Vm("a", total_disk_mib=value)], other_tabs=[])
+        )
+        assert result.servers == ()
+        assert [(e.column, e.code) for e in result.errors] == [("storage", "out_of_range")]
+
+    def test_negative_in_use_storage_is_unknown(self) -> None:
+        result = _parse([_vm("a", 1, in_use_mib=-0.5)])
+        assert result.servers[0].storage_in_use_gb is None
+
+    @pytest.mark.parametrize("value", [-0.0, -1, -1e-300])
+    def test_negative_spreadsheet_numbers_are_refused(self, value: Any) -> None:
+        with pytest.raises(inventory._BadCellError) as excinfo:
+            inventory._decimal(value)
+        assert excinfo.value.code == "out_of_range"
+
+    def test_a_stored_negative_zero_is_refused(self) -> None:
+        """openpyxl's writer turns -0.0 into "-0" (read back as 0); other writers keep -0.0."""
+        data = build_rvtools_workbook([_vm("a", 1, total_disk_mib=77777)], other_tabs=[])
+        sheet = members(data)["xl/worksheets/sheet1.xml"].decode()
+        assert "<v>77777</v>" in sheet
+        patched = rewrite_zip(
+            data,
+            replace={
+                "xl/worksheets/sheet1.xml": sheet.replace("<v>77777</v>", "<v>-0.0</v>").encode()
+            },
+        )
+        result = parse_rvtools_xlsx(patched)
+        assert result.servers == ()
+        assert [(e.column, e.code) for e in result.errors] == [("storage", "out_of_range")]
+
+    @pytest.mark.parametrize(("part", "whole"), [("-0.0", 100), (-1, 100), (5, "-0.0"), (5, -1)])
+    def test_percent_refuses_negatives(self, part: Any, whole: Any) -> None:
+        part = -0.0 if part == "-0.0" else part
+        whole = -0.0 if whole == "-0.0" else whole
+        assert inventory._percent(part, whole) is None

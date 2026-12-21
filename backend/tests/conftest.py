@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+import os
+
+# openpyxl must parse through defusedxml, as in the Lambda package, where lxml is absent (see
+# test_xml_backend.py). A developer machine may have lxml installed for other tools; this makes
+# the tests match production there too. It has to run before openpyxl is first imported.
+os.environ["OPENPYXL_LXML"] = "False"
+
 import io
 import json
 import socket
