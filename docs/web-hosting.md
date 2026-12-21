@@ -52,7 +52,10 @@ and delete marker, before that deploy, or its destroy fails.
 
 Before this gate the bucket, key and web ACL existed in dev with no distribution in front of them, so they protected
 nothing and cost about 10 USD a month of a 15 USD budget. The first dev deploy with the gate destroys them (the plan
-should list the 11 gated `module.web` resources as destroys and nothing else). The storage module's log bucket policy still names the web bucket
+should list up to 11 gated `module.web` resources as destroys and nothing else; a resource that was never created
+simply does not appear). The alias destroy needs `kms:DeleteAlias` on the key in the apply role's `ManageTaggedKeys`,
+so this change must merge only after that bootstrap change is applied; otherwise the deploy fails with AccessDenied
+on the alias and the key stays billed. The storage module's log bucket policy still names the web bucket
 as a log source; that is free, and keeps the switch back a single deploy.
 
 
