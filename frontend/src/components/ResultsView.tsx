@@ -53,6 +53,9 @@ const TCO_ROWS: ReadonlyArray<readonly [string, string, "money" | "percent"]> = 
   ["Annual saving, Savings Plan", "saving_one_year_sp_annual", "money"],
 ];
 
+const NO_COMPARISON = "No running servers to compare";
+const EXCLUDED_CAP = 100;
+
 const SUMMARY_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["Servers in the inventory", "servers_total"],
   ["Servers priced (in the total)", "servers_priced"],
@@ -85,6 +88,11 @@ export function ResultsView({
   const excluded = result.servers.filter((server) => server.included === false);
   const pages = Math.max(1, Math.ceil(included.length / PAGE_SIZE));
   const visible = included.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const comparable = result.tco.comparison_available !== false;
+  // Results stored before the pilot defaults have no exclusion count: leave the row out.
+  const summaryRows = SUMMARY_ROWS.filter(
+    ([, key]) => key !== "servers_excluded" || result.tco[key] !== undefined || result.summary[key] !== undefined,
+  );
   const licences = (result.licences ?? []).filter((line) => Number(line.servers) > 0);
 
   async function download(format: ReportFormat): Promise<void> {
@@ -121,7 +129,7 @@ export function ResultsView({
             <tr key={key}>
               <th scope="row">{label}</th>
               <td>
-                {key.includes("_sp_") && !spAvailable
+                {(key.includes("_sp_") && !spAvailable) || (key.startsWith("saving_") && !comparable)
                   ? NOT_AVAILABLE
                   : kind === "money"
                     ? money(result.tco[key], currency)
@@ -131,6 +139,7 @@ export function ResultsView({
           ))}
         </tbody>
       </table>
+      {!comparable && <p><strong>{NO_COMPARISON}.</strong> There is no running server in the total, so there is no saving to show.</p>}
       {!spAvailable && <p className="muted">Savings Plan figures: {SP_UNAVAILABLE_REASON}.</p>}
 
       {result.serviceSummary && (
@@ -184,7 +193,7 @@ export function ResultsView({
                 </tr>
               </thead>
               <tbody>
-                {excluded.map((server, index) => (
+                {excluded.slice(0, EXCLUDED_CAP).map((server, index) => (
                   <tr key={index}>
                     <td>{text(server.name)}</td>
                     <td>{text(server.power_state)}</td>
@@ -197,6 +206,12 @@ export function ResultsView({
               </tbody>
             </table>
           </div>
+          {excluded.length > EXCLUDED_CAP && (
+            <p className="muted">
+              Showing the first {EXCLUDED_CAP} of {excluded.length}, and {excluded.length - EXCLUDED_CAP} more:
+              see the CSV or PDF report for the full list.
+            </p>
+          )}
         </>
       )}
 
@@ -212,6 +227,12 @@ export function ResultsView({
                 in their price:
               </p>
               <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Licence</th>
+                    <th scope="col">Servers</th>
+                  </tr>
+                </thead>
                 <tbody>
                   {licences.map((line) => (
                     <tr key={line.id}>
@@ -229,7 +250,7 @@ export function ResultsView({
       <h3>Summary</h3>
       <table>
         <tbody>
-          {SUMMARY_ROWS.map(([label, key]) => (
+          {summaryRows.map(([label, key]) => (
             <tr key={key}>
               <th scope="row">{label}</th>
               <td>{text(result.summary[key] ?? result.tco[key])}</td>

@@ -33,6 +33,7 @@ _HUNDRED = Decimal(100)
 _STRING_COST = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", re.ASCII)
 _MAX_DECIMAL_PLACES = 6
 
+NO_COMPARISON_REASON = "No running servers to compare"
 SP_UNAVAILABLE_REASON = (
     "AWS publishes Savings Plan rates outside the Price List API; they are not included"
 )
@@ -83,13 +84,13 @@ class TcoResult:
     current_monthly: Decimal
     aws_on_demand_monthly: Decimal
     aws_one_year_sp_monthly: Decimal | None
-    saving_on_demand_monthly: Decimal
+    saving_on_demand_monthly: Decimal | None
     saving_one_year_sp_monthly: Decimal | None
     saving_on_demand_pct: Decimal | None
     saving_one_year_sp_pct: Decimal | None
-    saving_on_demand_annual: Decimal
+    saving_on_demand_annual: Decimal | None
     saving_one_year_sp_annual: Decimal | None
-    cheaper_on_aws_on_demand: bool
+    cheaper_on_aws_on_demand: bool | None
     cheaper_on_aws_one_year_sp: bool | None
     servers_total: int
     servers_priced: int
@@ -114,6 +115,10 @@ class TcoResult:
     customer_presentable: bool
     savings_plan_available: bool
     savings_plan_unavailable_reason: str | None
+    # False when no server is in the total (all off or suspended, or none could be priced): a 0.00
+    # AWS figure is then not a saving, so every saving field is None.
+    comparison_available: bool = True
+    comparison_unavailable_reason: str | None = None
     currency: str = CURRENCY
 
 
@@ -189,8 +194,9 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
     # no figure at all: never an on-demand number presented as a Savings Plan one.
     sp_available = without_sp == 0
     sp = _cents(sp_total) if sp_available else None
-    saving_od = current - od
-    saving_sp = None if sp is None else current - sp
+    comparable = priced > 0
+    saving_od = current - od if comparable else None
+    saving_sp = None if sp is None or not comparable else current - sp
     share = None if od_total == 0 else _percentage(flagged_od, od_total)
 
     return TcoResult(
@@ -199,11 +205,11 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         aws_one_year_sp_monthly=sp,
         saving_on_demand_monthly=saving_od,
         saving_one_year_sp_monthly=saving_sp,
-        saving_on_demand_pct=_percentage(saving_od, current),
+        saving_on_demand_pct=None if saving_od is None else _percentage(saving_od, current),
         saving_one_year_sp_pct=None if saving_sp is None else _percentage(saving_sp, current),
-        saving_on_demand_annual=saving_od * 12,
+        saving_on_demand_annual=None if saving_od is None else saving_od * 12,
         saving_one_year_sp_annual=None if saving_sp is None else saving_sp * 12,
-        cheaper_on_aws_on_demand=saving_od > 0,
+        cheaper_on_aws_on_demand=None if saving_od is None else saving_od > 0,
         cheaper_on_aws_one_year_sp=None if saving_sp is None else saving_sp > 0,
         servers_total=len(report.results),
         servers_priced=priced,
@@ -222,6 +228,8 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         customer_presentable=report.presentable,
         savings_plan_available=sp_available,
         savings_plan_unavailable_reason=None if sp_available else SP_UNAVAILABLE_REASON,
+        comparison_available=comparable,
+        comparison_unavailable_reason=None if comparable else NO_COMPARISON_REASON,
     )
 
 

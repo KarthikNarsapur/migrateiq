@@ -178,6 +178,10 @@ class TestExclusionAndServiceSummary:
         block = doc["service_summary"]
         lines = {line["id"]: line for line in block["lines"]}
         assert Decimal(lines["ec2"]["monthly"]) == want["ec2"]
+        for entry in doc["servers"]:
+            if entry["included"] and entry["status"] == "sized":
+                ec2_part = Decimal(entry["on_demand_monthly"]) - Decimal(entry["storage_monthly"])
+                assert ec2_part >= 0
         assert Decimal(lines["ebs"]["monthly"]) == want["ebs"]
         assert lines["ec2"]["service"] == "Amazon EC2 (compute)"
         assert lines["ebs"]["service"] == "Amazon EBS (gp3 storage)"
@@ -227,11 +231,57 @@ class TestExclusionAndServiceSummary:
         assert tco.is_complete is True  # an excluded server does not make the total incomplete
         assert doc["servers"][0]["on_demand_monthly"] is None
 
-    def test_everything_off_gives_zero_totals(self) -> None:
-        _, tco, doc = build([srv("a", PowerState.OFF), srv("b", PowerState.SUSPENDED)])
+    SAVING_FIELDS = (
+        "saving_on_demand_monthly",
+        "saving_on_demand_pct",
+        "saving_on_demand_annual",
+        "cheaper_on_aws_on_demand",
+        "saving_one_year_sp_monthly",
+        "saving_one_year_sp_pct",
+        "saving_one_year_sp_annual",
+        "cheaper_on_aws_one_year_sp",
+    )
+
+    @pytest.mark.parametrize(
+        "servers",
+        [
+            [srv("a", PowerState.OFF), srv("b", PowerState.OFF)],
+            [srv("a", PowerState.SUSPENDED), srv("b", PowerState.SUSPENDED)],
+            [srv("a", PowerState.OFF), srv("b", PowerState.SUSPENDED)],
+            [srv("a", vcpu=2000), srv("b", vcpu=3000)],  # all unsized
+            [srv("a", PowerState.OFF), srv("b", vcpu=2000)],  # off plus unsized
+            [],
+        ],
+        ids=["all-off", "all-suspended", "off-and-suspended", "all-unsized", "mixed-none", "empty"],
+    )
+    def test_no_priced_server_means_no_saving(self, servers: list[Server]) -> None:
+        _, tco, doc = build(servers)
+        assert tco.servers_priced == 0
         assert tco.aws_on_demand_monthly == 0
         assert doc["service_summary"]["total_monthly"] == "0.00"
-        assert tco.servers_priced == 0
+        assert tco.comparison_available is False
+        assert doc["tco"]["comparison_unavailable_reason"] == "No running servers to compare"
+        for name in self.SAVING_FIELDS:
+            assert doc["tco"][name] is None, name
+        # Reports say so instead of a 100 % saving.
+        cells = csv_cells(build_csv(doc, generated_at=GENERATED_AT))
+        row = next(r for r in cells if r and r[0].startswith("Comparison with current cost"))
+        assert row[1] == "No running servers to compare"
+        values = {r[0]: r[1] for r in cells if len(r) == 2}
+        assert values["Monthly saving, On-Demand"] == "n/a"
+        assert values["Saving, On-Demand"] == "n/a"
+        assert "100" not in values["Saving, On-Demand"]
+        text = pdf_lines(build_pdf(doc, generated_at=GENERATED_AT))
+        assert "No running servers to compare" in text
+
+    def test_one_priced_server_keeps_the_comparison(self) -> None:
+        _, tco, doc = build([srv("a", PowerState.OFF), srv("b")])
+        assert tco.comparison_available is True
+        assert doc["tco"]["comparison_unavailable_reason"] is None
+        assert tco.saving_on_demand_monthly == Decimal("1000.00") - tco.aws_on_demand_monthly
+        assert tco.cheaper_on_aws_on_demand is True
+        cells = csv_cells(build_csv(doc, generated_at=GENERATED_AT))
+        assert not any(r and r[0].startswith("Comparison with current cost") for r in cells)
 
     def test_in_use_storage_is_information_only(self) -> None:
         small, big = srv("a", in_use=1.0), srv("a", in_use=99.0)

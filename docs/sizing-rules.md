@@ -119,6 +119,11 @@ cover servers in the estimate only. The excluded count, the number that could no
 their would-be On-Demand total (sum of rounded lines) are `servers_excluded`,
 `servers_excluded_unpriced` and `excluded_would_add_monthly`.
 
+If no server is in the total (all off or suspended, or none could be priced) there is nothing to
+compare: `comparison_available` is false with the reason "No running servers to compare", and
+every saving, percentage and `cheaper_on_aws_*` field is null. The reports and the page say so
+instead of showing a 100% saving against a 0.00 AWS figure.
+
 ## Per-service summary
 
 `core/estimate.py` splits the monthly On-Demand figure into Amazon EC2 (compute) and Amazon EBS

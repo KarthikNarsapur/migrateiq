@@ -191,6 +191,60 @@ describe("ResultsView pilot estimate defaults", () => {
     expect(view.textContent).not.toContain("Assumptions");
     expect(view.textContent).not.toContain("Licences not included");
     expect(view.textContent).not.toContain("powered off or suspended, so");
-    expect(rowValue(view, "Servers left out: powered off or suspended")).toBe("—");
+    expect(rowValue(view, "Servers left out: powered off or suspended")).toBeUndefined();
+  });
+});
+
+describe("ResultsView with nothing to compare", () => {
+  it("says there are no running servers instead of showing a saving", () => {
+    const view = render({
+      summary: {},
+      tco: {
+        ...COMMON,
+        aws_on_demand_monthly: "0.00",
+        saving_on_demand_monthly: null,
+        saving_on_demand_pct: null,
+        saving_on_demand_annual: null,
+        comparison_available: false,
+        servers_excluded: 2,
+        excluded_would_add_monthly: "20.00",
+      },
+      servers: [{ name: "off-1", included: false, power_state: "off", on_demand_monthly: "10.00" }],
+    });
+    expect(view.textContent).toContain("No running servers to compare");
+    expect(rowValue(view, "Monthly saving, on-demand")).toBe("Not available");
+    expect(rowValue(view, "Saving, on-demand")).toBe("Not available");
+    expect(view.textContent).not.toContain("100%");
+  });
+});
+
+describe("ResultsView excluded list cap", () => {
+  it("shows the first 100 excluded servers and says how many more", () => {
+    const servers = Array.from({ length: 130 }, (_, n) => ({
+      name: `off-${n}`,
+      included: false,
+      power_state: "off",
+      on_demand_monthly: "1.00",
+    }));
+    const view = render({
+      summary: {},
+      tco: { ...COMMON, servers_excluded: 130, excluded_would_add_monthly: "130.00" },
+      servers,
+    });
+    expect(view.textContent).toContain("off-99");
+    expect(view.textContent).not.toContain("off-100");
+    expect(view.textContent).toContain("and 30 more");
+    expect(view.textContent).toContain("CSV or PDF");
+  });
+
+  it("gives the licences table column headers", () => {
+    const view = render({
+      summary: {},
+      tco: { ...COMMON },
+      servers: [{ name: "a", on_demand_monthly: "1.00" }],
+      licences: [{ id: "rhel", label: "Red Hat Enterprise Linux", servers: 1 }],
+    });
+    const heads = [...view.querySelectorAll("th[scope=col]")].map((th) => th.textContent);
+    expect(heads).toContain("Licence");
   });
 });

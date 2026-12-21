@@ -124,7 +124,8 @@ def assumptions(report: SizingReport) -> list[dict[str, str]]:
                 "Licences are bring-your-own (BYOL): the price is the base operating system rate "
                 "without a Red Hat, SUSE, SQL Server or Oracle licence premium. Servers where "
                 "one of these was detected are listed under Licences not included. SQL Server "
-                "and Oracle are detected from the server name, so the list may be incomplete."
+                "and Oracle are detected from the OS text or the server name, so the list may be "
+                "incomplete."
             ),
             "value": "Bring your own licence (BYOL)",
         },

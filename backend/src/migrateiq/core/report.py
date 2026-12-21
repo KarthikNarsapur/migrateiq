@@ -37,7 +37,11 @@ from typing import Any
 
 from migrateiq.core.inventory import MAX_ROWS
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
-from migrateiq.core.tco import SP_UNAVAILABLE_REASON, suppress_unavailable_savings_plan
+from migrateiq.core.tco import (
+    NO_COMPARISON_REASON,
+    SP_UNAVAILABLE_REASON,
+    suppress_unavailable_savings_plan,
+)
 
 PDF_CONTENT_TYPE = "application/pdf"
 CSV_CONTENT_TYPE = "text/csv; charset=utf-8"
@@ -416,6 +420,14 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
     ]
     if not sp_available:
         rows.insert(9, ("Savings Plan figures: not available", SP_UNAVAILABLE_REASON))
+    if report.tco.get("comparison_available") is False:
+        rows.insert(
+            1,
+            (
+                "Comparison with current cost: not available",
+                _text(report.tco.get("comparison_unavailable_reason")) or NO_COMPARISON_REASON,
+            ),
+        )
     if amount["servers_excluded"]:
         rows.extend(
             [
