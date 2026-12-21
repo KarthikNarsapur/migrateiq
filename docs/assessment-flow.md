@@ -114,9 +114,14 @@ sheet is read only if its part is an `.xml` part under `xl/worksheets/`, the par
 scan covers (any other location is `unreadable_file`), and a worksheet tag whose name or prefix
 is longer than 32 characters, or contains a non-ASCII character, is `unsafe_xml`, so neither can
 hide a formula or a row from the ASCII scan patterns. A row number that is not plain digits
-counts as too many rows. The scan patterns are bounded and stop at the next tag, so their cost
-is linear in the file size. The parser
-also refuses to run (`unsafe_configuration`) if openpyxl would use lxml instead of defusedxml;
+counts as too many rows, and a row start tag longer than 3,072 characters after its name is
+`unsafe_xml`, so its `r` attribute always falls inside the scan window. Every XML part must be in
+an ASCII-compatible encoding (UTF-8 in practice): a UTF-16 or UTF-32 byte order mark, or any NUL
+byte, is `unsafe_xml`, because a wide encoding would hide `<f>` and `<!DOCTYPE` from the byte
+scans while the XML parser still reads them. The scan patterns are bounded and stop at the next
+tag, so their cost is linear in the file size. The worst case measured is about 35 seconds:
+60 MiB of empty `<c/>` cells in one row, bounded by the 64 MiB decompressed cap and well inside
+the 240-second worker budget. The parser also refuses to run (`unsafe_configuration`) if openpyxl would use lxml instead of defusedxml;
 lxml is not in either lockfile, and the tests force `OPENPYXL_LXML=False`.
 
 ## Start

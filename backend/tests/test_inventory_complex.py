@@ -29,6 +29,7 @@ from rvtools_builders import (
 )
 from xlsx_builders import (
     build_workbook,
+    build_workbook_with_string_cell,
     members,
     rewrite_zip,
     rvtools_row,
@@ -687,6 +688,127 @@ class TestRowNumberValues:
     def test_a_plain_row_number_within_the_limit_passes(self) -> None:
         data = _minimal_archive(b"<sheetData><row r='7'></row></sheetData>")
         assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) is None
+
+
+class TestRowTagBounds:
+    """Every row start tag must fit the scan tail, so its r attribute is always seen."""
+
+    def test_whitespace_around_the_equals_sign_cannot_push_r_out_of_the_tail(self) -> None:
+        sheet = b"<sheetData><row r" + b" " * 70_000 + b'="20000"></row></sheetData>'
+        data = _minimal_archive(sheet)
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) is not None
+
+    @pytest.mark.parametrize("before, after", [(1, 1), (64, 64), (200, 200), (0, 900), (0, 3000)])
+    def test_whitespace_inside_a_tag_that_fits_still_reads_r(self, before: int, after: int) -> None:
+        tag = b"<row r" + b" " * before + b"=" + b" " * after + b'"20000">'
+        for offset in (0, 1, 30_000, 64 * 1024 - 3):
+            sheet = b" " * offset + b"<sheetData>" + tag + b"</row></sheetData>"
+            data = _minimal_archive(sheet)
+            assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) == (
+                "too_many_rows"
+            ), (before, after, offset)
+
+    def test_an_over_long_row_start_tag_is_refused(self) -> None:
+        tag = b'<row r="1" ' + b'a="b" ' * 600 + b">"
+        data = _minimal_archive(b"<sheetData>" + tag + b"</row></sheetData>")
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) == (
+            "unsafe_xml"
+        )
+
+    def test_the_longest_allowed_row_tag_fits_the_tail(self) -> None:
+        prefix_and_name = 1 + _xlsx_safety._MAX_PREFIX + len("row") + 1
+        longest = prefix_and_name + _xlsx_safety._MAX_ROW_TAG + 1
+        assert longest < _xlsx_safety._ROW_TAIL
+
+    def test_a_real_row_start_tag_passes(self) -> None:
+        tag = b'<x:row r="7" spans="1:91" s="1" customFormat="1" ht="15" x14ac:dyDescent="0.25">'
+        data = _minimal_archive(b"<sheetData>" + tag + b"</x:row></sheetData>")
+        assert _xlsx_safety.scan_worksheet_rows(data, "xl/worksheets/sheet1.xml", 100) is None
+
+
+def _with_formula(xml: str) -> str:
+    assert "<v>" in xml
+    return xml.replace("<v>", "<f>1+1</f><v>", 1)
+
+
+def _reencoded_sheet(data: bytes, encoding: str, bom: bytes) -> bytes:
+    """The workbook with sheet1.xml holding a formula and saved in another encoding."""
+    parts = members(data)
+    xml = _with_formula(parts["xl/worksheets/sheet1.xml"].decode())
+    xml = re.sub(r"encoding=[\"'][^\"']*[\"']", 'encoding="UTF-16"', xml, count=1)
+    parts["xl/worksheets/sheet1.xml"] = bom + xml.encode(encoding)
+    return zip_of(parts)
+
+
+class TestWideEncodings:
+    """UTF-16 and UTF-32 put NULs between ASCII characters, hiding <f> from every byte pattern,
+    yet the XML parser reads them. Worksheet and other XML parts must be single-byte-ASCII
+    compatible: a UTF-16/32 BOM or any NUL byte is unsafe_xml."""
+
+    @pytest.mark.parametrize(
+        "encoding, bom",
+        [
+            ("utf-16-le", b"\xff\xfe"),
+            ("utf-16-be", b"\xfe\xff"),
+            ("utf-16-le", b""),
+            ("utf-16-be", b""),
+        ],
+    )
+    def test_a_utf16_worksheet_with_a_formula_is_refused(self, encoding: str, bom: bytes) -> None:
+        data = _reencoded_sheet(build_workbook(), encoding, bom)
+        assert _xlsx_safety.inspect_archive(data) == "unsafe_xml"
+        result = parse_rvtools_xlsx(data)
+        assert result.file_error is not None
+        assert result.file_error.code == "unsafe_xml"
+
+    def test_the_xml_parser_does_read_the_utf16_sheet(self) -> None:
+        """The reason for the rule: openpyxl reads the hidden formula."""
+        data = _reencoded_sheet(build_workbook(), "utf-16-le", b"\xff\xfe")
+        book = openpyxl.load_workbook(io.BytesIO(data), read_only=True)
+        values = [c.value for row in book["vInfo"].iter_rows() for c in row]
+        book.close()
+        assert "=1+1" in values
+
+    def test_the_same_formula_in_utf8_is_found_by_the_formula_scan(self) -> None:
+        data = with_sheet_xml(build_workbook(), _with_formula)
+        assert _xlsx_safety.inspect_archive(data) == "formulas_not_allowed"
+
+    @pytest.mark.parametrize(
+        "bom", [b"\xff\xfe", b"\xfe\xff", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"]
+    )
+    def test_a_wide_bom_on_a_worksheet_is_refused(self, bom: bytes) -> None:
+        assert _xlsx_safety.inspect_archive(_minimal_archive(bom + b"<worksheet/>")) == (
+            "unsafe_xml"
+        )
+
+    @pytest.mark.parametrize("offset", [0, 1, 64 * 1024 - 1, 64 * 1024, 200_000])
+    def test_a_nul_byte_anywhere_in_a_worksheet_is_refused(self, offset: int) -> None:
+        sheet = b" " * offset + b"\x00" + b" " * 100
+        assert _xlsx_safety.inspect_archive(_minimal_archive(sheet)) == "unsafe_xml"
+
+    @pytest.mark.parametrize("member", ["xl/workbook.xml", "[Content_Types].xml"])
+    def test_other_xml_parts_are_held_to_the_same_rule(self, member: str) -> None:
+        parts = {
+            "[Content_Types].xml": b"<Types/>",
+            "xl/workbook.xml": b"<workbook/>",
+            "xl/worksheets/sheet1.xml": b"<worksheet/>",
+        }
+        parts[member] = b"\xff\xfe" + "<!DOCTYPE x>".encode("utf-16-le")
+        assert _xlsx_safety.inspect_archive(zip_of(parts)) == "unsafe_xml"
+        parts[member] = "<x/>".encode("utf-16-le")
+        assert _xlsx_safety.inspect_archive(zip_of(parts)) == "unsafe_xml"
+
+    def test_utf8_text_with_accents_and_a_utf8_bom_still_pass(self) -> None:
+        assert (
+            _xlsx_safety.inspect_archive(
+                _minimal_archive(
+                    "\ufeff<worksheet><c><is><t>é ü 日本</t></is></c></worksheet>".encode()
+                )
+            )
+            is None
+        )
+        result = parse_rvtools_xlsx(build_workbook_with_string_cell("Café-01"))
+        assert result.ok, result.file_error
 
 
 class TestCsvWholeNumbersFollowTheFieldConfig:

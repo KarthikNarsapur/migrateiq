@@ -68,6 +68,12 @@ _FORBIDDEN_SUFFIXES = (
 )
 _PRINTER_SETTINGS_PREFIX = "xl/printersettings/"
 _XML_SUFFIXES = (".xml", ".rels", ".vml")
+# Every byte pattern here assumes an ASCII-compatible encoding. UTF-16 and UTF-32 put NULs between
+# the ASCII characters, so <f> and <!DOCTYPE would be invisible, yet the XML parser reads them.
+# Excel and the libraries that write xlsx use UTF-8, so an XML part that starts with a UTF-16 or
+# UTF-32 byte order mark, or holds any NUL byte (never valid in XML, and present in every wide
+# encoding of ASCII text, BOM or not), is unsafe_xml.
+_WIDE_BOMS = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
 _CONTENT_TYPES = "[content_types].xml"
 _WORKBOOK = "xl/workbook.xml"
 _DRIVE = re.compile(r"[A-Za-z]:")
@@ -98,10 +104,16 @@ _ROW_TAIL = 4096
 # run is bounded and cannot cross another "<" or ">", so a flood of unclosed tags costs linear
 # time, not quadratic. Any value is captured; one that is not plain digits counts as too many
 # rows (openpyxl could not read it as a row number either).
+# A row start tag may be at most _MAX_ROW_TAG bytes after its name (real ones are under 200);
+# a longer one is unsafe_xml (_LONG_ROW_TAG). Every run inside _ROW_NUMBER is bounded by that, so
+# a whole row start tag, and its r attribute however spaced, always fits the _ROW_TAIL window.
+_MAX_ROW_TAG = 3072
+_LONG_ROW_TAG = re.compile(rb"<" + _ELEMENT_PREFIX + rb"row[\s/][^<>]{%d}" % _MAX_ROW_TAG)
 _ROW_NUMBER = re.compile(
     rb"<"
     + _ELEMENT_PREFIX
-    + rb"row\b[^<>]{0,%d}?\sr\s*=\s*[\"']([^\"'<>]{1,64})[\"']" % (_ROW_TAIL - 128)
+    + rb"row\b[^<>]{0,%d}?\sr\s{0,%d}=\s{0,%d}[\"']([^\"'<>]{1,64})[\"']"
+    % (_MAX_ROW_TAG, _MAX_ROW_TAG, _MAX_ROW_TAG)
 )
 _ROW_DIGITS = re.compile(rb"[0-9]{1,12}")
 # Covers "<" + prefix + ":" + "f" + one character, _LONG_NAME and _NON_ASCII_NAME.
@@ -236,7 +248,8 @@ def _bounded_scan(archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> str
         if info.is_dir():
             continue
         lowered = _normalised(info.filename).lower()
-        scan_dtd = bool(_DTD_MARKERS) and lowered.endswith(_XML_SUFFIXES)
+        is_xml = lowered.endswith(_XML_SUFFIXES)
+        scan_dtd = bool(_DTD_MARKERS) and is_xml
         is_content_types = lowered == _CONTENT_TYPES
         is_worksheet = is_scanned_worksheet(info.filename)
         formula_tail = b""
@@ -249,6 +262,10 @@ def _bounded_scan(archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> str
                     chunk = stream.read(_CHUNK)
                     if not chunk:
                         break
+                    if is_xml and (
+                        b"\x00" in chunk or (member_total == 0 and chunk.startswith(_WIDE_BOMS))
+                    ):
+                        return "unsafe_xml"
                     member_total += len(chunk)
                     total += len(chunk)
                     if total > MAX_UNCOMPRESSED_BYTES:
@@ -317,6 +334,8 @@ def scan_worksheet_rows(data: bytes, member: str, max_row_number: int) -> str | 
                 for match in _ROW_TAG.finditer(buffer):
                     if match.end() > len(row_tail):
                         row_elements += 1
+                if _LONG_ROW_TAG.search(buffer):
+                    return "unsafe_xml"
                 if row_elements > max_row_number or any(
                     _row_number_over(m.group(1), max_row_number)
                     for m in _ROW_NUMBER.finditer(buffer)
