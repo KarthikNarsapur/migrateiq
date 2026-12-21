@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import type { AppConfig } from "./config";
-import { beginSignIn, signOut } from "./auth/oauth";
+import { beginSignIn, beginSignUp, signOut } from "./auth/oauth";
 import { getSession, subscribe } from "./auth/tokenStore";
 import { navigate, pathFor, useRoute } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
@@ -21,13 +21,19 @@ export function App({
   const [error, setError] = useState<unknown>(signInError);
 
   if (session === null) {
-    // Both calls to action start the same managed login flow as before (PKCE, ID token); the
-    // managed login page offers sign-up to new visitors.
-    const startSignIn = (): void => {
+    // Sign-in and sign-up share one PKCE flow and return path; sign-up opens Cognito's sign-up page.
+    const start = (begin: typeof beginSignIn) => (): void => {
       setError(null);
-      beginSignIn(config, pathFor(route)).catch(setError);
+      begin(config, pathFor(route)).catch(setError);
     };
-    return <LandingPage onSignIn={startSignIn} onGetStarted={startSignIn} error={error} />;
+    return (
+      <LandingPage
+        onSignIn={start(beginSignIn)}
+        onSignUp={start(beginSignUp)}
+        selfSignUpEnabled={config.selfSignUpEnabled}
+        error={error}
+      />
+    );
   }
 
   return (

@@ -1,7 +1,7 @@
 /**
  * The public landing page shown to signed-out visitors (src/landing).
  *
- * Both calls to action start the existing Cognito managed login flow (beginSignIn, PKCE), with
+ * Both calls to action start the existing Cognito managed login flow (beginSignIn / beginSignUp, PKCE), with
  * the same return path the bare sign-in screen used. Signed-in users never see the page. The page
  * loads nothing from another origin and carries no inline style or handler (the CSP allows
  * style-src 'self' and script-src 'self' only).
@@ -12,11 +12,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/auth/oauth", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/auth/oauth")>();
-  return { ...actual, beginSignIn: vi.fn(() => Promise.resolve("")) };
+  return {
+    ...actual,
+    beginSignIn: vi.fn(() => Promise.resolve("")),
+    beginSignUp: vi.fn(() => Promise.resolve("")),
+  };
 });
 
 import { App } from "../src/App";
-import { beginSignIn, SignInError } from "../src/auth/oauth";
+import { beginSignIn, beginSignUp, SignInError } from "../src/auth/oauth";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { resetThemeChoice } from "../src/landing/theme";
 import { testConfig } from "./helpers";
@@ -40,6 +44,8 @@ function buttonsNamed(view: HTMLElement, name: RegExp): HTMLButtonElement[] {
 
 beforeEach(() => {
   vi.mocked(beginSignIn).mockClear();
+  vi.mocked(beginSignUp).mockClear();
+  vi.mocked(beginSignUp).mockImplementation(() => Promise.resolve(""));
   vi.mocked(beginSignIn).mockImplementation(() => Promise.resolve(""));
 });
 
@@ -68,24 +74,47 @@ describe("landing page (signed out)", () => {
     expect(view.querySelector("input[type=file]")).toBeNull();
   });
 
-  it("starts the existing managed login flow from every sign-in and sign-up control", () => {
+  it("sends Login and Sign in to sign-in, and Signup, Get Started and Sign up to sign-up", () => {
     const config = testConfig();
     const view = render(<App config={config} signInError={null} />);
     const nav = view.querySelector("header") as HTMLElement;
     expect(buttonsNamed(nav, /^Login$/)).toHaveLength(1);
     expect(buttonsNamed(nav, /^Signup$/)).toHaveLength(1);
-    const ctas = buttonsNamed(view, /^(Login|Signup|Get Started|Sign in|Sign up)$/);
-    // header Login + Signup, hero Get Started, final Get Started + Login, footer Sign in + Sign up
-    expect(ctas).toHaveLength(7);
-    for (const button of ctas) {
-      act(() => button.click());
+    const signIns = buttonsNamed(view, /^(Login|Sign in)$/);
+    const signUps = buttonsNamed(view, /^(Signup|Get Started|Sign up)$/);
+    // header Login, final Login, footer Sign in; header Signup, hero + final Get Started, footer Sign up
+    expect(signIns).toHaveLength(3);
+    expect(signUps).toHaveLength(4);
+    for (const button of signIns) act(() => button.click());
+    expect(vi.mocked(beginSignUp)).not.toHaveBeenCalled();
+    for (const button of signUps) act(() => button.click());
+    for (const mock of [vi.mocked(beginSignIn), vi.mocked(beginSignUp)]) {
+      for (const [usedConfig, returnTo] of mock.mock.calls) {
+        expect(usedConfig).toBe(config);
+        expect(returnTo).toBe("/");
+      }
     }
-    const calls = vi.mocked(beginSignIn).mock.calls;
-    expect(calls).toHaveLength(ctas.length);
-    for (const [usedConfig, returnTo] of calls) {
-      expect(usedConfig).toBe(config);
-      expect(returnTo).toBe("/");
-    }
+    expect(vi.mocked(beginSignIn)).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(beginSignUp)).toHaveBeenCalledTimes(4);
+  });
+
+  it("hides Signup and Sign up when selfSignUpEnabled is false, and Get Started then signs in", () => {
+    const view = render(<App config={{ ...testConfig(), selfSignUpEnabled: false }} signInError={null} />);
+    expect(buttonsNamed(view, /^(Signup|Sign up)$/)).toHaveLength(0);
+    expect(view.textContent).not.toContain("Create an account");
+    expect(buttonsNamed(view, /^(Login|Sign in)$/)).toHaveLength(3);
+    for (const button of buttonsNamed(view, /^Get Started/)) act(() => button.click());
+    expect(vi.mocked(beginSignUp)).not.toHaveBeenCalled();
+    expect(vi.mocked(beginSignIn)).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the signed-out assessment path for sign-up too", () => {
+    const id = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
+    window.history.replaceState(null, "", `/assessments/${id}`);
+    const view = render(<App config={testConfig()} signInError={null} />);
+    const [signUp] = buttonsNamed(view, /^Signup$/);
+    act(() => signUp?.click());
+    expect(vi.mocked(beginSignUp).mock.calls[0]?.[1]).toBe(`/assessments/${id}`);
   });
 
   it("toggles between light and dark themes, starting from the system preference", () => {
@@ -142,7 +171,7 @@ describe("landing page (signed out)", () => {
     const view = render(<App config={testConfig()} signInError={new SignInError("state_mismatch")} />);
     expect(view.querySelector("[role=alert]")?.textContent).toContain("Sign-in could not be completed");
 
-    vi.mocked(beginSignIn).mockImplementation(() => Promise.reject(new SignInError("x")));
+    vi.mocked(beginSignUp).mockImplementation(() => Promise.reject(new SignInError("x")));
     const [getStarted] = buttonsNamed(view, /^Get Started/);
     act(() => getStarted?.click());
     expect(view.querySelector("[role=alert]")).toBeNull(); // cleared on a new attempt
@@ -202,5 +231,16 @@ describe("landing page (signed in)", () => {
     expect(buttonsNamed(view, /^Get Started/)).toHaveLength(0);
     expect(view.querySelector(".landing")).toBeNull();
     expect(view.querySelector("input[type=file]")).not.toBeNull();
+  });
+});
+
+describe("sign-up start failure", () => {
+  it("shows the same generic alert when sign-in fails to start from Login", async () => {
+    vi.mocked(beginSignIn).mockImplementation(() => Promise.reject(new SignInError("x")));
+    const view = render(<App config={testConfig()} signInError={null} />);
+    const [login] = buttonsNamed(view, /^Login$/);
+    act(() => login?.click());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(view.querySelector("[role=alert]")?.textContent).toContain("Sign-in could not be completed");
   });
 });

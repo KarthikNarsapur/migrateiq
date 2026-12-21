@@ -33,8 +33,16 @@ API Gateway error responses). React escapes all text; there is no
 ## Landing page
 
 Signed-out visitors see a public landing page (`src/landing/`), styled after the CloudThat brand.
-Every call to action (Login, Signup, Get Started, Sign in, Sign up) starts the same managed login
-flow as before (`beginSignIn`); the managed login page offers sign-up. Signed-in users never see it.
+Login and Sign in start the managed login sign-in (`beginSignIn`). Signup, Get Started and the
+footer Sign up open the managed login sign-up page (`beginSignUp`, Cognito `/signup`). Both share
+one PKCE/state/nonce flow, redirect URI and return path, and both come back through
+`completeSignIn` (ID token only, kept in memory). Signed-in users never see the page.
+
+Optional runtime flag `selfSignUpEnabled` (boolean, in `/config.json`, or `VITE_SELF_SIGNUP_ENABLED`
+for local builds; default `true` when absent). When `false` the Signup and footer Sign up buttons
+and the "Create an account" wording are hidden and Get Started opens sign-in. It only hides UI:
+whether sign-up works is decided by the user pool (`enable_self_signup`, docs/self-signup.md). Keep
+the two in step. The key is optional, so the `frontend_build_env` Terraform output is unchanged.
 
 - `tokens.css` holds every colour, font, radius, shadow, spacing and motion value (`--mq-*`),
   for the light theme on `:root` and the dark theme on `.landing[data-theme="dark"]`, with the
