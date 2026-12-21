@@ -27,7 +27,7 @@ Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-17 by the orch
 | T2-8 End-to-end runbook | doing | - |
 
 ## Human only
-- H1 Merge PR #27 and run `infra/bootstrap/apply.sh`.
+- H1 done: PR #27 merged and `infra/bootstrap/apply.sh` run (latest apply after #49, second plan no changes).
 - H2 Run the price snapshot script and commit the snapshot.
 - H3 Supply a sanitised RVTools export.
 - H4 Confirm the SNS alarm email subscription.
