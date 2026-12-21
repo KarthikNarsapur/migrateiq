@@ -4,8 +4,8 @@ import { beginSignIn, signOut } from "./auth/oauth";
 import { getSession, subscribe } from "./auth/tokenStore";
 import { navigate, pathFor, useRoute } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
-import { ErrorNotice } from "./components/ErrorNotice";
 import { UploadScreen } from "./components/UploadScreen";
+import { LandingPage } from "./landing/LandingPage";
 
 export function App({
   config,
@@ -21,22 +21,13 @@ export function App({
   const [error, setError] = useState<unknown>(signInError);
 
   if (session === null) {
-    return (
-      <main>
-        <h1>MigrateIQ</h1>
-        <p>Sign in to upload a server inventory and get an AWS migration assessment.</p>
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            beginSignIn(config, pathFor(route)).catch(setError);
-          }}
-        >
-          Sign in
-        </button>
-        {error !== null && error !== undefined && <ErrorNotice error={error} />}
-      </main>
-    );
+    // Both calls to action start the same managed login flow as before (PKCE, ID token); the
+    // managed login page offers sign-up to new visitors.
+    const startSignIn = (): void => {
+      setError(null);
+      beginSignIn(config, pathFor(route)).catch(setError);
+    };
+    return <LandingPage onSignIn={startSignIn} onGetStarted={startSignIn} error={error} />;
   }
 
   return (

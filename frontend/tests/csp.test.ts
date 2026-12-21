@@ -121,7 +121,8 @@ describe("built index.html against the CSP", () => {
   it("emits static files only: index.html and hashed assets", () => {
     expect(files).toContain("index.html");
     for (const file of files) {
-      expect(file).toMatch(/^(index\.html|assets\/[A-Za-z0-9_-]+\.(js|css))$/);
+      // Fonts are the self-hosted Roboto files (@fontsource/roboto), served from 'self'.
+      expect(file).toMatch(/^(index\.html|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
     }
     expect(files.some((f) => f.endsWith(".map"))).toBe(false);
   });
@@ -159,6 +160,20 @@ describe("built index.html against the CSP", () => {
       const css = readFileSync(join(outDir, file), "utf8");
       expect(css, file).not.toMatch(/@import|url\(\s*["']?(https?:)?\/\//i);
     }
+  });
+
+  it("serves the self-hosted fonts as same-origin files, never as data: URIs", () => {
+    const css = files.filter((f) => f.endsWith(".css")).map((f) => readFileSync(join(outDir, f), "utf8"));
+    const faces = css.flatMap((c) => [...c.matchAll(/@font-face\s*\{[^}]*\}/g)].map((m) => m[0]));
+    expect(faces.length).toBeGreaterThan(0);
+    for (const face of faces) {
+      const urls = [...face.matchAll(/url\(\s*["']?([^"')]+)/g)].map((m) => m[1] ?? "");
+      expect(urls.length, face).toBeGreaterThan(0);
+      for (const url of urls) {
+        expect(url).toMatch(/^\/assets\/[A-Za-z0-9_-]+\.woff2?$/);
+      }
+    }
+    for (const c of css) expect(c).not.toMatch(/url\(\s*["']?data:/i);
   });
 
   it("ships no eval or string-compiled code in the bundle", () => {
