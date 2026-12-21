@@ -534,8 +534,9 @@ resource "aws_cloudwatch_metric_alarm" "price_snapshot_expiring" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
 
+  # No ok_actions: the daily period can drop back to OK at midnight UTC and
+  # re-alarm at the next assessment, which would email twice a day all week.
   alarm_actions = local.alarm_actions
-  ok_actions    = local.alarm_actions
 
   depends_on = [aws_cloudwatch_log_metric_filter.price_snapshot_expiring]
 }

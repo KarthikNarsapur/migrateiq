@@ -254,7 +254,11 @@ def test_log_event_alarm_follows_the_tenant_isolation_pattern(
     assert _setting(block, "comparison_operator") == '"GreaterThanOrEqualToThreshold"'
     assert _setting(block, "treat_missing_data") == '"notBreaching"'
     assert _setting(block, "alarm_actions") == "local.alarm_actions"
-    assert _setting(block, "ok_actions") == "local.alarm_actions"
+    if key == "price_snapshot_expiring":
+        # Daily period: an OK email at every midnight would be noise.
+        assert not re.search(r"^\s*ok_actions\s*=", block, re.MULTILINE)
+    else:
+        assert _setting(block, "ok_actions") == "local.alarm_actions"
     assert _setting(block, "depends_on") == f"[aws_cloudwatch_log_metric_filter.{key}]"
     assert "Silence does not prove health" in _setting(block, "alarm_description")
     # evaluation_periods is 1, so the alarm looks at one period of at most a day.
