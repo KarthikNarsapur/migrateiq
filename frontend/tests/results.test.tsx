@@ -126,3 +126,71 @@ describe("ResultsView summary counts", () => {
     expect(rowValue(view, "Operating system not recognised")).toBe("—");
   });
 });
+
+const ASSUMPTIONS = [
+  { id: "power_state", text: "Powered off servers are not running.", value: "Excluded when off" },
+  { id: "current_cost_currency", text: "Taken as US dollars.", value: "USD" },
+];
+
+describe("ResultsView pilot estimate defaults", () => {
+  it("lists powered-off servers apart, out of the table and the totals", () => {
+    const view = render({
+      summary: {},
+      tco: { ...COMMON, servers_excluded: 1, excluded_would_add_monthly: "55.10" },
+      servers: [
+        { name: "live-01", included: true, power_state: "on", on_demand_monthly: "10.00" },
+        { name: "off-01", included: false, power_state: "off", on_demand_monthly: "55.10" },
+      ],
+      serviceSummary: {
+        totalMonthly: "10.00",
+        lines: [
+          { id: "ec2", service: "Amazon EC2 (compute)", servers: 1, monthly: "8.00" },
+          { id: "ebs", service: "Amazon EBS (gp3 storage)", servers: 1, monthly: "2.00" },
+        ],
+      },
+    });
+    expect(view.textContent).toContain("Servers left out of the total: powered off or suspended");
+    expect(view.textContent).toContain("would add USD 55.10 a month");
+    const tables = [...view.querySelectorAll("table")].map((t) => t.textContent ?? "");
+    const main = tables.find((t) => t.includes("live-01")) ?? "";
+    expect(main).not.toContain("off-01");
+    expect(tables.some((t) => t.includes("off-01") && t.includes("USD 55.10"))).toBe(true);
+    const rowText = (label: string) =>
+      [...view.querySelectorAll("th[scope=row]")].find((th) => th.textContent === label)?.parentElement
+        ?.textContent;
+    expect(rowText("Amazon EC2 (compute)")).toBe("Amazon EC2 (compute)1USD 8.00");
+    expect(rowText("Total (equals AWS on-demand, monthly)")).toContain("USD 10.00");
+  });
+
+  it("shows licences not included (non-zero kinds only) and the assumptions", () => {
+    const view = render({
+      summary: {},
+      tco: { ...COMMON },
+      servers: [{ name: "a", on_demand_monthly: "10.00", storage_gb: 100, storage_in_use_gb: 40 }],
+      licences: [
+        { id: "rhel", label: "Red Hat Enterprise Linux", servers: 3 },
+        { id: "oracle_database", label: "Oracle Database", servers: 0 },
+      ],
+      assumptions: ASSUMPTIONS,
+    });
+    expect(rowValue(view, "Red Hat Enterprise Linux")).toBe("3");
+    expect(view.textContent).not.toContain("Oracle Database");
+    expect(view.textContent).toContain("Assumptions");
+    expect(view.textContent).toContain("Taken as US dollars.");
+    expect(view.textContent).toContain("Storage in use (GB)");
+    expect(view.textContent).toContain("Current monthly cost (as you entered it, USD)");
+  });
+
+  it("still renders a result stored before these keys existed", () => {
+    const view = render({
+      summary: {},
+      tco: { ...COMMON },
+      servers: [{ name: "old-01", on_demand_monthly: "10.00", one_year_sp_monthly: null }],
+    });
+    expect(view.textContent).toContain("old-01");
+    expect(view.textContent).not.toContain("Assumptions");
+    expect(view.textContent).not.toContain("Licences not included");
+    expect(view.textContent).not.toContain("powered off or suspended, so");
+    expect(rowValue(view, "Servers left out: powered off or suspended")).toBe("—");
+  });
+});

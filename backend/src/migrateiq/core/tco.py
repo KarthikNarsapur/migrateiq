@@ -100,6 +100,13 @@ class TcoResult:
     # priced servers whose unrecognised operating system was priced as Linux.
     servers_licence_not_priced: int
     servers_os_unrecognised: int
+    # Powered-off and suspended servers: in `servers_total` but in no figure above. Their
+    # would-be On-Demand cost (sum of their rounded lines) is `excluded_would_add_monthly`; a
+    # server that could not be sized or priced has none and is counted in
+    # `servers_excluded_unpriced`.
+    servers_excluded: int
+    servers_excluded_unpriced: int
+    excluded_would_add_monthly: Decimal
     low_confidence: bool
     low_confidence_share_pct: Decimal | None
     is_complete: bool
@@ -142,8 +149,17 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
     sp_total = Decimal(0)
     flagged_od = Decimal(0)
     priced = unsized = without_sp = flagged = licence = unrecognised = 0
+    excluded = excluded_unpriced = 0
+    would_add = Decimal(0)
     any_low = False
     for result in report.results:
+        if not result.in_estimate:
+            excluded += 1
+            if result.status is SizingStatus.SIZED:
+                would_add += server_on_demand_monthly(result)
+            else:
+                excluded_unpriced += 1
+            continue
         if result.sized_on_allocated_capacity:
             flagged += 1
         if result.status is not SizingStatus.SIZED:
@@ -196,6 +212,9 @@ def compute_tco(current_monthly_cost: object, report: SizingReport) -> TcoResult
         servers_sized_on_allocated=flagged,
         servers_licence_not_priced=licence,
         servers_os_unrecognised=unrecognised,
+        servers_excluded=excluded,
+        servers_excluded_unpriced=excluded_unpriced,
+        excluded_would_add_monthly=_cents(would_add),
         low_confidence=flagged > 0 or any_low,
         low_confidence_share_pct=share,
         is_complete=unsized == 0,

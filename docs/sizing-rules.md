@@ -105,10 +105,40 @@ A burstable result carries `burstable_for_light_non_production`.
   confidence and is counted in `servers_os_unrecognised`.
 - A server whose fitting instances have no price for its operating system is `unpriced`.
 
+## Power state
+
+By owner decision (2026-12-21) a server whose `Powerstate` is powered off or suspended is not part
+of the estimate. `Server.power_state` is `on`, `off`, `suspended` or `unknown` (RVTools
+`Powerstate`: `poweredOn`, `poweredOff`, `suspended`, anything else or a missing column is
+`unknown`; CSV is always `unknown`). Unknown counts as on.
+
+An excluded server is still sized and priced (so the report can say what it would cost), but it
+is left out of every total, count and per-service figure in the TCO. `servers_total` is the
+whole inventory; `servers_priced`, `servers_unsized`, the confidence counts and `is_complete`
+cover servers in the estimate only. The excluded count, the number that could not be priced, and
+their would-be On-Demand total (sum of rounded lines) are `servers_excluded`,
+`servers_excluded_unpriced` and `excluded_would_add_monthly`.
+
+## Per-service summary
+
+`core/estimate.py` splits the monthly On-Demand figure into Amazon EC2 (compute) and Amazon EBS
+(gp3 storage). Per server, EBS is the storage rounded to cents and EC2 is the server's rounded
+line minus that. Sums of those parts equal the TCO On-Demand total exactly. Servers not in the
+estimate and servers that could not be priced are in neither.
+
+## Licences not included
+
+Prices are bring-your-own-licence. Each sized server carries `licence_kinds` from the same facts
+that set its notes: `rhel` and `suse` (guest OS text), `sql_server` (OS text, or a SQL name token),
+`oracle_database` (name token rules above) and `unknown_os`. The reports count them for servers
+in the total.
+
 ## Storage
 
 Storage is the provisioned size, rounded up to whole GiB (EBS volumes are provisioned in whole
-GiB), at the gp3 rate per GiB-month. Disk utilisation is not collected. The inventory carries only
+GiB), at the gp3 rate per GiB-month. Disk utilisation is not collected. The space in use
+(`Server.storage_in_use_gb`, where the export has it) is carried through and shown beside the
+provisioned size for information only; it never changes the price. The inventory carries only
 the total of a VM's disks, so per-volume rounding and minimum volume sizes are not applied.
 
 ## Hours
@@ -117,7 +147,8 @@ A month is 730 hours.
 
 ## TCO
 
-- Current cost is entered by the customer in USD. It must be a plain decimal string, an integer or
+- Current cost is entered by the customer in USD (the app labels the field so, and the reports
+  state the currency). It must be a plain decimal string, an integer or
   a `Decimal`. Floats, negative values, values above 100,000,000 and anything non-numeric are
   rejected.
 - AWS On-Demand = compute at the On-Demand rate + storage.

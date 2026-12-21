@@ -42,6 +42,8 @@ from migrateiq.services.models import (
 from migrateiq.services.processing import Outcome, outcome_from_item
 
 _RESULT_GONE = {"NoSuchKey", "404"}
+# Blocks of the stored result that are passed through when present.
+OPTIONAL_BLOCKS = ("service_summary", "licences_not_included", "assumptions")
 
 
 def _plain(value: Any) -> Any:
@@ -139,5 +141,7 @@ def get_assessment(
             "summary": _plain(item.get("summary", {})),
             "tco": tco,
             "servers": servers,
+            # Absent in results stored before these existed; the clients then show nothing.
+            **{name: document[name] for name in OPTIONAL_BLOCKS if name in document},
         },
     )

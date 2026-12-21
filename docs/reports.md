@@ -78,6 +78,37 @@ have `low` confidence and make `low_confidence` true. Both counts are rows of th
 the disclaimer names Red Hat, SUSE, SQL Server and Oracle Database licences.
 Sizing rules: `docs/sizing-rules.md`.
 
+**Pilot estimate defaults (owner approved 2026-12-21).** The result document carries the blocks
+below; both reports show them, and so does the results page. `core/estimate.py` builds them from
+the sizing report (pure), and a result stored before they existed has none of the keys, so those
+sections are simply left out of the reports and the page.
+
+- *Powered-off and suspended servers* (`power_state` `off` or `suspended`, read from the RVTools
+  `Powerstate` column; CSV and unknown count as on) are in none of the totals or counts of the
+  estimate. Each stored server has `power_state` and `included`; the reports and the page list
+  the excluded ones in their own table (name, power state, vCPU, memory, storage, and what the
+  server would cost per month, On-Demand, if migrated). `tco` carries `servers_excluded`,
+  `servers_excluded_unpriced` and `excluded_would_add_monthly` (the "would add" total, a sum of
+  rounded lines). The sizing table, the readiness findings and the "could not be sized" list
+  cover servers in the total only, and an excluded server never makes a total incomplete.
+- *Per-service summary* (`service_summary`): monthly On-Demand cost for Amazon EC2 (compute) and
+  Amazon EBS (gp3 storage) with the number of servers each applies to. A server's line is
+  compute plus storage rounded half up to cents (as before); its EBS part is the storage rounded
+  to cents and its EC2 part is the line minus that, so the service totals are sums of
+  already-rounded parts and add to `tco.aws_on_demand_monthly` to the cent. A test checks this
+  on random estates against an oracle that reads only the stored per-server strings.
+- *Storage in use* is shown beside the provisioned size (`storage_in_use_gb`, from RVTools "In
+  Use MiB" where the export has it) as information only. Pricing is unchanged.
+- *Licences not included* (`licences_not_included.by_kind`): servers in the total flagged as not
+  priced for Red Hat, SUSE, SQL Server, Oracle Database or an unrecognised operating system
+  (priced as Linux). A server can appear under more than one kind.
+- *Assumptions* (`assumptions`: `id`, `text`, `value`): power state, storage basis, licence model
+  (BYOL), pricing basis (On-Demand, base rates, region, snapshot date), headroom, utilisation
+  floor, RVTools utilisation not used, and the current cost taken as USD. Headroom and floor are
+  read from `SizingOptions` and the snapshot date from the price snapshot, never copied.
+- The CSV is the export: the new sections are rows in the same file, with the same cell
+  neutralisation. There is no XLSX export.
+
 **Figures.** Amounts are validated as `Decimal`: finite, magnitude below 10^15, no finer than
 10^-20, at most 40 characters of plain digits (an `E` exponent is allowed because
 `Decimal.normalize()` writes 10 as `1E+1`). Capacities (vCPU, GiB) are rounded half-up to two

@@ -151,6 +151,32 @@ class UtilisationSource(StrEnum):
     RVTOOLS_SNAPSHOT = "rvtools_snapshot"
 
 
+class PowerState(StrEnum):
+    """A VM's power state as RVTools `Powerstate` reports it. CSV has no such column: unknown.
+
+    Powered-off and suspended servers are left out of the estimate total (core/estimate.py);
+    unknown counts as powered on.
+    """
+
+    ON = "on"
+    OFF = "off"
+    SUSPENDED = "suspended"
+    UNKNOWN = "unknown"
+
+
+_POWER_STATES = {
+    "poweredon": PowerState.ON,
+    "poweredoff": PowerState.OFF,
+    "suspended": PowerState.SUSPENDED,
+}
+
+
+def _power_state(value: object) -> PowerState:
+    if not isinstance(value, str):
+        return PowerState.UNKNOWN
+    return _POWER_STATES.get(value.strip().casefold(), PowerState.UNKNOWN)
+
+
 _ENVIRONMENTS = {
     "prod": Environment.PRODUCTION,
     "production": Environment.PRODUCTION,
@@ -188,6 +214,7 @@ class Server:
     # sizing worker; storage_gb stays the costing basis.
     storage_in_use_gb: float | None = None
     utilisation_source: UtilisationSource = UtilisationSource.NONE
+    power_state: PowerState = PowerState.UNKNOWN
 
 
 @dataclass(frozen=True, slots=True)
@@ -1120,8 +1147,8 @@ def _read_vinfo(
         rows_read += 1
         server = _rvtools_server(row_number, collector, columns, value_of)
         if server is not None:
-            servers.append(server)
             power = value_of("powerstate") if positions.get("powerstate") else None
+            servers.append(replace(server, power_state=_power_state(power)))
             keys.append(
                 _JoinKeys(
                     name=server.name,
@@ -1405,6 +1432,7 @@ __all__ = [
     "Environment",
     "FileError",
     "ParseResult",
+    "PowerState",
     "RowError",
     "RvToolsColumns",
     "Server",

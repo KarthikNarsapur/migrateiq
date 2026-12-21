@@ -26,10 +26,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
 
-from migrateiq.core.inventory import Environment, Server, UtilisationSource
+from migrateiq.core.inventory import Environment, PowerState, Server, UtilisationSource
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
     Architecture,
@@ -90,6 +91,18 @@ _DATABASE_MARKER = re.compile(
 _NON_PRODUCTION = (Environment.DEVELOPMENT, Environment.TEST)
 FLEX_SUFFIX = "-flex"
 OS_UNRECOGNISED_NOTE = "os_unrecognised"
+
+# Owner decision 2026-12-21: powered-off and suspended VMs are not part of the estimate total.
+# Unknown power state (CSV, or no Powerstate column) counts as powered on.
+EXCLUDED_POWER_STATES = frozenset({PowerState.OFF, PowerState.SUSPENDED})
+
+# Kinds of licence the estimate does not price (bring-your-own-licence), in display order.
+LICENCE_RHEL = "rhel"
+LICENCE_SUSE = "suse"
+LICENCE_SQL_SERVER = "sql_server"
+LICENCE_ORACLE = "oracle_database"
+LICENCE_UNKNOWN_OS = "unknown_os"
+LICENCE_KINDS = (LICENCE_RHEL, LICENCE_SUSE, LICENCE_SQL_SERVER, LICENCE_ORACLE, LICENCE_UNKNOWN_OS)
 
 
 class Confidence(StrEnum):
@@ -174,6 +187,17 @@ class ServerSizing:
     compute_savings_plan_monthly: Decimal | None
     storage_gb: Decimal
     storage_monthly: Decimal
+    # Defaults keep results built without them (older tests, callers) valid.
+    power_state: PowerState = PowerState.UNKNOWN
+    # In-use storage as the export reports it. Information only: pricing uses storage_gb.
+    storage_in_use_gb: float | None = None
+    # Which licences are not in the price (LICENCE_KINDS values); empty when none.
+    licence_kinds: tuple[str, ...] = ()
+
+    @property
+    def in_estimate(self) -> bool:
+        """False for a powered-off or suspended server: listed apart, not in any total."""
+        return self.power_state not in EXCLUDED_POWER_STATES
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +208,8 @@ class SizingReport:
     options: SizingOptions
     # Set from the provider's type, never from the source string (CLAUDE.md rule 13).
     presentable: bool = False
+    # Date (YYYY-MM-DD) of the price snapshot the figures come from, None if the provider has none.
+    price_snapshot_date: str | None = None
 
     @property
     def sized_on_allocated_count(self) -> int:
@@ -257,12 +283,13 @@ def _within_baseline(instance: InstanceType, sustained_vcpu: Decimal) -> bool:
     return pct is not None and sustained_vcpu <= Decimal(instance.vcpu) * pct / _ONE_HUNDRED
 
 
-def _names_a_commercial_database(name: str, os_text: str) -> bool:
+def _commercial_database_kind(name: str, os_text: str) -> str | None:
+    """LICENCE_SQL_SERVER or LICENCE_ORACLE when the VM name says so, else None."""
     tokens = _NAME_TOKEN.findall(name.casefold())
     on_oracle_linux = "oracle linux" in os_text.casefold()
     for index, token in enumerate(tokens):
         if "sql" in token and not any(free in token for free in _FREE_SQL_ENGINES):
-            return True
+            return LICENCE_SQL_SERVER
         if token.startswith(_ORACLE_PREFIXES):
             following = tokens[index + 1] if index + 1 < len(tokens) else ""
             is_the_os = (
@@ -270,8 +297,25 @@ def _names_a_commercial_database(name: str, os_text: str) -> bool:
             )
             others = tokens[:index] + tokens[index + 1 :]
             if not is_the_os or any(_DATABASE_MARKER.fullmatch(other) for other in others):
-                return True
-    return False
+                return LICENCE_ORACLE
+    return None
+
+
+def _licence_kinds(
+    os_text: str, database_kind: str | None, notes: Sequence[str]
+) -> tuple[str, ...]:
+    """The licences not in the price, from the same facts that set the notes."""
+    lowered = os_text.casefold()
+    kinds: list[str] = []
+    if "os_licence_not_priced" in notes:
+        kinds.append(LICENCE_RHEL if ("red hat" in lowered or "rhel" in lowered) else LICENCE_SUSE)
+    if "sql_licence_not_priced" in notes:
+        kinds.append(LICENCE_SQL_SERVER)
+    elif "database_licence_not_priced" in notes and database_kind is not None:
+        kinds.append(database_kind)
+    if OS_UNRECOGNISED_NOTE in notes:
+        kinds.append(LICENCE_UNKNOWN_OS)
+    return tuple(kinds)
 
 
 def _billed_storage_gb(provisioned: float) -> Decimal:
@@ -302,11 +346,10 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
 
     os_class = classify_os(server.os)
     notes.extend(os_class.notes)
-    if (
-        _names_a_commercial_database(server.name, server.os)
-        and "sql_licence_not_priced" not in notes
-    ):
+    database_kind = _commercial_database_kind(server.name, server.os)
+    if database_kind is not None and "sql_licence_not_priced" not in notes:
         notes.append("database_licence_not_priced")
+    licence_kinds = _licence_kinds(server.os, database_kind, notes)
 
     architectures = {Architecture.X86_64}
     if options.prefer_graviton and os_class.family is OsFamily.LINUX and os_class.recognised:
@@ -377,6 +420,9 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
             compute_savings_plan_monthly=None,
             storage_gb=storage_gb,
             storage_monthly=storage_monthly,
+            power_state=server.power_state,
+            storage_in_use_gb=server.storage_in_use_gb,
+            licence_kinds=licence_kinds,
         )
 
     savings = chosen_price.savings_plan_1yr_hourly
@@ -400,7 +446,16 @@ def _size(server: Server, catalogue: _Catalogue, options: SizingOptions) -> Serv
         compute_savings_plan_monthly=None if savings is None else savings * HOURS_PER_MONTH,
         storage_gb=storage_gb,
         storage_monthly=storage_monthly,
+        power_state=server.power_state,
+        storage_in_use_gb=server.storage_in_use_gb,
+        licence_kinds=licence_kinds,
     )
+
+
+def _snapshot_date(provider: PricingProvider) -> str | None:
+    """YYYY-MM-DD of the snapshot's generation, or None for a provider that has no such date."""
+    generated = getattr(provider, "generated_at", None)
+    return generated.strftime("%Y-%m-%d") if isinstance(generated, datetime) else None
 
 
 def size_server(
@@ -423,14 +478,22 @@ def size_servers(
         region=provider.region,
         options=settings,
         presentable=isinstance(provider, SnapshotPricingProvider) and provider.presentable,
+        price_snapshot_date=_snapshot_date(provider),
     )
 
 
 __all__ = [
     "BURSTABLE_BASELINE_PCT",
+    "EXCLUDED_POWER_STATES",
     "FLEX_SUFFIX",
     "HOURS_PER_MONTH",
+    "LICENCE_KINDS",
     "LICENCE_NOT_PRICED_NOTES",
+    "LICENCE_ORACLE",
+    "LICENCE_RHEL",
+    "LICENCE_SQL_SERVER",
+    "LICENCE_SUSE",
+    "LICENCE_UNKNOWN_OS",
     "OS_UNRECOGNISED_NOTE",
     "PREVIOUS_GENERATION_FAMILIES",
     "Confidence",

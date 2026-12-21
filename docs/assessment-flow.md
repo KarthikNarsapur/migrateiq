@@ -148,7 +148,8 @@ the same permission, so the handler never calls HeadObject.
 A version uploaded after step 1 is never read: the read is pinned to the version the tag
 describes.
 
-`current_monthly_cost` comes in the start request body as a decimal string, is validated with
+`current_monthly_cost` comes in the start request body as a decimal string **in US dollars** (the
+upload and resume forms label it USD and the reports state the currency), is validated with
 `parse_monthly_cost`, and is never logged. A retry may carry a different cost; the conditional
 transition decides which attempt's result counts.
 
@@ -273,6 +274,18 @@ or content.
 Anything else, including a missing field, is a 503 and the result object is not read. Until the
 AWS Price List provider exists, `get_pricing_provider()` raises 503, so `assessment_start` cannot
 complete in a deployment at all. Tests inject a provider.
+
+The completed result (`GET /assessments/{id}`) has, besides `tco` and `servers`, three optional
+blocks (pilot estimate defaults, `docs/reports.md`): `service_summary` (`currency`, `servers`,
+`total_monthly`, `lines[]` of `id`, `service`, `servers`, `monthly`; the lines add to
+`tco.aws_on_demand_monthly`), `licences_not_included` (`by_kind[]` of `id`, `label`, `servers`)
+and `assumptions` (`[]` of `id`, `text`, `value`). `tco` gains `servers_excluded`,
+`servers_excluded_unpriced` and `excluded_would_add_monthly`, and each server gains `power_state`
+(`on`, `off`, `suspended`, `unknown`), `included` (false for powered-off and suspended servers,
+whose `on_demand_monthly` is what they would cost, not part of any total) and `storage_in_use_gb`
+(information only). Results stored before this change lack these keys; clients must render
+without them. The blocks are passed through from the stored result only after the same rule 13
+checks as the figures, so a fixture-priced result still returns 503 with none of them.
 
 The start response never carries cost figures. A result larger than about 4.8 MB is stored as
 `INVALID` (`file:result_too_large`); a 5,000-server result is about 2 to 3 MB.

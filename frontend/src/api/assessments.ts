@@ -55,10 +55,38 @@ export interface UploadTicket {
 
 export type Cell = string | number | boolean | null;
 
+export interface ServiceLine {
+  readonly id: string;
+  readonly service: string;
+  readonly servers: Cell;
+  readonly monthly: Cell;
+}
+
+export interface ServiceSummary {
+  readonly totalMonthly: Cell;
+  readonly lines: readonly ServiceLine[];
+}
+
+export interface LicenceLine {
+  readonly id: string;
+  readonly label: string;
+  readonly servers: Cell;
+}
+
+export interface Assumption {
+  readonly id: string;
+  readonly text: string;
+  readonly value: string;
+}
+
 export interface AssessmentResult {
   readonly summary: Readonly<Record<string, Cell>>;
   readonly tco: Readonly<Record<string, Cell>>;
   readonly servers: ReadonlyArray<Readonly<Record<string, Cell | readonly string[]>>>;
+  // Absent in results stored before the pilot estimate defaults: the UI then shows nothing.
+  readonly serviceSummary?: ServiceSummary;
+  readonly licences?: readonly LicenceLine[];
+  readonly assumptions?: readonly Assumption[];
 }
 
 export type AssessmentState =
@@ -190,6 +218,46 @@ function flatRecord(value: unknown, where: string): Record<string, Cell> {
   return out;
 }
 
+const MAX_BLOCK_ITEMS = 32;
+
+function items(value: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_BLOCK_ITEMS) return undefined;
+  return value.every(isRecord) ? (value as Record<string, unknown>[]) : undefined;
+}
+
+function str(value: unknown): string {
+  return typeof value === "string" ? (value.length > 1024 ? `${value.slice(0, 1024)}…` : value) : "";
+}
+
+/** The optional blocks; a block that is missing or malformed is left out, never shown half. */
+function parseBlocks(body: Record<string, unknown>): Partial<AssessmentResult> {
+  const out: { -readonly [K in keyof AssessmentResult]?: AssessmentResult[K] } = {};
+  const summary = body.service_summary;
+  const lines = isRecord(summary) ? items(summary.lines) : undefined;
+  if (isRecord(summary) && lines) {
+    out.serviceSummary = {
+      totalMonthly: cell(summary.total_monthly),
+      lines: lines.map((l) => ({
+        id: str(l.id),
+        service: str(l.service),
+        servers: cell(l.servers),
+        monthly: cell(l.monthly),
+      })),
+    };
+  }
+  const licences = isRecord(body.licences_not_included)
+    ? items(body.licences_not_included.by_kind)
+    : undefined;
+  if (licences) {
+    out.licences = licences.map((l) => ({ id: str(l.id), label: str(l.label), servers: cell(l.servers) }));
+  }
+  const assumptions = items(body.assumptions);
+  if (assumptions) {
+    out.assumptions = assumptions.map((a) => ({ id: str(a.id), text: str(a.text), value: str(a.value) }));
+  }
+  return out;
+}
+
 function parseResult(body: Record<string, unknown>): AssessmentResult | null {
   if (!("tco" in body) && !("servers" in body)) return null;
   const tco = flatRecord(body.tco, "result");
@@ -208,7 +276,7 @@ function parseResult(body: Record<string, unknown>): AssessmentResult | null {
     }
     return row;
   });
-  return { summary: flatRecord(body.summary ?? {}, "result"), tco, servers };
+  return { summary: flatRecord(body.summary ?? {}, "result"), tco, servers, ...parseBlocks(body) };
 }
 
 export function parseState(body: unknown): AssessmentState {

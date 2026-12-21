@@ -118,6 +118,31 @@ describe("parseState", () => {
     expect(state.result.servers[0]?.notes).toEqual(["a"]);
   });
 
+  it("parses the optional estimate blocks, and leaves out malformed or absent ones", () => {
+    const blocks = {
+      service_summary: {
+        total_monthly: "10.00",
+        lines: [{ id: "ec2", service: "Amazon EC2 (compute)", servers: 1, monthly: "8.00" }],
+      },
+      licences_not_included: { by_kind: [{ id: "rhel", label: "Red Hat Enterprise Linux", servers: 2 }] },
+      assumptions: [{ id: "storage_basis", text: "Provisioned.", value: "Provisioned size" }],
+    };
+    const state = parseState({ ...presentable, ...blocks });
+    if (state.status !== "COMPLETED" || state.result === null) throw new Error("expected a result");
+    expect(state.result.serviceSummary?.lines[0]?.service).toBe("Amazon EC2 (compute)");
+    expect(state.result.serviceSummary?.totalMonthly).toBe("10.00");
+    expect(state.result.licences?.[0]?.servers).toBe(2);
+    expect(state.result.assumptions?.[0]?.value).toBe("Provisioned size");
+
+    const bad = parseState({ ...presentable, service_summary: { lines: "x" }, assumptions: [1] });
+    if (bad.status !== "COMPLETED" || bad.result === null) throw new Error("expected a result");
+    expect(bad.result.serviceSummary).toBeUndefined();
+    expect(bad.result.assumptions).toBeUndefined();
+    const old = parseState(presentable);
+    if (old.status !== "COMPLETED" || old.result === null) throw new Error("expected a result");
+    expect(old.result.licences).toBeUndefined();
+  });
+
   it.each([
     ["customer_presentable false", { customer_presentable: false }],
     ["customer_presentable missing", { customer_presentable: undefined }],
