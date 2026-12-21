@@ -41,3 +41,16 @@ Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-17 by the orch
 | T3-1 | Serve dev web app from Cloudflare Pages; CloudFront switchable | done, live at the dev pages.dev address | #34 |
 | T3-2 | Self sign-up with a server-assigned tenant | done, deployed (verify token claim) | #38, #39 |
 | T3-3 | Price snapshot; report download and Savings Plan fixes | done, verified live | #40, #41 |
+
+## Added 2026-12-21
+Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory in; TCO and per-service monthly cost out; export as PDF and CSV. Phase-1 (AWS to AWS) starts only once Phase-0 is complete, passes every security check and gives accurate results on complex inventories; the owner adds further Phase-0 features when the pilot is complete.
+
+| ID | Item | Status | PR |
+|---|---|---|---|
+| T4-1 | Alarms: rejections, object version, price snapshot expiring and refused (G-LOG-6, G-PRC-3 code) | done, deployed | #48 |
+| T4-2 | Bootstrap: boundary `DeleteAssessmentObjects`, `kms:DeleteAlias` on tagged dev keys | done, applied | #49 |
+| T4-3 | Cost: unused CloudFront WAF, web key and web bucket gated on `enable_cloudfront` and destroyed on dev (about 10 USD a month) | done, deployed | #50, #51, #52 |
+| T4-4 | Customer deletion of one assessment (`DELETE /assessments/{id}`, G-DATA-6 part) | done, deployed; not yet exercised live | #53 |
+| T4-5 | Logs CMK (G-ENC-2) | declined (cost, owner) | - |
+| T4-6 | Accuracy on complex inventories: price snapshot coverage gaps (218), large synthetic RVTools tests | todo | - |
+| T4-7 | Real sanitised RVTools export to prove accuracy (A5) | blocked-human (H3) | - |
