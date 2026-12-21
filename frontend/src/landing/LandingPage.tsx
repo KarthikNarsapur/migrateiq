@@ -62,7 +62,7 @@ const CAPABILITIES: ReadonlyArray<{ title: string; text: string; icon: ReactNode
   },
   {
     title: "Right-sized EC2 instances",
-    text: "Each server is sized from its measured utilisation where available, with headroom, and matched to the cheapest instance type that fits.",
+    text: "Each server is sized from its measured utilisation where available, with headroom, and matched to the cheapest current-generation instance type that fits.",
     icon: <ServerIcon />,
   },
   {
@@ -176,8 +176,9 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <p>
         Windows Server is priced with its licence included. Other commercial licences, such as
-        SQL Server and the Red Hat or SUSE premium, are not included in the price: they are treated
-        as bring your own licence (BYOL), and the report notes every server where this applies.
+        SQL Server, Oracle and the Red Hat or SUSE premium, are not included in the price: they are
+        treated as bring your own licence (BYOL), and the report flags every server where this
+        applies.
       </p>
     ),
   },
