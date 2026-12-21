@@ -72,7 +72,7 @@ def test_bucket_uses_sse_kms_with_a_customer_managed_key_and_versioning() -> Non
 
 def test_bucket_policy_denies_non_tls_and_allows_only_cloudfront_by_source_arn() -> None:
     code = _web_code()
-    policy = _block(code, 'data "aws_iam_policy_document" "web_bucket"')
+    policy = _block(code, 'data "aws_iam_policy_document" "site_bucket"')
     assert re.search(
         r'variable\s*=\s*"aws:SecureTransport"\s*\n\s*values\s*=\s*\["false"\]', policy
     )
@@ -129,7 +129,7 @@ def test_upload_origin_is_in_connect_src_and_wired_from_storage() -> None:
 
 def test_web_key_policy() -> None:
     code = _web_code()
-    policy = _block(code, 'data "aws_iam_policy_document" "web_key"')
+    policy = _block(code, 'data "aws_iam_policy_document" "site_key"')
     assert re.search(r"^  count = local\.cloudfront_count$", policy, re.MULTILINE)
     assert 'dynamic "statement"' not in policy
     statements = re.findall(r"\n  statement \{.*?\n  \}\n", policy, re.DOTALL)
@@ -152,11 +152,11 @@ def test_web_key_policy() -> None:
     key = _block(code, 'resource "aws_kms_key" "site"')
     assert re.search(r"enable_key_rotation\s*=\s*true", key)
     assert re.search(r"deletion_window_in_days\s*=\s*30", key)
-    assert "policy                  = data.aws_iam_policy_document.web_key[0].json" in key
+    assert "policy                  = data.aws_iam_policy_document.site_key[0].json" in key
 
 
 def test_bucket_policy_source_arn_uses_string_equals() -> None:
-    policy = _block(_web_code(), 'data "aws_iam_policy_document" "web_bucket"')
+    policy = _block(_web_code(), 'data "aws_iam_policy_document" "site_bucket"')
     allow = _block(policy, 'sid    = "AllowCloudFrontReadOnly"')
     assert re.search(r'test\s*=\s*"StringEquals"\s*\n\s*variable = "aws:SourceArn"', allow)
 
@@ -324,7 +324,7 @@ UNGATED_WEB_RESOURCES = (
     ("aws_cloudfront_response_headers_policy", "web"),
 )
 
-GATED_WEB_DATA = ("web_key", "web_bucket")
+GATED_WEB_DATA = ("site_key", "site_bucket")
 
 
 def test_the_cloudfront_count_local_follows_the_switch() -> None:
@@ -383,6 +383,10 @@ def test_gated_resources_have_new_names_so_nothing_is_moved() -> None:
     for kind, name in GATED_WEB_RESOURCES:
         assert name != "web", kind
         assert f'resource "{kind}" "web"' not in code, kind
+    # Data sources live in state too: gaining count under an old name is a move as well.
+    for name in GATED_WEB_DATA:
+        assert not name.startswith("web"), name
+        assert f'data "aws_iam_policy_document" "{name}"' in code, name
     assert "moved {" not in code
     assert not (WEB / "moved.tf").exists()
     assert "moved {" not in _code(DEV / "main.tf")
