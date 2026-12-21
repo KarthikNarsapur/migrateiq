@@ -7,3 +7,8 @@ standard-library Python scripts; no network calls, no hooks, no settings changes
 
 MigrateIQ rules win over this skill: its preview output links Google Fonts, which the web
 CSP blocks, so use self-hosted or system fonts. Update only by re-vendoring a reviewed commit.
+
+## Local changes
+
+- `scripts/design_system.py`: the slug-shortening digest uses SHA-256 instead of SHA-1 (it is
+  not a security use; changed so the repo's semgrep gate stays clean without a suppression).
