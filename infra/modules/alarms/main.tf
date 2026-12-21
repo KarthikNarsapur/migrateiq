@@ -411,3 +411,166 @@ resource "aws_cloudwatch_metric_alarm" "tenant_isolation" {
 
   depends_on = [aws_cloudwatch_log_metric_filter.tenant_isolation]
 }
+
+# --- Assessment processing events (FTR gap G-LOG-6) --------------------------
+
+# The worker logs object_version_unavailable (VERSION_UNAVAILABLE_EVENT in
+# services/models.py) when a clean scan tag does not name a real object
+# version, so it cannot prove the tag describes the bytes it would read. The
+# bucket is versioned, so this should never happen: any occurrence means the
+# bucket configuration or the scan tagging changed. Threshold 1.
+resource "aws_cloudwatch_log_metric_filter" "object_version_unavailable" {
+  for_each = local.filtered_functions
+
+  name           = "${var.name_prefix}-${replace(each.key, "_", "-")}-object-version-unavailable"
+  log_group_name = var.function_log_group_names[each.key]
+  pattern        = "{ $.message = \"object_version_unavailable\" }"
+
+  metric_transformation {
+    name          = "ObjectVersionUnavailable"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "object_version_unavailable" {
+  for_each = local.filters
+
+  alarm_name          = "${var.name_prefix}-object-version-unavailable"
+  alarm_description   = "The worker could not tie a clean scan tag to an object version (object_version_unavailable) and refused the file. Check upload bucket versioning and the GuardDuty scan tagging. Silence does not prove health: it also appears when the filter is broken."
+  namespace           = local.metric_namespace
+  metric_name         = "ObjectVersionUnavailable"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.object_version_unavailable]
+}
+
+# The start and worker functions log assessment_rejected (REJECTED_EVENT in
+# services/models.py) with a reason (scan_not_clean, object_metadata,
+# object_size). One rejection is a customer's file doing what the controls
+# expect, so a single event does not page. Five or more in an hour, summed over
+# all tenants, is an anomaly: repeated malware uploads (probing), or a broken
+# pipeline (a frontend or pre-signed URL change sending the wrong type or size).
+resource "aws_cloudwatch_log_metric_filter" "assessment_rejected" {
+  for_each = local.filtered_functions
+
+  name           = "${var.name_prefix}-${replace(each.key, "_", "-")}-assessment-rejected"
+  log_group_name = var.function_log_group_names[each.key]
+  pattern        = "{ $.message = \"assessment_rejected\" }"
+
+  metric_transformation {
+    name          = "AssessmentRejected"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "assessment_rejected" {
+  for_each = local.filters
+
+  alarm_name          = "${var.name_prefix}-assessment-rejected"
+  alarm_description   = "Five or more uploads were rejected (assessment_rejected) within an hour: repeated malware uploads or a broken upload pipeline. Group the log lines by reason. Silence does not prove health: it also appears when the filter is broken."
+  namespace           = local.metric_namespace
+  metric_name         = "AssessmentRejected"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.assessment_rejected]
+}
+
+# --- Price snapshot age (FTR gap G-PRC-3) ------------------------------------
+
+# get_pricing_provider (services/pricing_source.py) logs price_snapshot_expiring
+# on every call while the committed snapshot is within EXPIRY_WARNING_DAYS (7)
+# of MAX_SNAPSHOT_AGE (35 days), and price_snapshot_refused when it refuses the
+# snapshot (stale, missing, tampered). Both are log based: they appear only
+# when an assessment is started or processed. The snapshot's generated_at is
+# the source of truth for its age.
+resource "aws_cloudwatch_log_metric_filter" "price_snapshot_expiring" {
+  for_each = local.filtered_functions
+
+  name           = "${var.name_prefix}-${replace(each.key, "_", "-")}-price-snapshot-expiring"
+  log_group_name = var.function_log_group_names[each.key]
+  pattern        = "{ $.message = \"price_snapshot_expiring\" }"
+
+  metric_transformation {
+    name          = "PriceSnapshotExpiring"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+# A one-day period so the warning changes state at most about once a day while
+# assessments run, instead of every few minutes for a week.
+resource "aws_cloudwatch_metric_alarm" "price_snapshot_expiring" {
+  for_each = local.filters
+
+  alarm_name          = "${var.name_prefix}-price-snapshot-expiring"
+  alarm_description   = "The committed AWS price snapshot is refused within 7 days (price_snapshot_expiring, days_left in the log line). Rebuild it with scripts/build_price_snapshot.py and deploy. Silence does not prove health: the event is logged only when assessments run."
+  namespace           = local.metric_namespace
+  metric_name         = "PriceSnapshotExpiring"
+  statistic           = "Sum"
+  period              = 86400
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.price_snapshot_expiring]
+}
+
+resource "aws_cloudwatch_log_metric_filter" "price_snapshot_refused" {
+  for_each = local.filtered_functions
+
+  name           = "${var.name_prefix}-${replace(each.key, "_", "-")}-price-snapshot-refused"
+  log_group_name = var.function_log_group_names[each.key]
+  pattern        = "{ $.message = \"price_snapshot_refused\" }"
+
+  metric_transformation {
+    name          = "PriceSnapshotRefused"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "price_snapshot_refused" {
+  for_each = local.filters
+
+  alarm_name          = "${var.name_prefix}-price-snapshot-refused"
+  alarm_description   = "The price snapshot was refused (price_snapshot_refused): assessments answer 503 and queued work waits. Rebuild the snapshot and deploy. Silence does not prove health: the event is logged only when assessments run."
+  namespace           = local.metric_namespace
+  metric_name         = "PriceSnapshotRefused"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.price_snapshot_refused]
+}

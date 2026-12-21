@@ -227,8 +227,8 @@ boto3 in the layer and add it to the runtime lockfile.
 - **Asynchronous processing** for files that take more than 25 seconds.
 - **Orphaned results** described above: they expire with the `results/` lifecycle (retention plus
   margin), not sooner.
-- **Alarms.** `tenant_isolation_violation`, `object_version_unavailable` and
-  `assessment_rejected` are logged events with no metric filter yet.
+- **Alarms.** Closed: `tenant_isolation_violation`, `object_version_unavailable` and
+  `assessment_rejected` each have a metric filter and an alarm (see `docs/alarms.md`).
 - No Tracer or Metrics from Powertools; logging only.
 
 ## Asynchronous processing (T1-3)

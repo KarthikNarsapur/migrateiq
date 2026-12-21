@@ -34,6 +34,9 @@ from migrateiq.core.pricing import (
 SCHEMA_VERSION: Final = 1
 HASH_KEY: Final = "content_sha256"
 MAX_SNAPSHOT_AGE: Final = timedelta(days=35)
+# Within this many whole days of MAX_SNAPSHOT_AGE the deployed code logs a warning
+# (services/pricing_source.py), so a human refreshes the snapshot before it is refused.
+EXPIRY_WARNING_DAYS: Final = 7
 _CLOCK_SKEW: Final = timedelta(minutes=5)
 _MAX_BYTES: Final = 5_000_000
 _MAX_GAPS: Final = 5_000
@@ -102,6 +105,17 @@ def _parse_gaps(value: object) -> tuple[tuple[str, str], ...]:
     return tuple(gaps)
 
 
+def days_until_refusal(generated_at: datetime, now: datetime) -> int:
+    """Whole days left before a snapshot generated at `generated_at` is refused at `now`.
+
+    Rounds down: 0 means it is refused within the next day (but is still accepted now), and a
+    negative value means it is already older than MAX_SNAPSHOT_AGE. Pure: no clock, no I/O.
+    """
+    if generated_at.tzinfo is None or now.tzinfo is None:
+        raise ValueError("timezone-aware datetimes are required")
+    return (generated_at + MAX_SNAPSHOT_AGE - now) // timedelta(days=1)
+
+
 class SnapshotPricingProvider:
     """Prices from a verified snapshot. Construct it only through `load_snapshot`."""
 
@@ -149,6 +163,10 @@ class SnapshotPricingProvider:
     def coverage_gaps(self) -> Sequence[tuple[str, str]]:
         """Instance types or prices the snapshot knows it does not cover (item, reason)."""
         return self._gaps
+
+    def days_until_refusal(self, now: datetime) -> int:
+        """Whole days before this snapshot is refused (see `days_until_refusal`)."""
+        return days_until_refusal(self._generated_at, now)
 
     def assert_fresh(self, now: datetime | None = None) -> None:
         """Raise SnapshotRefusedError if older than MAX_SNAPSHOT_AGE or dated in the future."""
