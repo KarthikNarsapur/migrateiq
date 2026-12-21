@@ -134,6 +134,9 @@ def render_headers(headers: dict[str, Any], config: dict[str, Any]) -> str:
     ]
     lines = ["/*"]
     lines += [f"  {name}: {value}" for name, value in security]
+    # Pages sends `Access-Control-Allow-Origin: *` by default. The app needs no cross-origin
+    # reads of its own files, so remove it (rule 10: CORS only for the app domain).
+    lines += ["  ! Access-Control-Allow-Origin"]
     for path, cache in caching:
         lines += [path, f"  Cache-Control: {cache}"]
     text = "\n".join(lines) + "\n"
