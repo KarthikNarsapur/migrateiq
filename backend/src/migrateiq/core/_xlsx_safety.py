@@ -72,12 +72,14 @@ _CONTENT_TYPES = "[content_types].xml"
 _WORKBOOK = "xl/workbook.xml"
 _DRIVE = re.compile(r"[A-Za-z]:")
 _WORKSHEET_PREFIX = "xl/worksheets/"
-_ROW_TAG = re.compile(rb"<row[\s/>]")
+# Element names may carry a namespace prefix (<x:row>, written by the Open XML SDK and EPPlus).
+_ELEMENT_PREFIX = rb"(?:[A-Za-z_][\w.\-]*:)?"
+_ROW_TAG = re.compile(rb"<" + _ELEMENT_PREFIX + rb"row[\s/>]")
 # A formula is an <f> element inside a cell, with or without a namespace prefix. Every kind
 # (plain, shared, array, data table) uses it, and the character after "f" cannot continue a
 # longer element name, so <font>, <fill> and <formula1> do not match.
-_FORMULA_TAG = re.compile(rb"<(?:[A-Za-z_][\w.\-]*:)?f[\s/>]")
-_ROW_NUMBER = re.compile(rb'<row\b[^>]{0,300}?\sr="([0-9]{1,12})"')
+_FORMULA_TAG = re.compile(rb"<" + _ELEMENT_PREFIX + rb"f[\s/>]")
+_ROW_NUMBER = re.compile(rb"<" + _ELEMENT_PREFIX + rb'row\b[^>]{0,300}?\sr="([0-9]{1,12})"')
 _ROW_TAIL = 400
 _FORMULA_TAIL = 64
 
@@ -137,16 +139,16 @@ def _forbidden(lowered: str) -> bool:
     return lowered.endswith(_FORBIDDEN_SUFFIXES)
 
 
-def inspect_archive(data: bytes, max_row_number: int | None = None) -> str | None:
+def inspect_archive(data: bytes) -> str | None:
     """Return an error code if the workbook archive is unsafe, otherwise None.
-
-    When `max_row_number` is given, any worksheet that has a row numbered above it, or more
-    row elements than it, is rejected with "too_many_rows". Readers that stop at a row limit
-    would otherwise silently ignore the rest of the sheet.
 
     Any worksheet part that contains a formula is rejected with "formulas_not_allowed", on any
     sheet and in any column, before a cell is read. That is cheaper than inspecting every cell
     and also covers columns the parser never reads.
+
+    Row limits are not checked here: a full RVTools export has tabs (vPartition, vDisk,
+    vNetwork, vFileInfo) with several rows per VM, and only the sheet the parser reads is bound
+    by the row limit. The parser calls scan_worksheet_rows for that one part.
     """
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -183,12 +185,10 @@ def inspect_archive(data: bytes, max_row_number: int | None = None) -> str | Non
         if _CONTENT_TYPES not in seen or _WORKBOOK not in seen:
             return "not_an_xlsx"
 
-        return _bounded_scan(archive, infos, max_row_number)
+        return _bounded_scan(archive, infos)
 
 
-def _bounded_scan(
-    archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo], max_row_number: int | None
-) -> str | None:
+def _bounded_scan(archive: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> str | None:
     total = 0
     longest = max((len(marker) for marker in _DTD_MARKERS), default=0)
     for info in infos:
@@ -198,10 +198,7 @@ def _bounded_scan(
         scan_dtd = bool(_DTD_MARKERS) and lowered.endswith(_XML_SUFFIXES)
         is_content_types = lowered == _CONTENT_TYPES
         is_worksheet = lowered.startswith(_WORKSHEET_PREFIX) and lowered.endswith(".xml")
-        scan_rows = max_row_number is not None and is_worksheet
-        row_tail = b""
         formula_tail = b""
-        row_elements = 0
         content_head = b""
         member_total = 0
         tail = b""
@@ -225,16 +222,6 @@ def _bounded_scan(
                         if _FORMULA_TAG.search(window):
                             return "formulas_not_allowed"
                         formula_tail = window[-_FORMULA_TAIL:]
-                    if scan_rows and max_row_number is not None:
-                        buffer = row_tail + chunk
-                        for match in _ROW_TAG.finditer(buffer):
-                            if match.end() > len(row_tail):
-                                row_elements += 1
-                        if row_elements > max_row_number or any(
-                            int(m.group(1)) > max_row_number for m in _ROW_NUMBER.finditer(buffer)
-                        ):
-                            return "too_many_rows"
-                        row_tail = buffer[-_ROW_TAIL:]
                     if is_content_types and len(content_head) < CONTENT_TYPES_SCAN_BYTES:
                         content_head += chunk[: CONTENT_TYPES_SCAN_BYTES - len(content_head)]
         except _READ_ERRORS:
@@ -248,3 +235,39 @@ def _bounded_scan(
             if b"macroenabled" in lowered_head or b"vbaproject" in lowered_head:
                 return "forbidden_part"
     return None
+
+
+def scan_worksheet_rows(data: bytes, member: str, max_row_number: int) -> str | None:
+    """Reject the worksheet part `member` if it has a row numbered above `max_row_number`, or more
+    row elements than that, with "too_many_rows". Readers that stop at a row limit would
+    otherwise silently ignore the rest of the sheet.
+
+    Call it only after inspect_archive passed, which bounds the decompressed size. `member` is the
+    part name openpyxl itself resolved for the sheet, so the part scanned is the part read.
+    """
+    try:
+        with (
+            zipfile.ZipFile(io.BytesIO(data)) as archive,
+            archive.open(archive.getinfo(member)) as stream,
+        ):
+            row_tail = b""
+            row_elements = 0
+            read = 0
+            while True:
+                chunk = stream.read(_CHUNK)
+                if not chunk:
+                    return None
+                read += len(chunk)
+                if read > MAX_UNCOMPRESSED_BYTES:
+                    return "archive_too_large"
+                buffer = row_tail + chunk
+                for match in _ROW_TAG.finditer(buffer):
+                    if match.end() > len(row_tail):
+                        row_elements += 1
+                if row_elements > max_row_number or any(
+                    int(m.group(1)) > max_row_number for m in _ROW_NUMBER.finditer(buffer)
+                ):
+                    return "too_many_rows"
+                row_tail = buffer[-_ROW_TAIL:]
+    except (*_READ_ERRORS, KeyError):
+        return "not_an_xlsx"

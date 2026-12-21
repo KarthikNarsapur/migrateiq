@@ -1,4 +1,5 @@
-"""Server inventory models and parsers for the CSV template and RVTools xlsx exports.
+"""Server inventory models and parsers: the CSV template, RVTools xlsx exports and the RVTools
+vInfo tab saved as CSV. docs/assessment-flow.md (Inventory formats) lists what is accepted.
 
 Uploaded files are untrusted (CLAUDE.md rules 5 and 6). Both parsers:
 
@@ -11,10 +12,11 @@ Uploaded files are untrusted (CLAUDE.md rules 5 and 6). Both parsers:
 Row numbers are spreadsheet rows: the header is row 1.
 
 xlsx workbooks: formulas are rejected before any cell is read, in any column of any sheet
-(see _xlsx_safety). Only the columns from the first to the last one in use are read, as plain
-values. That keeps our own work small but does not make a wide sheet cheap, because the XML of
-every cell still has to be parsed, so the work bound (MAX_CELLS_VISITED) counts the full header
-width of every row.
+(see _xlsx_safety). Only the vInfo sheet is read, and only its rows count against the row
+limit. Only the columns from the first to the last one in use are read, as plain values. That
+keeps our own work small but does not make a wide sheet cheap, because the XML of every cell
+still has to be parsed, so the work bound (MAX_CELLS_VISITED) counts the full header width of
+every row.
 """
 
 from __future__ import annotations
@@ -25,11 +27,12 @@ import json
 import math
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from decimal import Decimal
+from dataclasses import dataclass, field, replace
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from enum import StrEnum
-from functools import cache
+from functools import cache, partial
 
 # importlib.resources is in the standard library and the project requires Python >=3.12, so the
 # Python 3.7 importlib2 compatibility rule does not apply.
@@ -69,6 +72,10 @@ ZIP_MAGIC = b"PK"
 _FORMULA_PREFIX = "=+-@\t\r"
 _FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _NUMBER = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,6})?", re.ASCII)
+# Semicolon-separated CSV is what Excel writes in locales whose decimal separator is a comma. In
+# those locales a dot groups thousands, so a dot is refused there rather than guessed.
+_NUMBER_DECIMAL_COMMA = re.compile(r"[0-9]{1,15}(?:,[0-9]{1,6})?", re.ASCII)
+CSV_DELIMITERS = (",", ";")
 
 CSV_COLUMNS = (
     "name",
@@ -132,6 +139,17 @@ class Environment(StrEnum):
     UNSPECIFIED = "unspecified"
 
 
+class UtilisationSource(StrEnum):
+    """Where a server's utilisation figures came from, so sizing can weigh them."""
+
+    NONE = "none"
+    # Typed into the CSV template by the customer.
+    DECLARED = "declared"
+    # One point-in-time sample from RVTools' vCPU (Overall / Max MHz) and vMemory (Consumed /
+    # Size MiB) tabs, not an average or a peak.
+    RVTOOLS_SNAPSHOT = "rvtools_snapshot"
+
+
 _ENVIRONMENTS = {
     "prod": Environment.PRODUCTION,
     "production": Environment.PRODUCTION,
@@ -165,6 +183,10 @@ class Server:
     cpu_utilisation_pct: float | None
     memory_utilisation_pct: float | None
     environment: Environment
+    # Space the guest actually uses (vInfo "In Use MiB"), when the export has it. Exposed for the
+    # sizing worker; storage_gb stays the costing basis.
+    storage_in_use_gb: float | None = None
+    utilisation_source: UtilisationSource = UtilisationSource.NONE
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +213,8 @@ class ParseResult:
     cells_visited: int = 0
     file_error: FileError | None = None
     errors_truncated: bool = False
+    # Servers that received utilisation from the vCPU or vMemory tab.
+    utilisation_matched: int = 0
 
     @property
     def ok(self) -> bool:
@@ -262,8 +286,12 @@ def _text(value: object) -> str:
     return unicodedata.normalize("NFC", value).strip()
 
 
-def _decimal(value: object) -> Decimal:
-    """Strictly parse a non-negative plain decimal from text or a spreadsheet number."""
+def _decimal(value: object, decimal_comma: bool = False) -> Decimal:
+    """Strictly parse a non-negative plain decimal from text or a spreadsheet number.
+
+    Text uses a dot as the decimal separator, or with `decimal_comma` a comma and never a dot.
+    Grouping separators are never accepted.
+    """
     if isinstance(value, bool):
         raise _BadCellError("invalid_number")
     if isinstance(value, int):
@@ -276,6 +304,10 @@ def _decimal(value: object) -> Decimal:
         if len(value) > MAX_CELL_LENGTH:
             raise _BadCellError("cell_too_long")
         text = value.strip(" ")
+        if decimal_comma:
+            if not _NUMBER_DECIMAL_COMMA.fullmatch(text):
+                raise _BadCellError("invalid_number")
+            return Decimal(text.replace(",", "."))
         if not _NUMBER.fullmatch(text):
             raise _BadCellError("invalid_number")
         return Decimal(text)
@@ -289,23 +321,28 @@ def _in_range(value: Decimal, low: Decimal, high: Decimal) -> Decimal:
 
 
 def _required_decimal(
-    value: object, low: Decimal, high: Decimal, divisor: Decimal = Decimal(1)
+    value: object,
+    low: Decimal,
+    high: Decimal,
+    divisor: Decimal = Decimal(1),
+    *,
+    decimal_comma: bool = False,
 ) -> Decimal:
     if _is_blank(value):
         raise _BadCellError("missing_value")
-    return _in_range(_decimal(value) / divisor, low, high)
+    return _in_range(_decimal(value, decimal_comma) / divisor, low, high)
 
 
-def _optional_utilisation(value: object) -> float | None:
+def _optional_utilisation(value: object, *, decimal_comma: bool = False) -> float | None:
     if _is_blank(value):
         return None
-    return float(_in_range(_decimal(value), UTILISATION_MIN, UTILISATION_MAX))
+    return float(_in_range(_decimal(value, decimal_comma), UTILISATION_MIN, UTILISATION_MAX))
 
 
-def _vcpu(value: object) -> int:
+def _vcpu(value: object, *, decimal_comma: bool = False) -> int:
     if _is_blank(value):
         raise _BadCellError("missing_value")
-    number = _decimal(value)
+    number = _decimal(value, decimal_comma)
     if number != number.to_integral_value():
         raise _BadCellError("invalid_number")
     return int(_in_range(number, Decimal(VCPU_MIN), Decimal(VCPU_MAX)))
@@ -349,14 +386,28 @@ def _collect(
 # ---------------------------------------------------------------------------
 
 
-def parse_csv(data: object, *, on_progress: Callable[[], None] | None = None) -> ParseResult:
-    """Parse the CSV inventory template. Never raises on bad input.
+def parse_csv(
+    data: object,
+    *,
+    columns: RvToolsColumns | None = None,
+    on_progress: Callable[[], None] | None = None,
+) -> ParseResult:
+    """Parse a CSV inventory. Never raises on bad input.
+
+    Two layouts are accepted, told apart by the header row:
+
+    * the MigrateIQ template (CSV_COLUMNS, at most MAX_CSV_COLUMNS columns);
+    * the RVTools vInfo tab saved as CSV, read with the same column aliases, units and skip rules
+      as the workbook (at most MAX_XLSX_COLUMNS columns).
+
+    The delimiter is a comma, or a semicolon when only a semicolon makes the header recognisable
+    (Excel in locales with a decimal comma). In a semicolon file numbers use a decimal comma.
 
     `on_progress` is called after every PROGRESS_EVERY_ROWS rows. Whatever it raises is raised
     from here unchanged, so a caller can use it to stop a parse that has run out of time.
     """
     try:
-        return _parse_csv(data, on_progress)
+        return _parse_csv(data, columns or load_rvtools_columns(), on_progress)
     except _ParseInterruptedError as stop:
         raise stop.original from None
     except Exception:  # noqa: BLE001 - the contract is that bad input never raises
@@ -388,7 +439,44 @@ def _bytes_input(data: object) -> bytes | None:
     return None
 
 
-def _parse_csv(raw: object, on_progress: Callable[[], None] | None) -> ParseResult:
+_TEMPLATE = "template"
+_RVTOOLS = "rvtools"
+
+
+def _csv_layout(header: Sequence[str], columns: RvToolsColumns) -> str | None:
+    """Which layout a normalised header row is: the template, RVTools vInfo, or neither."""
+    if all(column in header for column in CSV_COLUMNS):
+        return _TEMPLATE
+    names = {_normalise_header(alias) for alias in columns.aliases_for("name")}
+    if names.intersection(header):
+        return _RVTOOLS
+    return None
+
+
+def _detect_delimiter(text: str, columns: RvToolsColumns) -> str:
+    """A semicolon only when the first non-blank line is a recognised header with it and is not
+    one with a comma. Anything else, including a line that is not valid CSV, stays a comma."""
+    for line_number, line in enumerate(io.StringIO(text, newline=""), start=1):
+        if line_number > MAX_SCAN_ROWS + 1:
+            break
+        if not line.strip(' \t\r\n,;"'):
+            continue
+        layouts: dict[str, str | None] = {}
+        for delimiter in CSV_DELIMITERS:
+            try:
+                cells = next(csv.reader([line], delimiter=delimiter, strict=True), [])
+            except csv.Error:
+                cells = []
+            layouts[delimiter] = _csv_layout([_normalise_header(c) for c in cells], columns)
+        if layouts[","] is None and layouts[";"] is not None:
+            return ";"
+        break
+    return ","
+
+
+def _parse_csv(
+    raw: object, columns: RvToolsColumns, on_progress: Callable[[], None] | None
+) -> ParseResult:
     data = _bytes_input(raw)
     if data is None:
         return _file_error("invalid_input")
@@ -403,11 +491,15 @@ def _parse_csv(raw: object, on_progress: Callable[[], None] | None) -> ParseResu
     except UnicodeDecodeError:
         return _file_error("invalid_encoding")
 
-    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    delimiter = _detect_delimiter(text, columns)
+    decimal_comma = delimiter == ";"
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
     collector = _Collector()
     servers: list[Server] = []
     header: list[str] | None = None
+    layout: str | None = None
     positions: dict[str, int] = {}
+    rv_positions: dict[str, list[int]] = {}
     visited = rows_read = skipped = non_blank = 0
 
     try:
@@ -424,9 +516,21 @@ def _parse_csv(raw: object, on_progress: Callable[[], None] | None) -> ParseResu
                 if all(_is_blank(c) for c in cells):
                     skipped += 1
                     continue
-                if len(cells) > MAX_CSV_COLUMNS:
+                if len(cells) > MAX_XLSX_COLUMNS:
                     return _file_error("too_many_columns", cells_visited=visited)
                 header = [_normalise_header(c) for c in cells]
+                layout = _csv_layout(header, columns)
+                if layout == _RVTOOLS:
+                    found = _rvtools_positions(header, columns)
+                    if found is None:
+                        return _file_error("duplicate_columns", cells_visited=visited)
+                    missing = [n for n in columns.required_fields if not found[n]]
+                    if missing:
+                        return _header_error(columns, missing, visited)
+                    rv_positions = found
+                    continue
+                if len(cells) > MAX_CSV_COLUMNS:
+                    return _file_error("too_many_columns", cells_visited=visited)
                 missing = [c for c in CSV_COLUMNS if c not in header]
                 if missing:
                     return _file_error(
@@ -446,8 +550,33 @@ def _parse_csv(raw: object, on_progress: Callable[[], None] | None) -> ParseResu
             non_blank += 1
             if non_blank > MAX_ROWS:
                 return _file_error("too_many_rows", cells_visited=visited)
-            rows_read += 1
 
+            if layout == _RVTOOLS:
+                if len(cells) != len(header):
+                    rows_read += 1
+                    collector.add(record_number, None, "wrong_cell_count")
+                    continue
+                row_cells = cells
+
+                def rv_value(
+                    name: str,
+                    source: list[str] = row_cells,
+                    index: dict[str, list[int]] = rv_positions,
+                ) -> Any:
+                    return _first_value(source, index[name])
+
+                if _rvtools_skipped(rv_positions, rv_value):
+                    skipped += 1
+                    continue
+                rows_read += 1
+                server = _rvtools_server(
+                    record_number, collector, columns, rv_value, decimal_comma=decimal_comma
+                )
+                if server is not None:
+                    servers.append(server)
+                continue
+
+            rows_read += 1
             if len(cells) != len(header):
                 collector.add(record_number, None, "wrong_cell_count")
                 continue
@@ -460,33 +589,20 @@ def _parse_csv(raw: object, on_progress: Callable[[], None] | None) -> ParseResu
             ) -> str:
                 return source[index[column]]
 
+            vcpu = partial(_vcpu, decimal_comma=decimal_comma)
+            amount = partial(_required_decimal, decimal_comma=decimal_comma)
+            utilisation = partial(_optional_utilisation, decimal_comma=decimal_comma)
             values = _collect(
                 record_number,
                 collector,
                 [
                     ("name", _required_text, cell("name")),
                     ("os", _text, cell("os")),
-                    ("vcpu", _vcpu, cell("vcpu")),
-                    (
-                        "memory_gb",
-                        _required_decimal,
-                        cell("memory_gb"),
-                        MEMORY_GB_MIN,
-                        MEMORY_GB_MAX,
-                    ),
-                    (
-                        "storage_gb",
-                        _required_decimal,
-                        cell("storage_gb"),
-                        STORAGE_GB_MIN,
-                        STORAGE_GB_MAX,
-                    ),
-                    ("cpu_utilisation_pct", _optional_utilisation, cell("cpu_utilisation_pct")),
-                    (
-                        "memory_utilisation_pct",
-                        _optional_utilisation,
-                        cell("memory_utilisation_pct"),
-                    ),
+                    ("vcpu", vcpu, cell("vcpu")),
+                    ("memory_gb", amount, cell("memory_gb"), MEMORY_GB_MIN, MEMORY_GB_MAX),
+                    ("storage_gb", amount, cell("storage_gb"), STORAGE_GB_MIN, STORAGE_GB_MAX),
+                    ("cpu_utilisation_pct", utilisation, cell("cpu_utilisation_pct")),
+                    ("memory_utilisation_pct", utilisation, cell("memory_utilisation_pct")),
                     ("environment", _environment, cell("environment")),
                 ],
             )
@@ -501,6 +617,12 @@ def _parse_csv(raw: object, on_progress: Callable[[], None] | None) -> ParseResu
                         cpu_utilisation_pct=values["cpu_utilisation_pct"],
                         memory_utilisation_pct=values["memory_utilisation_pct"],
                         environment=values["environment"],
+                        utilisation_source=(
+                            UtilisationSource.NONE
+                            if values["cpu_utilisation_pct"] is None
+                            and values["memory_utilisation_pct"] is None
+                            else UtilisationSource.DECLARED
+                        ),
                     )
                 )
     except csv.Error:
@@ -531,8 +653,24 @@ def _required_text(value: object) -> str:
 # RVTools column configuration (data driven)
 # ---------------------------------------------------------------------------
 
-_KNOWN_FIELDS = ("name", "vcpu", "memory", "storage", "os", "template")
+_KNOWN_FIELDS = (
+    "name",
+    "vcpu",
+    "memory",
+    "storage",
+    "storage_in_use",
+    "os",
+    "template",
+    "srm_placeholder",
+    "powerstate",
+    "vm_id",
+    "sdk_uuid",
+)
 _CORE_FIELDS = ("name", "vcpu", "memory", "storage", "os")
+# Rows flagged in any of these columns are not workloads: a template is an image, and an SRM
+# placeholder is the recovery site's stand-in for a VM that is already in the protected site's
+# inventory. They are skipped and counted in skipped_rows.
+_SKIP_FIELDS = ("template", "srm_placeholder")
 _FIELD_KEYS = {"required", "aliases", "divisor"}
 
 
@@ -635,7 +773,7 @@ def _cell_value(cell: Any) -> Any:
     return cell.value
 
 
-def _is_template(value: object) -> bool:
+def _is_flag_set(value: object) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, int | float):
@@ -657,6 +795,102 @@ def _header_error(columns: RvToolsColumns, missing: list[str], visited: int) -> 
     )
 
 
+def _rvtools_positions(
+    header: Sequence[str], columns: RvToolsColumns
+) -> dict[str, list[int]] | None:
+    """Column indexes of each field, in alias order, or None if an alias appears twice.
+
+    Same as the template: an ambiguous header is rejected, never guessed. Different aliases of
+    one field are a fallback chain, read per row in the order the column definition lists them.
+    """
+    positions: dict[str, list[int]] = {}
+    for name, spec in columns.fields.items():
+        found: list[int] = []
+        for alias in spec.aliases:
+            normalised = _normalise_header(alias)
+            if header.count(normalised) > 1:
+                return None
+            if normalised in header:
+                found.append(header.index(normalised))
+        positions[name] = found
+    return positions
+
+
+def _first_value(row: Sequence[Any], indexes: Sequence[int], offset: int = 0) -> Any:
+    for index in indexes:
+        value = row[index - offset]
+        if not _is_blank(value):
+            return value
+    return None
+
+
+def _rvtools_skipped(positions: Mapping[str, list[int]], value_of: Callable[[str], Any]) -> bool:
+    return any(positions.get(name) and _is_flag_set(value_of(name)) for name in _SKIP_FIELDS)
+
+
+def _rvtools_server(
+    row_number: int,
+    collector: _Collector,
+    columns: RvToolsColumns,
+    value_of: Callable[[str], Any],
+    *,
+    decimal_comma: bool = False,
+) -> Server | None:
+    """One vInfo row as a Server, or None after recording its errors. Shared by xlsx and CSV."""
+    amount = partial(_required_decimal, decimal_comma=decimal_comma)
+    values = _collect(
+        row_number,
+        collector,
+        [
+            ("name", _required_text, value_of("name")),
+            ("os", _text, value_of("os")),
+            ("vcpu", partial(_vcpu, decimal_comma=decimal_comma), value_of("vcpu")),
+            (
+                "memory",
+                amount,
+                value_of("memory"),
+                MEMORY_GB_MIN,
+                MEMORY_GB_MAX,
+                columns.fields["memory"].divisor,
+            ),
+            (
+                "storage",
+                amount,
+                value_of("storage"),
+                STORAGE_GB_MIN,
+                STORAGE_GB_MAX,
+                columns.fields["storage"].divisor,
+            ),
+        ],
+    )
+    if values is None:
+        return None
+    in_use: float | None = None
+    if "storage_in_use" in columns.fields:
+        try:
+            in_use = float(
+                amount(
+                    value_of("storage_in_use"),
+                    STORAGE_GB_MIN,
+                    STORAGE_GB_MAX,
+                    columns.fields["storage_in_use"].divisor,
+                )
+            )
+        except _BadCellError:
+            in_use = None  # optional and not costed: unknown, never a row error
+    return Server(
+        name=values["name"],
+        os=values["os"],
+        vcpu=values["vcpu"],
+        memory_gb=float(values["memory"]),
+        storage_gb=float(values["storage"]),
+        cpu_utilisation_pct=None,
+        memory_utilisation_pct=None,
+        environment=Environment.UNSPECIFIED,
+        storage_in_use_gb=in_use,
+    )
+
+
 def _parse_xlsx(
     raw: object, columns: RvToolsColumns, on_progress: Callable[[], None] | None
 ) -> ParseResult:
@@ -673,7 +907,7 @@ def _parse_xlsx(
         return _file_error("not_an_xlsx")
     if not _xlsx_safety.xml_defence_active():
         return _file_error("unsafe_configuration")
-    problem = _xlsx_safety.inspect_archive(data, max_row_number=MAX_SCAN_ROWS + 1)
+    problem = _xlsx_safety.inspect_archive(data)
     if problem is not None:
         return _file_error(problem)
     _tick(on_progress)
@@ -687,7 +921,21 @@ def _parse_xlsx(
     try:
         if VINFO_SHEET not in workbook.sheetnames:
             return _file_error("sheet_not_found")
-        return _read_vinfo(workbook[VINFO_SHEET], columns, on_progress)
+        sheet = workbook[VINFO_SHEET]
+        # The row limit binds only the sheet we read: the other tabs of a full RVTools export
+        # (vPartition, vDisk, vNetwork, vFileInfo) can legitimately be longer. The part name is
+        # the one openpyxl resolved for this sheet (a private attribute of the pinned openpyxl;
+        # if it is ever missing, the parse fails closed).
+        part = getattr(sheet, "_worksheet_path", None)
+        if not isinstance(part, str):
+            return _file_error("unreadable_file")
+        problem = _xlsx_safety.scan_worksheet_rows(data, part, MAX_SCAN_ROWS + 1)
+        if problem is not None:
+            return _file_error(problem)
+        result, joins = _read_vinfo(sheet, columns, on_progress)
+        if result.file_error is not None or not result.servers:
+            return result
+        return _with_utilisation(data, workbook, result, joins, on_progress)
     except _ParseInterruptedError:
         raise
     except Exception as error:  # noqa: BLE001
@@ -696,37 +944,60 @@ def _parse_xlsx(
         workbook.close()
 
 
+@dataclass(frozen=True, slots=True)
+class _JoinKeys:
+    """How one parsed vInfo server can be found in the vCPU and vMemory tabs."""
+
+    name: str | None
+    vm_id: str | None
+    sdk_uuid: str | None
+    powered_on: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _VinfoJoins:
+    keys: tuple[_JoinKeys, ...]
+    name_counts: Mapping[str, int]
+    has_vm_id: bool
+    has_sdk_uuid: bool
+    has_powerstate: bool
+
+
+_NO_JOINS = _VinfoJoins((), {}, False, False, False)
+
+
+def _key_text(value: object) -> str | None:
+    """A join key: validated text or None. Never raises and never fails a row."""
+    try:
+        text = _text(value) if isinstance(value, str) else None
+    except _BadCellError:
+        return None
+    return text or None
+
+
 def _read_vinfo(
     sheet: Any, columns: RvToolsColumns, on_progress: Callable[[], None] | None
-) -> ParseResult:
+) -> tuple[ParseResult, _VinfoJoins]:
     header_rows = list(sheet.iter_rows(min_row=1, max_row=1, max_col=MAX_XLSX_COLUMNS + 1))
     header_cells = list(header_rows[0]) if header_rows else []
     for cell in header_cells:
         if getattr(cell, "data_type", None) == "f":
-            return _file_error("formulas_not_allowed")
+            return _no_joins(_file_error("formulas_not_allowed"))
     header = [_normalise_header(_cell_value(cell)) for cell in header_cells]
     width = max((i + 1 for i, text in enumerate(header) if text), default=0)
     if width == 0:
-        return _file_error("empty_file")
+        return _no_joins(_file_error("empty_file"))
     if width > MAX_XLSX_COLUMNS:
-        return _file_error("too_many_columns", cells_visited=width)
+        return _no_joins(_file_error("too_many_columns", cells_visited=width))
     header = header[:width]
     visited = width
 
-    positions: dict[str, list[int]] = {}
-    for name, spec in columns.fields.items():
-        found: list[int] = []
-        for alias in spec.aliases:
-            normalised = _normalise_header(alias)
-            if header.count(normalised) > 1:
-                # Same as the CSV parser: an ambiguous header is rejected, never guessed.
-                return _file_error("duplicate_columns", cells_visited=visited)
-            if normalised in header:
-                found.append(header.index(normalised))
-        positions[name] = found
+    positions = _rvtools_positions(header, columns)
+    if positions is None:
+        return _no_joins(_file_error("duplicate_columns", cells_visited=visited))
     missing = [name for name in columns.required_fields if not positions[name]]
     if missing:
-        return _header_error(columns, missing, visited)
+        return _no_joins(_header_error(columns, missing, visited))
 
     # Only the columns in use are read: from the first to the last of them. openpyxl still has
     # to parse the XML in between, but it no longer builds cell objects for the columns outside
@@ -736,31 +1007,28 @@ def _read_vinfo(
     first_index = min(used)
     window_width = max(used) - first_index + 1
 
-    def first_value(row: Sequence[Any], name: str) -> Any:
-        for index in positions[name]:
-            value = row[index - first_index]
-            if not _is_blank(value):
-                return value
-        return None
-
     collector = _Collector()
     servers: list[Server] = []
+    keys: list[_JoinKeys] = []
+    name_counts: Counter[str] = Counter()
     rows_read = skipped = non_blank = 0
     pending_blank_rows = pending_blank_cells = 0
-    memory_div = columns.fields["memory"].divisor
-    storage_div = columns.fields["storage"].divisor
 
-    # An explicit row window means the declared <dimension> is never trusted. The archive scan has
-    # already rejected any sheet with rows beyond this window. Blank rows are only counted once a
-    # later row has content, so trailing padding does not distort the visit count.
+    # An explicit row window means the declared <dimension> is never trusted. It reaches one row
+    # past the limit: openpyxl yields that row (real or padding) only if the sheet has a row at or
+    # beyond it, so reaching it means the sheet is too long. This repeats the archive-level row
+    # scan from inside the reader. Blank rows are only counted once a later row has content, so
+    # trailing padding does not distort the visit count.
     window = sheet.iter_rows(
         min_row=2,
-        max_row=MAX_SCAN_ROWS + 1,
+        max_row=MAX_SCAN_ROWS + 2,
         min_col=first_index + 1,
         max_col=first_index + window_width,
         values_only=True,
     )
     for row_number, row in enumerate(window, start=2):
+        if row_number > MAX_SCAN_ROWS + 1:
+            return _no_joins(_file_error("too_many_rows", cells_visited=visited))
         if row_number % PROGRESS_EVERY_ROWS == 0:
             _tick(on_progress)
         if all(_is_blank(value) for value in row):
@@ -773,58 +1041,40 @@ def _read_vinfo(
         skipped += pending_blank_rows
         pending_blank_rows = pending_blank_cells = 0
         if visited > MAX_CELLS_VISITED:
-            return _file_error("too_many_cells", cells_visited=visited)
+            return _no_joins(_file_error("too_many_cells", cells_visited=visited))
 
         non_blank += 1
         if non_blank > MAX_ROWS:
-            return _file_error("too_many_rows", cells_visited=visited)
-        if "template" in positions and _is_template(first_value(row, "template")):
+            return _no_joins(_file_error("too_many_rows", cells_visited=visited))
+
+        def value_of(name: str, source: Sequence[Any] = row) -> Any:
+            return _first_value(source, positions[name], first_index)
+
+        # Every row's name counts, skipped ones too: a template that shares a VM's name makes
+        # that name ambiguous in the other tabs.
+        row_name = _key_text(value_of("name"))
+        if row_name is not None:
+            name_counts[row_name] += 1
+        if _rvtools_skipped(positions, value_of):
             skipped += 1
             continue
         rows_read += 1
-
-        values = _collect(
-            row_number,
-            collector,
-            [
-                ("name", _required_text, first_value(row, "name")),
-                ("os", _text, first_value(row, "os")),
-                ("vcpu", _vcpu, first_value(row, "vcpu")),
-                (
-                    "memory",
-                    _required_decimal,
-                    first_value(row, "memory"),
-                    MEMORY_GB_MIN,
-                    MEMORY_GB_MAX,
-                    memory_div,
-                ),
-                (
-                    "storage",
-                    _required_decimal,
-                    first_value(row, "storage"),
-                    STORAGE_GB_MIN,
-                    STORAGE_GB_MAX,
-                    storage_div,
-                ),
-            ],
-        )
-        if values is not None:
-            servers.append(
-                Server(
-                    name=values["name"],
-                    os=values["os"],
-                    vcpu=values["vcpu"],
-                    memory_gb=float(values["memory"]),
-                    storage_gb=float(values["storage"]),
-                    cpu_utilisation_pct=None,
-                    memory_utilisation_pct=None,
-                    environment=Environment.UNSPECIFIED,
+        server = _rvtools_server(row_number, collector, columns, value_of)
+        if server is not None:
+            servers.append(server)
+            power = value_of("powerstate") if positions.get("powerstate") else None
+            keys.append(
+                _JoinKeys(
+                    name=server.name,
+                    vm_id=_key_text(value_of("vm_id")) if positions.get("vm_id") else None,
+                    sdk_uuid=_key_text(value_of("sdk_uuid")) if positions.get("sdk_uuid") else None,
+                    powered_on=isinstance(power, str) and power.strip().casefold() == "poweredon",
                 )
             )
 
     if rows_read == 0 and not collector.errors:
-        return _file_error("no_data_rows", cells_visited=visited, skipped_rows=skipped)
-    return ParseResult(
+        return _no_joins(_file_error("no_data_rows", cells_visited=visited, skipped_rows=skipped))
+    result = ParseResult(
         servers=tuple(servers),
         errors=tuple(collector.errors),
         rows_read=rows_read,
@@ -832,6 +1082,247 @@ def _read_vinfo(
         cells_visited=visited,
         errors_truncated=collector.truncated,
     )
+    joins = _VinfoJoins(
+        keys=tuple(keys),
+        name_counts=dict(name_counts),
+        has_vm_id=bool(positions.get("vm_id")),
+        has_sdk_uuid=bool(positions.get("sdk_uuid")),
+        has_powerstate=bool(positions.get("powerstate")),
+    )
+    return result, joins
+
+
+def _no_joins(result: ParseResult) -> tuple[ParseResult, _VinfoJoins]:
+    return result, _NO_JOINS
+
+
+# ---------------------------------------------------------------------------
+# Utilisation from the vCPU and vMemory tabs
+# ---------------------------------------------------------------------------
+
+VCPU_SHEET = "vCPU"
+VMEMORY_SHEET = "vMemory"
+# Field -> accepted headers, per tab. "Max" and "Overall" are MHz; "Size MiB" and "Consumed"
+# are MiB. Consumed (host memory backing the guest) is used rather than Active (a sampled
+# working-set estimate that is often far below what the guest needs): undersizing memory is
+# an outage, oversizing a cost, so the conservative figure is the default.
+_VCPU_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "name": ("VM",),
+    "max": ("Max",),
+    "overall": ("Overall",),
+    "vm_id": ("VM ID",),
+    "sdk_uuid": ("VI SDK UUID",),
+}
+_VMEMORY_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "name": ("VM",),
+    "size": ("Size MiB", "Size MB"),
+    "consumed": ("Consumed", "Consumed MiB", "Consumed MB"),
+    "vm_id": ("VM ID",),
+    "sdk_uuid": ("VI SDK UUID",),
+}
+_PERCENT_STEP = Decimal("0.01")
+_HUNDRED = Decimal(100)
+
+_Key = tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Lookup:
+    """The rows of an optional tab as {field: raw value}, and which fields it has."""
+
+    rows: tuple[Mapping[str, Any], ...]
+    fields: frozenset[str]
+
+
+def _read_lookup_sheet(
+    data: bytes,
+    workbook: Any,
+    title: str,
+    fields: Mapping[str, tuple[str, ...]],
+    required: tuple[str, ...],
+    on_progress: Callable[[], None] | None,
+) -> _Lookup | ParseResult | None:
+    """The tab's rows, None when it cannot be used, or a ParseResult with a file error when it
+    breaks a limit.
+
+    A missing tab, missing columns or an ambiguous header only mean no utilisation. The limits
+    are those of vInfo (row scan, columns, rows, its own MAX_CELLS_VISITED budget), and breaking
+    one rejects the file: the tab has one row per VM, as vInfo does.
+    """
+    if title not in workbook.sheetnames:
+        return None
+    sheet = workbook[title]
+    part = getattr(sheet, "_worksheet_path", None)
+    if not isinstance(part, str):
+        return _file_error("unreadable_file")
+    problem = _xlsx_safety.scan_worksheet_rows(data, part, MAX_SCAN_ROWS + 1)
+    if problem is not None:
+        return _file_error(problem)
+
+    header_rows = list(sheet.iter_rows(min_row=1, max_row=1, max_col=MAX_XLSX_COLUMNS + 1))
+    header = [_normalise_header(_cell_value(c)) for c in (header_rows[0] if header_rows else ())]
+    width = max((i + 1 for i, text in enumerate(header) if text), default=0)
+    if width > MAX_XLSX_COLUMNS:
+        return _file_error("too_many_columns", cells_visited=width)
+    header = header[:width]
+    positions: dict[str, list[int]] = {}
+    for name, aliases in fields.items():
+        found: list[int] = []
+        for alias in aliases:
+            normalised = _normalise_header(alias)
+            if header.count(normalised) > 1:
+                return None
+            if normalised in header:
+                found.append(header.index(normalised))
+        positions[name] = found
+    if any(not positions[name] for name in required):
+        return None
+
+    used = [index for indexes in positions.values() for index in indexes]
+    first_index = min(used)
+    window = sheet.iter_rows(
+        min_row=2,
+        max_row=MAX_SCAN_ROWS + 2,
+        min_col=first_index + 1,
+        max_col=max(used) + 1,
+        values_only=True,
+    )
+    rows: list[dict[str, Any]] = []
+    visited = width
+    pending_blank_cells = non_blank = 0
+    for row_number, row in enumerate(window, start=2):
+        if row_number > MAX_SCAN_ROWS + 1:
+            return _file_error("too_many_rows")
+        if row_number % PROGRESS_EVERY_ROWS == 0:
+            _tick(on_progress)
+        if all(_is_blank(value) for value in row):
+            pending_blank_cells += width
+            continue
+        visited += pending_blank_cells + width
+        pending_blank_cells = 0
+        if visited > MAX_CELLS_VISITED:
+            return _file_error("too_many_cells", cells_visited=visited)
+        non_blank += 1
+        if non_blank > MAX_ROWS:
+            return _file_error("too_many_rows")
+        rows.append(
+            {name: _first_value(row, indexes, first_index) for name, indexes in positions.items()}
+        )
+    return _Lookup(tuple(rows), frozenset(name for name, indexes in positions.items() if indexes))
+
+
+def _percent(part: object, whole: object) -> float | None:
+    """part / whole as a percentage capped at 100, rounded up to 0.01, or None if either value
+    is not a valid non-negative number or whole is zero."""
+    try:
+        numerator = _decimal(part)
+        denominator = _decimal(whole)
+    except _BadCellError:
+        return None
+    try:
+        if denominator <= 0:
+            return None
+        value = min(numerator * _HUNDRED / denominator, _HUNDRED)
+        return float(value.quantize(_PERCENT_STEP, rounding=ROUND_CEILING))
+    except (InvalidOperation, OverflowError):
+        return None
+
+
+def _lookup_index(
+    lookup: _Lookup, joins: _VinfoJoins
+) -> tuple[Callable[[_JoinKeys], _Key | None], dict[_Key, Mapping[str, Any]]]:
+    """Index the tab by VM ID (and VI SDK UUID when both tabs have it) if both tabs have VM ID,
+    otherwise by name. A key that appears more than once is dropped, never guessed."""
+    by_id = joins.has_vm_id and "vm_id" in lookup.fields
+    with_sdk = by_id and joins.has_sdk_uuid and "sdk_uuid" in lookup.fields
+
+    def row_key(row: Mapping[str, Any]) -> _Key | None:
+        if by_id:
+            vm_id = _key_text(row["vm_id"])
+            sdk = _key_text(row["sdk_uuid"]) if with_sdk else ""
+            return None if vm_id is None or sdk is None else (vm_id, sdk)
+        name = _key_text(row["name"])
+        return None if name is None else (name,)
+
+    def server_key(keys: _JoinKeys) -> _Key | None:
+        if by_id:
+            sdk = keys.sdk_uuid if with_sdk else ""
+            return None if keys.vm_id is None or sdk is None else (keys.vm_id, sdk)
+        if keys.name is None or joins.name_counts.get(keys.name, 0) != 1:
+            return None
+        return (keys.name,)
+
+    counts: Counter[_Key] = Counter()
+    index: dict[_Key, Mapping[str, Any]] = {}
+    for row in lookup.rows:
+        key = row_key(row)
+        if key is not None:
+            counts[key] += 1
+            index[key] = row
+    return server_key, {key: row for key, row in index.items() if counts[key] == 1}
+
+
+def _with_utilisation(
+    data: bytes,
+    workbook: Any,
+    result: ParseResult,
+    joins: _VinfoJoins,
+    on_progress: Callable[[], None] | None,
+) -> ParseResult:
+    """Attach CPU and memory utilisation from the vCPU and vMemory tabs to powered-on servers.
+
+    A powered-off or suspended VM reads zero, which would size it down to the floor, so it gets
+    none; so does every server when vInfo has no Powerstate column. A bad value leaves that one
+    figure unknown and never fails the file.
+    """
+    if not joins.has_powerstate:
+        return result
+    figures: list[dict[str, float]] = [{} for _ in result.servers]
+    tabs = (
+        (VCPU_SHEET, _VCPU_FIELDS, ("name", "max", "overall"), "cpu", "overall", "max"),
+        (
+            VMEMORY_SHEET,
+            _VMEMORY_FIELDS,
+            ("name", "size", "consumed"),
+            "memory",
+            "consumed",
+            "size",
+        ),
+    )
+    for title, fields, required, figure, part_field, whole_field in tabs:
+        lookup = _read_lookup_sheet(data, workbook, title, fields, required, on_progress)
+        if isinstance(lookup, ParseResult):
+            return lookup
+        if lookup is None or not lookup.rows:
+            continue
+        server_key, index = _lookup_index(lookup, joins)
+        for position, keys in enumerate(joins.keys):
+            if not keys.powered_on:
+                continue
+            key = server_key(keys)
+            row = index.get(key) if key is not None else None
+            if row is None:
+                continue
+            value = _percent(row[part_field], row[whole_field])
+            if value is not None:
+                figures[position][figure] = value
+
+    servers: list[Server] = []
+    matched = 0
+    for server, found in zip(result.servers, figures, strict=True):
+        if not found:
+            servers.append(server)
+            continue
+        matched += 1
+        servers.append(
+            replace(
+                server,
+                cpu_utilisation_pct=found.get("cpu"),
+                memory_utilisation_pct=found.get("memory"),
+                utilisation_source=UtilisationSource.RVTOOLS_SNAPSHOT,
+            )
+        )
+    return replace(result, servers=tuple(servers), utilisation_matched=matched)
 
 
 __all__ = [
@@ -845,6 +1336,7 @@ __all__ = [
     "RowError",
     "RvToolsColumns",
     "Server",
+    "UtilisationSource",
     "load_rvtools_columns",
     "parse_csv",
     "parse_rvtools_xlsx",
