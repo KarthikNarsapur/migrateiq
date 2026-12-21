@@ -10,8 +10,15 @@ vulnerability and [CLAUDE.md](CLAUDE.md) for the engineering rules.
 
 ## Status
 
-Repository foundation only: CI skeleton, governance files and the Terraform
-bootstrap. Application code is not added yet.
+Pilot (Phase 0, on-premises to AWS) in development on a single dev account. On
+`main`: the backend (RVTools/CSV parser, sizing, AWS Price List snapshot pricing,
+TCO, PDF and CSV reports, asynchronous processing through SQS, assessment
+deletion), the React frontend with Cognito sign-in and self sign-up, the
+Terraform modules (auth, data, storage, scan, api, alarms, artifacts, web) and
+the dev stack, the deploy workflow, and the FTR evidence pack in `docs/ftr/`.
+Dev deploys from `main` through GitHub Actions; the end-to-end runbook
+(`docs/runbooks/e2e-dev.md`) has been run against dev only in part (see
+`docs/ftr/gaps.md`, G-PEND-4). Not production ready: see `docs/ftr/gaps.md`.
 
 ## Stack
 
@@ -29,11 +36,11 @@ bootstrap. Application code is not added yet.
 ```
 .github/            CI workflows, CODEOWNERS, Dependabot, hash-pinned CI tool requirements
 infra/bootstrap/    State bucket, state KMS key, GitHub OIDC provider and roles (applied once, by a human)
-infra/modules/      Reusable Terraform modules (planned)
-infra/envs/         dev and prod stacks (planned)
-backend/            Lambda handlers, core logic, common code, tests (planned)
-frontend/           React application (planned)
-docs/               Design and compliance documents (planned)
+infra/modules/      Reusable Terraform modules (auth, data, storage, scan, api, alarms, artifacts, web)
+infra/envs/         The dev stack (no prod stack yet)
+backend/            Lambda handlers, services, core logic, common code, tests
+frontend/           React application
+docs/               Design documents, runbooks and the FTR evidence pack
 ```
 
 ## Commands
