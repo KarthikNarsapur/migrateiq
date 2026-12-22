@@ -6,7 +6,8 @@ Written by the collector (`collector/migrateiq_collect.py`) and read by
 
 One UTF-8 JSON object per AWS account, file name `migrateiq-aws-inventory.json`, at most 10 MiB.
 **Every field below is required and no other field is allowed.** "or null" is written where a value can be
-missing. Numbers are JSON numbers and never NaN or infinite. **Money and usage are decimal strings**, such as
+missing. Numbers are JSON numbers and never NaN or infinite. Text never contains control or invisible
+format characters: the collector removes them, and the reader refuses a file that has one. **Money and usage are decimal strings**, such as
 `"9.3049"` or `"-13.18"`, never exponents: at most 12 digits before and 10 after the point. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 
 ## Top level
@@ -54,7 +55,7 @@ enabled Region appears. Savings Plans belong to the whole account: if they canno
 
 **Usage object**, in percent from 0 to 100: `hours` (hours with data, 1 to 336: the last 14 days), `average` (mean
 of the hourly averages), `p95` (95th percentile, nearest rank, of the hourly maximums), `maximum`.
-Null when there is no data. The reader decides whether the hours are enough.
+The collector lowers anything above 100 to 100. Null when there is no data. The reader decides whether the hours are enough.
 
 ## `disks[]` (EBS volumes)
 
@@ -103,7 +104,7 @@ Plan type, or instance type or database class), `product` (platform or engine, o
 
 - A **line** is `region` (as Cost Explorer gives it, such as `ap-south-1`, `global`, `NoRegion`), `service`,
   `usage_type`, `amortized` (decimal string), `net_amortized` (decimal string or null) and `usage` (decimal string).
-  Lines cover usage and commitment fees, **not** credits, refunds, taxes or separate discount records.
+  Lines may repeat; the reader adds them up. Lines cover usage and commitment fees, **not** credits, refunds, taxes or separate discount records.
 - An **adjustment** is `type` (the Cost Explorer record type, such as `Credit`) and `amount` (decimal string): every record
   type that is not in the lines. Discounts listed here are already inside `net_amortized`, so never subtract them again.
 - `servers_by_payment`: list, at most 5,000, of `region`, `usage_type`, `operation`, `purchase` (the Cost
