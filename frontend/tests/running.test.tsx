@@ -393,6 +393,22 @@ describe("how it ends", () => {
     expect(runningIn()).toEqual(["On-Prem to AWS"]);
   });
 
+  it("503 with several running: waits as long as the service asked, not longer", async () => {
+    await open();
+    await submit("first.csv");
+    await go({ name: "upload" });
+    server.set(id(2), "QUEUED");
+    await submit("second.csv");
+    await go({ name: "upload" });
+    server.set(id(1), 503);
+    await pass(3_000);
+    log = [];
+    await pass(6_900);
+    expect(calls("POST /1/start")).toBe(0);
+    await pass(100);
+    expect(calls("POST /1/start")).toBe(1);
+  });
+
   it("a short network failure does not end it", async () => {
     await open();
     await submit();
@@ -508,6 +524,37 @@ describe("the end of the session", () => {
     log = [];
     await pass(HOUR);
     expect(log).toEqual([]);
+  });
+
+  it("what was under way for the last user does not go on for the next one", async () => {
+    rows = [row(7, "QUEUED", 60_000)];
+    server.set(id(7), "QUEUED");
+    held = [];
+    await open(); // the list is on its way
+    const late = held;
+    held = null;
+    await submit(); // an assessment waits for its next poll
+    expect(late).toHaveLength(1);
+    await go({ name: "upload" });
+    rows = [];
+    act(() => clearSession());
+    act(() => signIn("d.e.f"));
+    await pass();
+    log = [];
+    late.forEach((release) => release());
+    await pass(HOUR);
+    expect(log).toEqual([]);
+    expect(panel()).toBe("");
+  });
+
+  it("another user directly after the first finds an empty form", async () => {
+    await open();
+    const cost = get<HTMLInputElement>("#cost");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "777");
+    act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
+    act(() => signIn("d.e.f"));
+    await pass();
+    expect(get<HTMLInputElement>("#cost").value).toBe("");
   });
 
   it("a late 401 of the last user does not end the new session", async () => {

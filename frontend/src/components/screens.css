@@ -132,7 +132,12 @@
   font-size: var(--mq-font-size-sm);
 }
 
+/* Two lines of a long name are enough to tell it. */
 .app-shell .running-text .running-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   color: var(--mq-color-heading);
   font-size: var(--mq-font-size-md);
   font-weight: var(--mq-font-weight-medium);
