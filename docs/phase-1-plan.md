@@ -15,7 +15,8 @@ anything in this file.
 
 AWS has more than 200 services, so saving rules for all of them cannot come at once. The bill already
 lists every service the customer pays for. We read the bill first, so **the total is complete from the
-first release**, and add advice service by service. A service without advice yet is shown with its real
+first release, for the accounts the export covers** (the management account's export can cover the whole
+organisation; a member account's covers only itself), and add advice service by service. A service without advice yet is shown with its real
 cost and marked "Cost shown, savings not analysed". No figure is guessed.
 
 | Wave | Services with savings advice and move pricing |
@@ -44,8 +45,9 @@ for wave 1. Each stage ships to dev on its own.
 
 ### What the customer uploads
 
-1. **The bill export** (required), monthly, with resource IDs. We give exact steps.
-2. **Compute Optimizer exports** for EC2 and EBS (optional). They add the highest CPU use, and memory use
+1. **The bill export** (required): gzip CSV, monthly totals, with resource IDs. An export can have several
+   files. Parquet is not supported, because reading it needs a compiled dependency (`CLAUDE.md` rule 12).
+2. **Compute Optimizer exports** for EC2, EBS, RDS and idle resources (optional, one set per Region). They add the highest CPU use, and memory use
    where the CloudWatch agent is installed. The export has no plain operating system field and does not
    say which volume belongs to which server, so the bill stays the main source.
 
@@ -58,9 +60,11 @@ Each suggestion shows today's cost, the new cost, the reason and a confidence le
 
 - Servers and databases: a smaller size where measured use allows it, or a newer, cheaper generation.
 - Graviton: shown as an option that needs testing, never in the main total.
-- Disks: `gp2` to `gp3`, and volumes attached to nothing.
+- Disks: `gp2` to `gp3`, from the bill. Volumes attached to nothing need the idle-resources export or a
+  connected account, because the bill does not show attachment.
 - S3: storage classes, where the bill shows enough to judge.
 - Commitments: Savings Plans and Reserved Instances, worked out on the estate **after** right-sizing.
+  They apply hour by hour, so advice from a monthly bill is an estimate and is labelled so.
 
 Rules that keep the figures honest:
 
@@ -86,20 +90,32 @@ This is the most sensitive part of the product, so it comes after the file route
 approval before any code.
 
 - **Read-only role made by the customer** from a template we publish. It lists exact read actions, with no
-  `*` actions. It cannot read S3 objects, database contents or secrets.
+  `*` actions. It cannot read database contents or secrets, and the only S3 objects it can read are the bill
+  export, in the one bucket the customer names. That bill is needed here too: Cost Explorer has costs per
+  resource only for the last 14 days, and only if the customer switched that on.
+- **Actions that can return secrets** (environment variables of Lambda and ECS, user data of servers) are
+  left out where possible. Otherwise those fields are dropped at once, never stored or logged.
 - **No keys or passwords.** We take temporary credentials of at most 15 minutes and never store or log them.
 - **External ID** made by us: random, one per customer and connection, never chosen by the customer. This
   stops one customer from pointing us at another customer's account.
-- **We test the connection both ways.** If the role can also be used without the external ID, we refuse it.
-- The role trusts one specific MigrateIQ role, not our whole account.
+- **We test the connection.** If the role also works without the external ID, or with a random wrong one, we
+  refuse it. The test is repeated before every read.
+- **The customer enters only a 12-digit account ID.** We build the role name ourselves. Our own account is
+  refused in code and by an explicit deny.
+- **Every session carries our own read-only session policy**, so a role with too many permissions still gives
+  us only the reads we need.
+- The role trusts one specific MigrateIQ role, not our whole account. If that role were ever recreated, every
+  connection would break, so it is created in `infra/bootstrap` and the pipeline cannot change it.
 - **A separate function with its own role** does the reading. It can only assume roles with our fixed role
   name, and no other function can. The customer's tenant comes only from the ID token, as everywhere.
 - One read per assessment, started by the customer. No background reading.
 - Disconnecting deletes our record. The customer can also delete the role at any time.
-- Every connection attempt is logged without IDs of resources, and repeated failures raise an alarm.
+- Attempts are limited per customer and logged without account IDs, role names or external IDs. Repeated
+  failures raise an alarm, and the customer sees a generic error.
 
-It needs one change to the permissions boundary (`sts:AssumeRole`, limited to that role name), which the
-owner applies by hand from `infra/bootstrap`, as before.
+It needs one change to the permissions boundary: `sts:AssumeRole` on that role name, **usable only by the
+reading function's role** (a condition on `aws:PrincipalArn`, as for the scan role) and denied for our own
+account. The owner applies it by hand from `infra/bootstrap`, as before.
 
 The customer pays AWS 0.01 USD for each Cost Explorer request. A cap per assessment keeps this small, and
 the page says so before they connect.
@@ -109,8 +125,8 @@ the page says so before they connect.
 A bill holds account IDs, resource names and tags, so it is more sensitive than a server list.
 
 - Same path as today: tenant-only storage, encryption, malware scan before reading, short links.
-- Only the columns we use are kept. Tags are not stored unless the customer chooses to group by one.
-- Same retention as today (30 days) and the same delete button.
+- Only the columns we use are kept, and the uploaded bill is deleted once it has been read. Tags are not stored unless the customer chooses to group by one.
+- Results have the same retention as today (30 days) and the same delete button.
 - Compressed files are a new risk. Unpacked size and ratio are capped, as for `.xlsx`.
 - Upload and row limits are set from a real bill, because the 10 MiB and 5,000-row limits are too small.
   Large files are read as a stream.
@@ -134,6 +150,9 @@ The limit is 15 USD a month for dev. Expected change, to be measured in stage 1:
 | 4 | Security design of section 6 and the boundary change | Before stage 4 | Separate review |
 | 5 | A larger real bill from a pilot customer, with their permission | Stage 6 | Ask early |
 | 6 | Savings Plans advice: show 1-year no-upfront first, 3-year as an option | Stage 3 | Yes |
+| 7 | Monthly or hourly bill export | Stage 1 | Monthly: far smaller files. Hourly can come later for exact Savings Plans advice |
+| 8 | One account, or the whole organisation in one report | Stage 1 | Both, from the management account's export |
+| 9 | Delete the uploaded bill right after reading it | Stage 1 | Yes. A failed run then needs a new upload |
 
 ## 10. Risks
 
@@ -143,5 +162,5 @@ The limit is 15 USD a month for dev. Expected change, to be measured in stage 1:
   report for the whole company, move comparisons, and honest totals after discounts.
 - **Private prices.** Customers with a negotiated discount pay less than list. The bill shows what they pay,
   but prices at the target or after a change are estimates, and are labelled so.
-- **Phase-0 is closed with one check open** (T5-12). A mismatch there comes first, because Phase-1 uses the
-  same pricing code.
+- **Phase-0 is closed with one check open** (T5-12). A mismatch reopens Phase-0 and
+  comes first, because Phase-1 uses the same pricing code.
