@@ -223,9 +223,15 @@ resource "aws_api_gateway_model" "start_request" {
     title                = "StartRequest"
     type                 = "object"
     additionalProperties = false
-    required             = ["current_monthly_cost"]
+    required             = ["current_monthly_cost", "region"]
     properties = {
       current_monthly_cost = {
+        type      = "string"
+        minLength = 1
+        maxLength = 32
+      }
+      # The Lambda checks it against the Regions it has prices for.
+      region = {
         type      = "string"
         minLength = 1
         maxLength = 32

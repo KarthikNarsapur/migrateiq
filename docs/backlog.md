@@ -28,7 +28,7 @@ Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-22 by the orch
 
 ## Human only
 - H1 done: PR #27 merged and `infra/bootstrap/apply.sh` run (latest apply after #49, second plan no changes).
-- H2 done for the 2026-12-18 snapshot (#40). It is refused from 2027-01-22: refresh it by 2027-01-15.
+- H2 done for the 2026-12-18 snapshot (#40). Replaced by the regional snapshots of 2026-12-22 (T5-13); the next refresh is T5-14.
 - H3 Supply a sanitised RVTools export.
 - H4 done 2026-12-21.
 - H5 CloudThat decisions: retention (30 days default), upload expiry (7 days), quotas, company accounts.
@@ -70,7 +70,9 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-8 | Security testing of the pilot on dev (2026-12-22, `docs/ftr/evidence/security-2026-12-22.md`): run, including the access token check (2.5); what was not tested is listed there; no access-control, tenant or upload failure; three low findings: the owner accepted G-HOST-7 and asked for G-API-6 and G-ENC-6 to be fixed | done: both fixes checked on dev | - |
 | T5-9 | Reports: assumptions and the disclaimer were cut at 256 characters, PDF headings and operating systems shortened to "..." | done, live once this change deploys | this change |
 | T5-10 | Accuracy check in place of a real export: today's AWS price list against all 683 types in the snapshot (no difference), and a made-up 594-row export against a separate calculation (575 servers: 569 equal to the cent, 5 differ because `x1e` is excluded on purpose, 1 because `u-6tb1` is missing). Found and fixed: vCLS VMs and unreadable entries rejected the whole file | done, deployed; the owner's own check is T5-12 | #76 |
-| T5-11 | Read the `u-*tb1` names in `scripts/build_price_snapshot.py` | open; do it with the refresh due by 2027-01-15 | - |
+| T5-11 | Read the `u-*tb1` names in `scripts/build_price_snapshot.py` | done with T5-13 | this change |
 | T5-12 | Owner's check: upload the 5-server file on dev (expected total 1,070.14 USD, 4 rows left out) and compare the 5 servers with the AWS Pricing Calculator | open, owner, planned for 2026-12-23; a mismatch reopens Phase-0 | - |
+| T5-13 | The user chooses the AWS Region for prices before starting an assessment (missed in the Phase-0 scope; owner request): 35 regional snapshots built from the public AWS price list, region on the page and in both reports | done once this change deploys | this change |
+| T5-14 | Refresh all regional snapshots monthly with `scripts/build_price_snapshot.py` (no AWS credentials needed). The ones of 2026-12-22 are refused from 2027-01-26 | open; next by 2027-01-19 | - |
 
 Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). First decision it needs: which inventory tool to support for AWS, Azure and GCP.
