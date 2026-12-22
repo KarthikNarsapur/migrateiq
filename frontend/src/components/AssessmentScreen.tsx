@@ -3,9 +3,9 @@ import type { AppConfig } from "../config";
 import { deleteAssessment } from "../api/assessments";
 import { AlertIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
 import { isRegionCode } from "../regions";
-import { awsFileProblem } from "../messages";
+import { awsFileProblem, unknownFileProblem } from "../messages";
 import { runningText, stageOf, stagesOf, STATUS_TEXT } from "../tracker/progress";
-import type { AssessmentTracker, OptionId, TrackedAssessment } from "../tracker/tracker";
+import { kindKnown, type AssessmentTracker, type OptionId, type TrackedAssessment } from "../tracker/tracker";
 import { normaliseMonthlyCost } from "../upload/guard";
 import { AwsResultsView } from "./AwsResultsView";
 import { ErrorNotice } from "./ErrorNotice";
@@ -110,6 +110,14 @@ export function AssessmentScreen({
   const phase = assessment?.phase ?? "idle";
   const state = assessment?.state ?? null;
   const settled = phase === "settled" ? state : null;
+  const fileProblem =
+    settled?.status !== "INVALID" || assessment === undefined
+      ? null
+      : isAws
+        ? awsFileProblem(settled.errors[0] ?? "")
+        : kindKnown(assessment)
+          ? null
+          : unknownFileProblem(settled.errors[0] ?? "");
   const needsCost = phase === "needs_cost";
   const running = assessment?.running === true;
   const busy = running || phase === "polling" || phase === "idle" || (phase === "settled" && state === null);
@@ -210,8 +218,8 @@ export function AssessmentScreen({
               )}
             </>
           )}
-          {isAws && settled?.status === "INVALID" && <p>{awsFileProblem(settled.errors[0] ?? "")}</p>}
-          {!isAws && settled?.status === "INVALID" && settled.errors.length > 0 && (
+          {fileProblem !== null && <p>{fileProblem}</p>}
+          {fileProblem === null && settled?.status === "INVALID" && settled.errors.length > 0 && (
             <details className="problems">
               <summary>Problems found ({settled.errors.length})</summary>
               <ul>

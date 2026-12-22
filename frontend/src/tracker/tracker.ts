@@ -126,6 +126,9 @@ interface Entry {
   told: boolean;
 }
 
+/** An address does not say what its assessment is. The list says it, together with the file name. */
+export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !== null;
+
 const EMPTY: TrackerSnapshot = { assessments: [], notices: [], failedUploads: new Set() };
 
 export class AssessmentTracker {
@@ -134,6 +137,8 @@ export class AssessmentTracker {
   private snapshot: TrackerSnapshot = EMPTY;
   /** The assessments whose page is shown. A count: a page can be mounted before the last one is gone. */
   private readonly watching = new Map<string, number>();
+  /** What the lists said each assessment is, also of those that are not followed. */
+  private readonly listed = new Map<string, Pick<TrackedAssessment, "option" | "fileName">>();
   private readonly listeners = new Set<() => void>();
   private failedUploads: ReadonlySet<string> = new Set();
   private nextKey = 0;
@@ -187,6 +192,7 @@ export class AssessmentTracker {
     if (this.resumeTimer !== null) clearTimeout(this.resumeTimer);
     this.resumeTimer = null;
     this.watching.clear();
+    this.listed.clear();
     this.first = null;
     this.publish();
   }
@@ -253,7 +259,7 @@ export class AssessmentTracker {
 
   /** An assessment's page is shown: keep its state up to date until the returned function is called. */
   watch(option: OptionId, assessmentId: string): () => void {
-    const entry = this.find(assessmentId) ?? this.add({ option, assessmentId });
+    const entry = this.find(assessmentId) ?? this.add({ option, assessmentId, ...this.listed.get(assessmentId) });
     this.watching.set(assessmentId, (this.watching.get(assessmentId) ?? 0) + 1);
     this.withdraw(assessmentId);
     entry.told = false;
@@ -383,9 +389,9 @@ export class AssessmentTracker {
     for (const row of rows) {
       const { assessmentId, fileName, status } = row;
       const option: OptionId = row.kind === "aws_account" ? "aws-to-aws" : "on-prem-to-aws";
+      this.listed.set(assessmentId, { option, fileName });
       const known = this.find(assessmentId);
-      // Its page was opened by a link: the address does not say what it is.
-      if (known !== undefined && known.view.fileName === null) this.set(known, { fileName, option });
+      if (known !== undefined && !kindKnown(known.view)) this.set(known, { fileName, option });
       if (status !== "PENDING" && status !== "QUEUED") {
         // Ended elsewhere, while nothing was asked here.
         if (known?.view.tracked === true && known.live === null && known.view.final === null && !this.shown(known)) {
@@ -456,7 +462,18 @@ export class AssessmentTracker {
     const run = async (): Promise<PollOutcome> => {
       if (delayMs > 0) await this.wait(entry, signal, () => (this.shown(entry) ? 0 : delayMs));
       const input = final === null ? entry.input : null;
-      return pollAssessment(this.config, assessmentId, input, (next) => this.answered(entry, next), signal, deps);
+      const outcome = await pollAssessment(
+        this.config,
+        assessmentId,
+        input,
+        (next) => this.answered(entry, next),
+        signal,
+        deps,
+      );
+      // What it needs depends on its kind, which only the list says. Without the list there is no guess:
+      // this fails like any other question, and can be tried again.
+      if (outcome.kind === "needs_cost" && !kindKnown(entry.view)) await this.history(signal, false);
+      return outcome;
     };
     run().then(
       (outcome) => {

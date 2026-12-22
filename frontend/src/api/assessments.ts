@@ -401,7 +401,9 @@ export interface History {
 
 function historyRow(value: unknown): HistoryRow | null {
   if (!isRecord(value)) return null;
-  const { assessment_id: id, file_name: name, created_at: createdAt, status, servers_total: servers, kind } = value;
+  const { assessment_id: id, file_name: name, created_at: createdAt, status, servers_total: servers } = value;
+  // A backend from before AWS account assessments does not say it, and has server lists only.
+  const { kind = "servers" } = value;
   if (typeof id !== "string" || !UUID.test(id) || !isUtcTimestamp(createdAt) || !STATUSES.has(status)) return null;
   if (kind !== "servers" && kind !== "aws_account") return null;
   // Counted in code points, as the backend does.

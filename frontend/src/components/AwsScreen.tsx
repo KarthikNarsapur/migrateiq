@@ -291,14 +291,15 @@ export function AwsScreen({
             />
             <h3>What it does not read</h3>
             <p>
-              Passwords, the contents of files or databases, environment variables, server start-up
-              scripts (user data), or tags other than Name. IP addresses are not written to the file,
-              and account IDs are replaced. DocumentDB and Neptune appear in the costs only.
+              Passwords, the contents of files or databases, environment variables, or server
+              start-up scripts (user data). IP addresses and tags other than Name are not written to the
+              file, and account IDs are replaced. DocumentDB and Neptune appear in the costs only.
             </p>
             <p className="scan-note">
               <ScanIcon className="icon icon-sm" />
               Your file is scanned for malware before it is read. The uploaded file is not kept: it is
-              removed within a few days.
+              usually gone within 2 days after the assessment has ended, and otherwise within about 9 days
+              after the upload.
             </p>
           </section>
           <section className="lp-card" aria-labelledby="explorer-heading">

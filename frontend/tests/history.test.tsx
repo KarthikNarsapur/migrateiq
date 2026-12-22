@@ -84,13 +84,19 @@ describe("parseHistory", () => {
     ["a fractional count", item(2, { servers_total: 1.5 })],
     ["a count as text", item(2, { servers_total: "42" })],
     ["no count field", item(2, { servers_total: undefined })],
-    ["of no kind", item(2, { kind: undefined })],
+    ["of a kind that is null", item(2, { kind: null })],
     ["of an unknown kind", item(2, { kind: "aws" })],
     ["a count on a failed assessment", item(2, { status: "FAILED" })],
   ])("leaves out and counts a row that is %s", (_label, bad) => {
     const history = parseHistory(body([item(1), bad, item(3)]));
     expect(history.rows.map((row) => row.assessmentId)).toEqual([id(1), id(3)]);
     expect(history.skipped).toBe(1);
+  });
+
+  it("takes a row without a kind for a server list: the backend may be older than the site", () => {
+    const history = parseHistory(body([item(1, { kind: undefined }), item(2, { kind: "aws_account" })]));
+    expect(history.rows.map((row) => row.kind)).toEqual(["servers", "aws_account"]);
+    expect(history.skipped).toBe(0);
   });
 
   it("counts a file name in characters, not UTF-16 units", () => {
@@ -268,6 +274,7 @@ describe("the history page", () => {
     expect(main(view)).toContain("New assessment");
     if (status === "PENDING") {
       expect(main(view)).toContain("Not started yet.");
+      expect(calls).toHaveLength(1); // the list has said what it is
       expect(main(view)).not.toContain("Waiting for the malware scan");
     }
   });
@@ -464,7 +471,7 @@ describe("an assessment opened from the history while its file is still uploadin
 describe("starting one that was not started", () => {
   async function openPending(): Promise<HTMLElement> {
     const view = render(`/assessments/${id(1)}`);
-    await wait();
+    await answer(0, body([item(1, { status: "PENDING", servers_total: null })]));
     const cost = get<HTMLInputElement>(view, "#resume-cost");
     cost.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "12500");
@@ -475,7 +482,7 @@ describe("starting one that was not started", () => {
 
   it("needs both the cost and the region, and says which is missing", async () => {
     const view = render(`/assessments/${id(1)}`);
-    await wait();
+    await answer(0, body([item(1, { status: "PENDING", servers_total: null })]));
     const before = others.length;
     press(view, "Start");
     await wait();

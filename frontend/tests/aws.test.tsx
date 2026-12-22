@@ -244,14 +244,17 @@ describe("the page", () => {
   let answers: Json[];
   let sent: Array<[string, string, unknown]>;
   let list: unknown[];
+  let listAnswer: (() => Promise<Response>) | null;
   const settle = () => act(() => new Promise((done) => setTimeout(done, 30)));
 
   beforeEach(() => {
     answers = [];
     sent = [];
     list = [];
+    listAnswer = null;
     vi.spyOn(window, "fetch").mockImplementation((input, init) => {
       const url = String(input);
+      if (url === API && listAnswer !== null) return listAnswer();
       if (url === API) return Promise.resolve(jsonResponse(200, { window_days: 7, truncated: false, assessments: list }));
       if (url.startsWith(config.uploadOrigin)) {
         sent.push(["UPLOAD", "", ((init?.body as FormData).get("file") as Blob).type]);
@@ -331,7 +334,8 @@ describe("the page", () => {
       "some are slow",
       "What it does not read",
       "You can still run the script now",
-      "The uploaded file is not kept: it is removed within a few days.",
+      "The uploaded file is not kept: it is usually gone within 2 days after the assessment has ended, and otherwise within about 9 days after the upload.",
+      "IP addresses and tags other than Name are not written to the file",
     ]) {
       expect(copy).toContain(text);
     }
@@ -420,6 +424,61 @@ describe("the page", () => {
     await press(view, "Start");
     expect(sent.at(-1)).toEqual(["POST", `/${ID}/start`, {}]);
     expect(said(view)).toBe("Assessing the inventory…");
+  });
+
+  it("does not guess what an unfinished one is while the list is not there, and asks again on retry", async () => {
+    let fail: (response: Response) => void = () => undefined;
+    listAnswer = () => new Promise((done) => (fail = done));
+    answers = [{ status: "PENDING" }];
+    const view = await open(`/assessments/${ID}`);
+    const form = () => view.querySelector("main form, main input, main select");
+    expect(form()).toBeNull();
+    expect(said(view)).toBe("Loading…");
+    fail(jsonResponse(500, { error: { correlation_id: "abcd-1234-efgh" } }));
+    await settle();
+    expect(form()).toBeNull();
+    expect(view.querySelector("main [role=alert]")?.textContent).toContain("abcd-1234-efgh");
+    listAnswer = null;
+    list = [listed("PENDING")];
+    await press(view, "Try again");
+    expect(view.querySelector("main [role=alert]")).toBeNull();
+    expect(view.querySelector("main input, main select")).toBeNull();
+    answers = [{ status: "QUEUED" }];
+    await press(view, "Start");
+    expect(sent.at(-1)).toEqual(["POST", `/${ID}/start`, {}]);
+  });
+
+  it("asks a server list for its cost and Region once the retried list says what it is", async () => {
+    listAnswer = () => Promise.resolve(jsonResponse(500, {}));
+    answers = [{ status: "PENDING" }];
+    const view = await open(`/assessments/${ID}`);
+    expect(view.querySelector("#resume-cost")).toBeNull();
+    listAnswer = null;
+    list = [{ ...listed("PENDING"), kind: undefined, file_name: "estate.xlsx" }];
+    await press(view, "Try again");
+    expect(view.querySelector("#resume-cost")).not.toBeNull();
+  });
+
+  const messagesOf = (file: string): string[] => {
+    const source = readFileSync(resolve(import.meta.dirname, "../../backend/src/migrateiq/core", file), "utf8");
+    return [...(/^_MESSAGES = \{([\s\S]*?)^\}/m.exec(source)?.[1] ?? "").matchAll(/^ {4}"(\w+)":/gm)].map((m) => m[1] ?? "");
+  };
+  it("never shows a code of an AWS file raw when it is not known what the assessment is", async () => {
+    const codes = [...messagesOf("aws_inventory.py"), "result_too_large"];
+    expect(codes.length).toBeGreaterThan(15);
+    listAnswer = () => Promise.resolve(jsonResponse(500, {}));
+    for (const code of codes) {
+      answers = [{ status: "INVALID", errors: [`file:${code}`] }];
+      const view = await open(`/assessments/${ID}`);
+      const card = view.querySelector(".status-card")?.textContent ?? "";
+      expect(card).not.toContain(code);
+      expect(card).toMatch(/file|account/i);
+      // One that a server list can have too must not send its owner to the script.
+      if (messagesOf("inventory.py").includes(code) || code === "result_too_large") expect(card).not.toMatch(/script|account/i);
+      else expect(card).toMatch(/script|more entries/);
+      act(() => root?.unmount());
+      container?.remove();
+    }
   });
 
   it("starts one again by itself when the service puts it back from the queue", async () => {

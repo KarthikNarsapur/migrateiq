@@ -112,3 +112,21 @@ const AWS_FILE_PROBLEMS = new Map([
 export function awsFileProblem(code: string): string {
   return AWS_FILE_PROBLEMS.get(code.replace(/^file:/, "")) ?? `The file is not as the script writes it. ${RUN_AGAIN}`;
 }
+
+/** Codes that a server list can have as well: words that are true of both. */
+const SHARED_FILE_PROBLEMS = new Map([
+  ["file:invalid_input", "The file could not be read."],
+  ["file:empty_file", "The file is empty."],
+  ["file:file_too_large", "The file is larger than the most that can be read."],
+  ["file:invalid_encoding", "The file is not plain UTF-8 text."],
+  ["file:result_too_large", "The file has more data than the results can hold."],
+]);
+
+/** Codes that only the file of an AWS account can have (a test compares them with the backend's). */
+const AWS_ONLY =
+  /^file:(too_complex|malformed_json|not_an_inventory|unsupported_version|duplicate_field|unknown_field|missing_field|wrong_type|invalid_number|out_of_range|invalid_value|text_too_long|control_characters|too_many_items|duplicate_item|unknown_region|inconsistent)$/;
+
+/** The same when it is not known what the assessment is. Null for the codes of a server list. */
+export function unknownFileProblem(code: string): string | null {
+  return AWS_ONLY.test(code) ? awsFileProblem(code) : (SHARED_FILE_PROBLEMS.get(code) ?? null);
+}
