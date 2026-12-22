@@ -13,6 +13,7 @@ import { CloseIcon, MenuIcon, SignOutIcon } from "../landing/icons";
 import { useTheme } from "../landing/theme";
 import { ThemeToggle } from "../landing/ThemeToggle";
 import { navigate, pathFor, type Route } from "../router";
+import { carriesFiles } from "./fileDrag";
 import { NAV_ITEMS, type NavItem } from "./navigation";
 import { useCompact } from "./useCompact";
 import "../landing/fonts";
@@ -72,14 +73,40 @@ export function AppShell({ route, email, onSignOut, children }: AppShellProps) {
     };
   }, [open]);
 
+  // Back and Forward come from the browser (a trusted event), which restores the scroll position
+  // itself; navigate() (router.ts) dispatches its own event. Capture: runs before the router's.
+  const byBrowser = useRef(false);
+  useEffect(() => {
+    const onPop = (event: Event): void => {
+      byBrowser.current = event.isTrusted;
+    };
+    window.addEventListener("popstate", onPop, true);
+    return () => window.removeEventListener("popstate", onPop, true);
+  }, []);
+
   // A new screen replaced the old one, and with it the control that had the focus.
   const path = pathFor(route);
   const shownPath = useRef(path);
   useEffect(() => {
     if (shownPath.current === path) return;
     shownPath.current = path;
-    main.current?.focus();
+    if (!byBrowser.current) document.documentElement.scrollTop = 0;
+    main.current?.focus({ preventScroll: true });
   }, [path]);
+
+  // A file dropped anywhere but the drop zone would make the browser open it: the app would be
+  // left, and the session, which is in memory only, lost. Dragged text still drops as usual.
+  useEffect(() => {
+    const keepPage = (event: DragEvent): void => {
+      if (carriesFiles(event.dataTransfer)) event.preventDefault();
+    };
+    window.addEventListener("dragover", keepPage);
+    window.addEventListener("drop", keepPage);
+    return () => {
+      window.removeEventListener("dragover", keepPage);
+      window.removeEventListener("drop", keepPage);
+    };
+  }, []);
 
   function follow(event: MouseEvent<HTMLAnchorElement>, item: NavItem): void {
     // Leave new-tab and new-window clicks to the browser.

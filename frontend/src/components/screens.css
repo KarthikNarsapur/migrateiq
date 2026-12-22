@@ -712,6 +712,11 @@
   .app-shell .panel > table td {
     white-space: normal;
   }
+
+  /* Room for nine-digit amounts with their separators. */
+  .app-shell .panel > table :is(th, td) {
+    padding-inline: var(--mq-space-1);
+  }
 }
 
 .app-shell .data-table thead th {

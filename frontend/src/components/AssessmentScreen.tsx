@@ -193,7 +193,10 @@ export function AssessmentScreen({
             {statusTone === "error" && <AlertIcon />}
             <p role="status">{state === null ? "Loading…" : STATUS_TEXT[state.status]}</p>
           </div>
-          {running && state !== null && <Stages current={state.status === "PENDING" ? 0 : 1} />}
+          {running && state !== null && (
+            // COMPLETED here means that the full result is still being fetched.
+            <Stages current={state.status === "PENDING" ? 0 : state.status === "QUEUED" ? 1 : 2} />
+          )}
           {settled?.status === "INVALID" && settled.errors.length > 0 && (
             <details className="problems">
               <summary>Problems found ({settled.errors.length})</summary>

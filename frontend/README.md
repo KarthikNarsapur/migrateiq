@@ -71,6 +71,10 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 - A dropped file only becomes the chosen file; submitting runs the same `upload/guard.ts` checks as
   for a picked one. The start page takes its size limits from `guard.ts`, and a test keeps the
   server limit equal to the parser's `MAX_ROWS`.
+- The shell stops a file dropped outside the drop zone from opening in the tab, which would end the
+  in-memory session.
+- Amounts and counts get thousands separators from the digits of the API's decimal strings
+  (`components/format.ts`), never through a floating-point number.
 - There is no list-assessments API, so the app shows no history: an assessment is reachable only by
   its URL.
 

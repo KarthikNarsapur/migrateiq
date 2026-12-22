@@ -4,6 +4,7 @@ import type { AssessmentResult, Cell } from "../api/assessments";
 import { downloadReport, getReportLink, type ReportFormat } from "../api/reports";
 import { DownloadIcon } from "../landing/icons";
 import { ErrorNotice } from "./ErrorNotice";
+import { grouped } from "./format";
 
 const PAGE_SIZE = 100;
 
@@ -18,7 +19,12 @@ type Value = Cell | readonly string[] | undefined;
 
 function money(value: Value, currency: string): string {
   if (typeof value !== "string" && typeof value !== "number") return "—";
-  return `${currency} ${String(value)}`;
+  return `${currency} ${grouped(value)}`;
+}
+
+/** A number of servers; other values (a missing one, Yes or No) read as everywhere else. */
+function countText(value: Value): string {
+  return typeof value === "string" || typeof value === "number" ? grouped(value) : text(value);
 }
 
 function percent(value: Value): string {
@@ -128,6 +134,7 @@ function ServiceBar({ amounts }: { readonly amounts: readonly number[] }) {
   );
 }
 
+/** For the width of a bar segment only; every figure shown comes from the string itself. */
 function amountOf(value: Cell): number {
   return typeof value === "string" && value.trim() !== "" ? Number(value) : typeof value === "number" ? value : NaN;
 }
@@ -220,14 +227,14 @@ export function ResultsView({
         <div className="lp-card tile">
           <dt>Monthly saving, on-demand</dt>
           <dd>{tcoText("saving_on_demand_monthly", "money")}</dd>
-          {comparable && (
+          {comparable && (result.tco.saving_on_demand_pct ?? null) !== null && (
             <dd className="tile-note">{tcoText("saving_on_demand_pct", "percent")} of the current cost</dd>
           )}
         </div>
         <div className="lp-card tile">
           <dt>Servers in the total</dt>
-          <dd>{text(count("servers_priced"))}</dd>
-          <dd className="tile-note">{text(count("servers_total"))} in the inventory</dd>
+          <dd>{countText(count("servers_priced"))}</dd>
+          <dd className="tile-note">{countText(count("servers_total"))} in the inventory</dd>
         </div>
       </dl>
 
@@ -258,7 +265,7 @@ export function ResultsView({
               {summaryRows.map(([label, key]) => (
                 <tr key={key}>
                   <th scope="row">{label}</th>
-                  <td>{text(count(key))}</td>
+                  <td>{countText(count(key))}</td>
                 </tr>
               ))}
             </tbody>
@@ -287,7 +294,7 @@ export function ResultsView({
                       <span className={`swatch ${seriesClass(index)}`} aria-hidden="true" />
                       {line.service}
                     </th>
-                    <td className="num">{text(line.servers)}</td>
+                    <td className="num">{countText(line.servers)}</td>
                     <td className="num">{money(line.monthly, currency)}</td>
                   </tr>
                 ))}
@@ -324,7 +331,7 @@ export function ResultsView({
                     {licences.map((line) => (
                       <tr key={line.id}>
                         <th scope="row">{line.label}</th>
-                        <td className="num">{text(line.servers)}</td>
+                        <td className="num">{countText(line.servers)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -337,7 +344,7 @@ export function ResultsView({
         {excluded.length > 0 && (
           <Panel title="Servers left out of the total: powered off or suspended" wide>
             <p>
-              {excluded.length} {excluded.length === 1 ? "server is" : "servers are"} powered off or
+              {grouped(excluded.length)} {excluded.length === 1 ? "server is" : "servers are"} powered off or
               suspended, so {excluded.length === 1 ? "it is" : "they are"} not in any total on this
               page. If migrated, {excluded.length === 1 ? "it" : "they"} would add{" "}
               {money(result.tco.excluded_would_add_monthly, currency)} a month (On-Demand).
@@ -378,8 +385,8 @@ export function ResultsView({
             </TableScroll>
             {excluded.length > EXCLUDED_CAP && (
               <p className="muted">
-                Showing the first {EXCLUDED_CAP} of {excluded.length}, and{" "}
-                {excluded.length - EXCLUDED_CAP} more: see the CSV or PDF report for the full list.
+                Showing the first {EXCLUDED_CAP} of {grouped(excluded.length)}, and{" "}
+                {grouped(excluded.length - EXCLUDED_CAP)} more: see the CSV or PDF report for the full list.
               </p>
             )}
           </Panel>

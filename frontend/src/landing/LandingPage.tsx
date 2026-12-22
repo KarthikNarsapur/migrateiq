@@ -61,7 +61,7 @@ const CAPABILITIES: ReadonlyArray<{ title: string; text: string; icon: ReactNode
   },
   {
     title: "EC2 instance sizing",
-    text: "Each server is matched to the cheapest current-generation instance type that fits. RVTools exports are sized on allocated vCPU and memory; right-sizing on utilisation needs a CSV with CPU and memory utilisation figures.",
+    text: "Each server is matched to the cheapest current-generation instance type, where one fits. RVTools exports are sized on allocated vCPU and memory; right-sizing on utilisation needs a CSV with CPU and memory utilisation figures.",
     icon: <ServerIcon />,
   },
   {
@@ -104,7 +104,7 @@ const STEPS: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
   },
   {
     title: "We size and price it",
-    text: "Each server is matched to an EC2 instance type and EBS storage, then priced with AWS Price List rates for ap-south-1 (Mumbai). RVTools servers are sized on allocated capacity; add utilisation in a CSV to right-size.",
+    text: "Each server is matched to an EC2 instance type where one fits, then priced with its EBS storage at AWS Price List rates for ap-south-1 (Mumbai). RVTools servers are sized on allocated capacity; add utilisation in a CSV to right-size.",
     icon: <GaugeIcon />,
   },
   {
@@ -115,12 +115,13 @@ const STEPS: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
 ];
 
 const REPORT_FIELDS: ReadonlyArray<readonly [string, string]> = [
-  ["Server", "Name, operating system, vCPU, memory and storage from your inventory"],
-  ["Recommendation", "EC2 instance type, category and architecture"],
-  ["Sizing basis", "Required vCPU and memory, and whether utilisation or allocated capacity was used"],
-  ["Confidence and notes", "A confidence level and plain-language notes on every assumption made"],
+  ["Server", "Name, operating system, vCPU and memory from your inventory; the CSV report adds storage"],
+  ["Recommendation", "An EC2 instance type where one fits; the CSV report adds its category and architecture"],
+  ["Sizing basis", "In the CSV report: required vCPU and memory, and whether allocated capacity was used"],
+  ["Confidence and assumptions", "A confidence level per server, and the assumptions behind the estimate with their reasons"],
   ["Cost per server", "Monthly On-Demand compute and EBS storage; a 1-year Savings Plan figure only when rates exist for every server"],
   ["TCO summary", "Current monthly cost against AWS On-Demand, with the monthly and annual difference"],
+  ["Left out of the total", "Powered-off and suspended VMs with what each would cost, servers that could not be sized, and licences not in the price"],
 ];
 
 const SECURITY: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
@@ -178,7 +179,8 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
         Windows Server is priced with its licence included. Other commercial licences, such as
         SQL Server, Oracle and the Red Hat or SUSE premium, are not included in the price: they are
         treated as bring your own licence (BYOL). The report flags servers where it detects this:
-        Red Hat and SUSE from the operating system, SQL Server and Oracle Database from the VM name.
+        Red Hat and SUSE from the operating system, Oracle Database from the VM name, and SQL Server
+        from either.
       </p>
     ),
   },
@@ -186,8 +188,9 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "What happens to powered-off VMs?",
     a: (
       <p>
-        Powered-off VMs are currently included in the estimate like any other server. Remove them
-        from the file before you upload it if they are not moving.
+        Powered-off and suspended VMs that an RVTools export marks as such are left out of the total
+        and listed separately, with what each would cost per month if migrated. A CSV carries no
+        power state, so every row counts as running: remove the rows of servers that are not moving.
       </p>
     ),
   },
@@ -369,8 +372,8 @@ export function LandingPage({ onSignIn, onSignUp, selfSignUpEnabled, error }: La
             </p>
             <p className="lp-hero-sub">
               Upload an RVTools export or a CSV of your on-premises or VMware servers. MigrateIQ
-              recommends an EC2 instance type and EBS storage for every server, prices them with the
-              AWS Price List for ap-south-1, compares the total with what you pay today, and gives you
+              recommends an EC2 instance type for each server where one fits, prices it with its EBS
+              storage from the AWS Price List for ap-south-1, compares the total with what you pay today, and gives you
               the assessment as a PDF and a CSV.
             </p>
             <div className="lp-cta-row lp-cta-center">
@@ -426,7 +429,7 @@ export function LandingPage({ onSignIn, onSignUp, selfSignUpEnabled, error }: La
                 Inventory plus AWS cost
               </h2>
               <p>
-                MigrateIQ reads the server inventory you already have, sizes every server for Amazon
+                MigrateIQ reads the server inventory you already have, sizes your servers for Amazon
                 EC2 and EBS, and prices the result with the AWS Price List, so you can compare a move
                 to AWS with what you spend today before you plan the migration.
               </p>
@@ -470,7 +473,7 @@ export function LandingPage({ onSignIn, onSignUp, selfSignUpEnabled, error }: La
               id="get-title"
               eyebrow="What you get"
               title="A report you can hand to finance and engineering"
-              lead="Every figure is traceable to a server in your inventory, and every assumption is written down next to it."
+              lead="Every figure is traceable to a server in your inventory, and the assumptions behind the estimate are written down."
             />
             <dl className="lp-fields">
               {REPORT_FIELDS.map(([term, description]) => (

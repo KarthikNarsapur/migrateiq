@@ -15,6 +15,7 @@ import {
 } from "../landing/icons";
 import { checkFile, MAX_CSV_BYTES, MAX_XLSX_BYTES, normaliseMonthlyCost, XLSX_TYPE } from "../upload/guard";
 import { UPLOAD_GUARD_MESSAGES } from "../messages";
+import { carriesFiles } from "../shell/fileDrag";
 import { ErrorNotice } from "./ErrorNotice";
 import { Notice } from "./Notice";
 
@@ -46,8 +47,8 @@ interface Item {
 
 const REPORT_CONTENTS: readonly Item[] = [
   {
-    title: "A recommendation per server",
-    text: "An EC2 instance type and EBS gp3 storage, with a confidence level and notes.",
+    title: "Instance type recommendations",
+    text: "An EC2 instance type for each server where one fits, with a confidence level. Servers that cannot be sized are listed. The CSV report adds EBS storage and findings per server.",
     icon: <ServerIcon />,
   },
   {
@@ -67,7 +68,7 @@ const REPORT_CONTENTS: readonly Item[] = [
   },
   {
     title: "What is left out, and why",
-    text: "Powered-off or suspended servers, licences not in the price, and every assumption made.",
+    text: "Powered-off or suspended servers, licences not in the price, and the assumptions behind the estimate.",
     icon: <ReportIcon />,
   },
 ];
@@ -80,7 +81,7 @@ const STEPS: readonly Item[] = [
   },
   {
     title: "Sizing and pricing",
-    text: "Each server is matched to an EC2 instance type and EBS storage, then priced.",
+    text: "Each server is matched to an EC2 instance type where one fits, then priced with its EBS storage.",
     icon: <GaugeIcon />,
   },
   {
@@ -113,17 +114,6 @@ export function UploadScreen({
     (problem.field === "file" ? fileInput : costInput).current?.focus();
   }, [problem, busy]);
 
-  // A file dropped beside the drop zone would make the browser leave the app and end the session.
-  useEffect(() => {
-    const ignore = (event: Event): void => event.preventDefault();
-    window.addEventListener("dragover", ignore);
-    window.addEventListener("drop", ignore);
-    return () => {
-      window.removeEventListener("dragover", ignore);
-      window.removeEventListener("drop", ignore);
-    };
-  }, []);
-
   function choose(next: File | null): void {
     setFile(next);
     setProblem((current) => (current?.field === "file" ? null : current));
@@ -142,8 +132,9 @@ export function UploadScreen({
 
   /** A dropped file only becomes the chosen file: submit() checks it like a picked one. */
   function drop(event: DragEvent<HTMLDivElement>): void {
-    event.preventDefault();
     setDragging(false);
+    if (!carriesFiles(event.dataTransfer)) return;
+    event.preventDefault();
     const files = event.dataTransfer.files;
     const dropped = files[0];
     if (busy || dropped === undefined) return;
@@ -223,7 +214,7 @@ export function UploadScreen({
                 </p>
                 <div
                   className={dragging && !busy ? "dropzone dropzone-over" : "dropzone"}
-                  onDragOver={() => setDragging(true)}
+                  onDragOver={(event) => setDragging(carriesFiles(event.dataTransfer))}
                   onDragLeave={(event) => {
                     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
                   }}

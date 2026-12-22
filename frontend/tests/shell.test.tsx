@@ -16,7 +16,7 @@ import { clearSession, setSession } from "../src/auth/tokenStore";
 import { MAX_SERVERS } from "../src/components/UploadScreen";
 import { resetThemeChoice } from "../src/landing/theme";
 import { NAV_ITEMS } from "../src/shell/navigation";
-import { testConfig } from "./helpers";
+import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -127,6 +127,80 @@ describe("sidebar menu", () => {
   });
 });
 
+/** Dispatch a drag event carrying these types; returns whether the app took it over. */
+function drag(name: "dragover" | "drop", types: string[], target: Element): boolean {
+  const event = new Event(name, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { files: [], types } });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+describe("a file dropped outside the drop zone", () => {
+  it.each(["/", `/assessments/${ID}`])("cannot navigate away from %s, and text still drops", (path) => {
+    vi.spyOn(window, "fetch").mockReturnValue(new Promise(() => undefined));
+    render({ path });
+    for (const name of ["dragover", "drop"] as const) {
+      expect(drag(name, ["Files"], document.body), name).toBe(true);
+      expect(drag(name, ["text/plain"], document.body), name).toBe(false);
+    }
+    act(() => root?.unmount());
+    expect(drag("drop", ["Files"], document.body)).toBe(false);
+  });
+});
+
+describe("scroll position on navigation", () => {
+  const page = document.documentElement;
+  afterEach(() => {
+    page.scrollTop = 0;
+  });
+
+  it("opens a page reached in the app at its top, focused without scrolling", () => {
+    vi.spyOn(window, "fetch").mockReturnValue(new Promise(() => undefined));
+    const view = render({ path: `/assessments/${ID}` });
+    const focus = vi.spyOn(get(view, "main"), "focus");
+    page.scrollTop = 357;
+    act(() => firstItem(view).click());
+    expect(page.scrollTop).toBe(0);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("leaves the scroll position to the browser on Back", async () => {
+    vi.spyOn(window, "fetch").mockReturnValue(new Promise(() => undefined));
+    const view = render({ path: `/assessments/${ID}` });
+    act(() => firstItem(view).click());
+    const focus = vi.spyOn(get(view, "main"), "focus");
+    page.scrollTop = 357;
+    await act(async () => {
+      window.history.back();
+      await new Promise((done) => setTimeout(done, 50));
+    });
+    expect(window.location.pathname).toBe(`/assessments/${ID}`);
+    expect(page.scrollTop).toBe(357);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+});
+
+describe("progress stages", () => {
+  it("is at Results, not sizing, while the finished document is still loading", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const answers = [{ status: "QUEUED", assessment_id: ID }, { status: "COMPLETED", assessment_id: ID }];
+      vi.spyOn(window, "fetch").mockImplementation(() => {
+        const body = answers.shift();
+        return body ? Promise.resolve(new Response(JSON.stringify(body))) : new Promise(() => undefined);
+      });
+      const view = render({ path: `/assessments/${ID}` });
+      const current = () => view.querySelector("[aria-current=step]")?.textContent;
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(current()).toContain("Sizing and pricing");
+      await act(() => vi.advanceTimersByTimeAsync(3_100));
+      expect(current()).toContain("Results");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("account", () => {
   it.each([false, true])("shows the email once and signs out (compact: %s)", (compact) => {
     screen(compact);
@@ -211,7 +285,7 @@ describe("drawer on small screens", () => {
 describe("start page", () => {
   function drop(view: HTMLElement, files: File[]): void {
     const event = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "dataTransfer", { value: { files } });
+    Object.defineProperty(event, "dataTransfer", { value: { files, types: ["Files"] } });
     act(() => void get(view, ".dropzone").dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
   }
@@ -258,11 +332,22 @@ describe("start page", () => {
     expect(view.querySelector(".chosen-file")).toBeNull();
   });
 
-  it("does not let a file dropped beside the drop zone navigate away", () => {
-    render();
-    const event = new Event("drop", { bubbles: true, cancelable: true });
-    document.body.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
+  it("highlights the drop zone for files only", () => {
+    const view = render();
+    act(() => void drag("dragover", ["text/plain"], get(view, ".dropzone")));
+    expect(view.querySelector(".dropzone-over")).toBeNull();
+    act(() => void drag("dragover", ["Files"], get(view, ".dropzone")));
+    expect(view.querySelector(".dropzone-over")).not.toBeNull();
+  });
+
+  it("names only the region of the backend price snapshot", () => {
+    expect(regionsNamed(render())).toEqual([priceSnapshotRegion()]);
+  });
+
+  it("does not promise an instance type for every server", () => {
+    const view = render();
+    expect(view.textContent).toContain("matched to an EC2 instance type where one fits");
+    expect(view.textContent).toContain("Servers that cannot be sized are listed");
   });
 
   it("puts a refused cost next to its field, with the focus on it", async () => {
