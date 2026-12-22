@@ -141,6 +141,34 @@ describe("landing page (signed out)", () => {
     expect(vi.mocked(beginSignIn)).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { reduced: false, wipes: 1 },
+    { reduced: true, wipes: 0 },
+  ])("switches theme with $wipes wipe(s) when reduced motion is $reduced", ({ reduced, wipes }) => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: media.includes("reduced-motion") && reduced,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const view = render(<App config={testConfig()} signInError={null} />);
+    const landing = view.querySelector(".landing") as HTMLElement;
+    const themesInWipe: Array<string | undefined> = [];
+    const start = vi.fn((update: () => void) => {
+      update();
+      themesInWipe.push(landing.dataset.theme);
+      return { ready: Promise.reject(new Error("skipped")) };
+    });
+    Object.defineProperty(document, "startViewTransition", { value: start, configurable: true });
+    try {
+      act(() => (view.querySelector("button[aria-label='Dark mode']") as HTMLButtonElement).click());
+    } finally {
+      Reflect.deleteProperty(document, "startViewTransition");
+    }
+    expect(start).toHaveBeenCalledTimes(wipes);
+    expect(themesInWipe).toEqual(reduced ? [] : ["dark"]); // rendered before the browser's snapshot
+    expect(landing.dataset.theme).toBe("dark");
+  });
+
   it("defaults to light without matchMedia, and follows a system change before any choice", () => {
     const first = render(<App config={testConfig()} signInError={null} />);
     expect((first.querySelector(".landing") as HTMLElement).dataset.theme).toBe("light");

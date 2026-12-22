@@ -22,6 +22,30 @@ html:has(.landing[data-theme="dark"], .app-shell[data-theme="dark"]) {
   }
 }
 
+/* Theme switch: the new theme wipes in from left to right over the old one (theme.ts). */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: mq-theme-wipe 500ms ease-in-out;
+}
+
+@keyframes mq-theme-wipe {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
 body:has(.landing, .app-shell) {
   background: var(--mq-color-bg);
 }
