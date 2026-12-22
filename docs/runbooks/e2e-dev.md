@@ -69,18 +69,19 @@ Tick every box before step 1. Record the date and your initials against each in 
       | `enable_upload_cors` | `true` | The browser cannot POST the upload form to S3 | `AWS_PROFILE=<your-profile> aws s3api get-bucket-cors --bucket <upload-bucket>`: one rule, `POST`, origin `<app-url>` |
       | `enable_self_signup` | `true` (needs the Lambda package) | No "Sign up" link; step 1 cannot start | Cognito console, user pool, Sign-up experience: self-registration enabled; the pool has a Pre token generation Lambda trigger |
 
-### 0.2 Price snapshot
+### 0.2 Price snapshots
 
-- [ ] **The AWS Price List snapshot is committed**
-      (`backend/src/migrateiq/core/price_snapshot.json`, `source` `aws-price-list`) and the deployed
-      package includes it (the package build prints `price snapshot included: True` in the job log).
-- [ ] **The snapshot is fresh.** It must be refreshed at least every 30 days: a person runs
-      `scripts/build_price_snapshot.py` with read-only pricing credentials, commits the new file and
-      ships it, and the next deploy packages it. The code refuses a snapshot older than 35 days
+- [ ] **The AWS Price List snapshots are committed**, one per Region
+      (`backend/src/migrateiq/core/price_snapshots/`, `source` `aws-price-list`), and the deployed
+      package includes them (the package build prints `price snapshots included: 35` in the job log).
+- [ ] **The snapshots are fresh.** They must be refreshed at least every 30 days: run
+      `python3 scripts/build_price_snapshot.py` (public price list, no AWS credentials, all Regions,
+      about 6 GB downloaded one file at a time), check that it reports no Region as not written,
+      commit the new files and ship them; the next deploy packages them. The code refuses a snapshot older than 35 days
       (`MAX_SNAPSHOT_AGE` in `backend/src/migrateiq/core/price_snapshot.py`), which the 30-day
       practice keeps clear of. Check `generated_at` in the file against the day of the run.
 
-If it is missing or stale, `assessment_start` answers **503** (`service_unavailable`,
+If the chosen Region's snapshot is missing or stale, `assessment_start` answers **503** (`service_unavailable`,
 `Retry-After: 5`) before it looks at the scan tag, so neither step 2 nor step 3 can get past
 `PENDING`, and no report can be produced (CLAUDE.md rule 13). Steps 1, 4a and 4b do not need the
 snapshot.
@@ -271,13 +272,15 @@ environment`). An RVTools `.xlsx` export with made-up data can be used as well; 
 Actions:
 
 1. Choose "New assessment" in the sidebar, under "On-Prem to AWS" (it is there on every page). On the
-   upload screen choose the sample file and enter a current monthly cost of `5000.00`.
+   upload screen choose the sample file and enter a current monthly cost of `5000.00`. Submit once without
+   a Region: the form says "Choose the AWS Region whose prices to use." and sends nothing. Then choose
+   "Asia Pacific (Mumbai), ap-south-1".
 2. Submit. The app requests the upload form, posts the file to S3, then calls start and polls. While it
    is still scanning, open "AWS to AWS" in the sidebar. Expected: "On-Prem to AWS" says "Running", the
    Network tab still shows `start` calls, "New assessment" lists the file under "Running now", and a
    notice appears when it ends; follow its link. Keep the tab open until the scan is done.
 3. Note the assessment ID from the address bar (`<app-url>/assessments/<assessment-a-id>`).
-4. Repeat 1 to 3 with the same file and a monthly cost of `1.00` (a deliberately low figure: it
+4. Repeat 1 to 3 with the same file and Region, and a monthly cost of `1.00` (a deliberately low figure: it
    makes the savings negative, which step 2c uses). Note this second ID as `<assessment-a2-id>`;
    step 5 uses it.
 5. Choose "History" in the sidebar, under "On-Prem to AWS". Expected: both assessments, newest first,
@@ -295,11 +298,11 @@ Expected sequence (the API's names; the app shows them as status text):
 | Queued | start | 202 `{"status":"QUEUED","assessment_id":"<assessment-a-id>"}` |
 | Completed | `GET .../assessments/<assessment-a-id>` | first 202 `QUEUED`, then 200 with `status: COMPLETED`, `summary`, `tco` (with `customer_presentable: true`, `pricing_source: "aws-price-list"`) and `servers` |
 
-The results screen shows the TCO and the eight servers. The Red Hat server carries the finding
+The results screen shows "AWS prices for Asia Pacific (Mumbai), ap-south-1", the TCO and the eight servers. The Red Hat server carries the finding
 "Red Hat or SUSE licence premium not included".
 
-**Expected figures for `<assessment-a-id>`** (sample file, current cost `5000.00`, the committed
-snapshot of the day; a newer snapshot can move them slightly, so compare with the snapshot's
+**Expected figures for `<assessment-a-id>`** (sample file, Region `ap-south-1`, current cost
+`5000.00`, the committed snapshot of the day; a newer snapshot can move them slightly, so compare with the snapshot's
 `price_list_version`):
 
 | Figure | Expected |
@@ -546,7 +549,7 @@ curl -sS -i "<api-base-url>/assessments/<assessment-a-id>/report/pdf" -H "Author
 curl -sS -i "<api-base-url>/assessments/<assessment-a-id>/report/csv" -H "Authorization: $ID_TOKEN_B"
 curl -sS -i -X POST "<api-base-url>/assessments/<assessment-a-id>/start" \
   -H "Authorization: $ID_TOKEN_B" -H "Content-Type: application/json" \
-  -d '{"current_monthly_cost":"100.00"}'
+  -d '{"current_monthly_cost":"100.00","region":"ap-south-1"}'
 ```
 
 Expected for **every** call: a `404` status line, body
@@ -599,7 +602,7 @@ Expected: one `request_failed` per call, `error_code` `not_found`, `error_reason
    ```
    curl -sS -i -X POST "<api-base-url>/assessments/<assessment-b-id>/start" \
      -H "Authorization: $ID_TOKEN_B" -H "Content-Type: application/json" \
-     -d '{"current_monthly_cost":"100.00"}'
+     -d '{"current_monthly_cost":"100.00","region":"ap-south-1"}'
    ```
 
    Expected: `500`, body `{"error":{"code":"internal_error","message":"Internal server error",...}}`
@@ -751,14 +754,14 @@ to the stored artefact (never the artefact itself if it holds anything sensitive
 | # | Check | Expected | Pass/Fail | Date | Operator initials | Evidence link |
 |---|---|---|---|---|---|---|
 | 0.1 | Bootstrap applied, latest deploy green, app on Pages loads, dev switches on | All ticked | | | | |
-| 0.2 | Price snapshot committed and fresh (refreshed at most 30 days ago) | Package log shows the snapshot | | | | |
+| 0.2 | Price snapshots committed and fresh (refreshed at most 30 days ago) | Package log shows 35 snapshots | | | | |
 | 0.3 | Alarm subscription confirmed (email supplied by workflow change or console) | `Confirmed` | | | | |
 | 0.4 | Two self sign-up accounts with different emails | Two `CONFIRMED` users | | | | |
 | 0.6a–j | Bucket controls checklist (`infra/modules/storage/README.md`) | As listed there | | | | |
 | 1.1 | Sign-up with emailed code; sign-in requires TOTP MFA; wrong code refused | MFA prompt, refusal | | | | |
 | 1.3 | ID token claim `custom:tenant_id` equals `t-<sub>` for A and B, and differ | As stated | | | | |
 | 1.2 | No token in browser storage | Empty storage panels | | | | |
-| 2.1 | Clean CSV: PENDING, `NO_THREATS_FOUND`, QUEUED, COMPLETED; On-Demand 883.36 USD, 82.33 % saving at cost 5000, Savings Plan `Not available` | Results shown | | | | |
+| 2.1 | Clean CSV: PENDING, `NO_THREATS_FOUND`, QUEUED, COMPLETED; On-Demand 883.36 USD, 82.33 % saving at cost 5000 in `ap-south-1`, the Region shown, Savings Plan `Not available` | Results shown | | | | |
 | 2.1h | History lists A's two assessments, each opens; B's History does not list them | As stated | | | | |
 | 2.2 | PDF and CSV download in the same tab; link expires after 5 minutes | Files, no new tab; 403 after expiry | | | | |
 | 2.3 | `=1+1` server name refused at input | `INVALID`, `3:name:formula_like` | | | | |

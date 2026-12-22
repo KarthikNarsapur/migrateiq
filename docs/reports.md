@@ -103,6 +103,9 @@ sections are simply left out of the reports and the page.
 - *Licences not included* (`licences_not_included.by_kind`): servers in the total flagged as not
   priced for Red Hat, SUSE, SQL Server, Oracle Database or an unrecognised operating system
   (priced as Linux). A server can appear under more than one kind.
+- *Region* (`pricing_region`: `code`, `name`): the AWS Region whose prices were used, for example
+  "Asia Pacific (Mumbai), ap-south-1". Both reports show it as the first row above the totals
+  ("AWS Region of the prices").
 - *Assumptions* (`assumptions`: `id`, `text`, `value`): power state, storage basis, licence model
   (BYOL), pricing basis (On-Demand, base rates, region, snapshot date), headroom, utilisation
   floor, RVTools utilisation not used, and the current cost taken as USD. Headroom and floor are

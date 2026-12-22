@@ -167,6 +167,17 @@ upload and resume forms label it USD and the reports state the currency), is val
 `parse_monthly_cost`, and is never logged. A retry may carry a different cost; the conditional
 transition decides which attempt's result counts.
 
+`region` comes in the same body and is required: the code of the AWS Region whose prices are used,
+for example `eu-west-1`. It must be exactly one of the Regions with a packaged price snapshot
+(`available_regions` in `services/pricing_source.py`); anything else (unknown, another letter case,
+spaces, a path, another type) is a 400 before any item, object or price file is read, and the value
+is never built into a path before that check. It is stored on the item as `pricing_region` in the
+same transition as the cost, and the first start decides both: a repeated start with another cost
+or Region is not an error, changes nothing and gets the stored state. The worker reads the Region
+from the item, never from the queue message. An item queued before this field existed has none and
+is priced for `ap-south-1`, as it was promised; a stored value that is not an available Region ends
+the assessment as `FAILED` (`stored_region`). The forms preselect no Region.
+
 The time budget is the smaller of 25 seconds and the Lambda's remaining time minus 2 seconds. It
 is checked between steps, and **inside the parse**: the parsers take an `on_progress` callback
 and call it after every 200 rows (and, for xlsx, once after the archive scan). `assessment_start`
@@ -286,7 +297,7 @@ or content.
 `assessment_get` returns cost figures only when the stored flag `customer_presentable` is exactly
 `true` **and** `pricing_source` is exactly `aws-price-list`, and the stored result document agrees.
 Anything else, including a missing field, is a 503 and the result object is not read. Until the
-AWS Price List provider exists, `get_pricing_provider()` raises 503, so `assessment_start` cannot
+AWS Price List provider exists, `get_pricing_provider(region)` raises 503, so `assessment_start` cannot
 complete in a deployment at all. Tests inject a provider.
 
 The completed result (`GET /assessments/{id}`) has, besides `tco` and `servers`, three optional
@@ -303,6 +314,10 @@ checks as the figures, so a fixture-priced result still returns 503 with none of
 
 The start response never carries cost figures. A result larger than about 4.8 MB is stored as
 `INVALID` (`file:result_too_large`); a 5,000-server result is about 2 to 3 MB.
+
+`pricing_region` (`code`, `name`) says which Region's prices were used. The page and both reports
+show it next to the totals. Results stored before the Region was a choice lack it, and are shown
+without that line.
 
 ## Listing recent assessments
 
@@ -445,9 +460,9 @@ so G-SUP-1 stays open (partially addressed).
   confirmation. Uploads under `incoming/` expire after 7 days (see `infra/modules/storage`).
 - **Rate limiting.** No per-tenant quota on creating assessments or calling start. Needs API
   Gateway usage plans and a cap on pending assessments per tenant.
-- **Price snapshot refresh.** The sealed AWS Price List snapshot (T1-1,
-  `backend/src/migrateiq/core/price_snapshot.json`) is refused 35 days after it was generated, and
-  refreshing it is a manual script run (G-PRC-3 in `docs/ftr/gaps.md`).
+- **Price snapshot refresh.** The sealed AWS Price List snapshots (T1-1, one per Region in
+  `backend/src/migrateiq/core/price_snapshots/`) are refused 35 days after they were generated, and
+  refreshing them is a manual script run (G-PRC-3 in `docs/ftr/gaps.md`).
 - **Orphaned results** described above: they expire with the `results/` lifecycle (retention plus
   margin), not sooner, also when the assessment itself is deleted.
 - **boto3 drift** (G-SUP-1): reported per cold start, compared by hand (section "boto3 drift").
@@ -460,16 +475,16 @@ alarms (metric filters and alarms in `infra/modules/alarms`, see `docs/alarms.md
 
 ## Asynchronous processing (T1-3)
 
-`assessment_start` no longer parses. It validates the body, requires a pricing provider (503
+`assessment_start` no longer parses. It validates the body, requires fresh prices for the chosen Region (503
 otherwise, so nothing that could not be presented is queued), reads the scan tag with
 `GetObjectTagging` (no tag: 202 `PENDING`, not queued; any value but the exact clean one:
-`REJECTED`), moves the item `UPLOAD_PENDING -> QUEUED` with the cost and sends one message, then
+`REJECTED`), moves the item `UPLOAD_PENDING -> QUEUED` with the cost and the Region and sends one message, then
 answers 202 `{"status":"QUEUED","assessment_id":...}`. If the send fails the transition is undone
 and the answer is 503. A repeat call on a `QUEUED` item returns the stored state and re-sends the
 message only if it is older than 5 minutes (the first call died between the update and the send).
 
 `assessment_worker` handles the message: it builds `TENANT#<tenant>` keys from the validated
-tenant, re-reads the item (status `QUEUED`, upload key under that tenant's prefix, stored cost),
+tenant, re-reads the item (status `QUEUED`, upload key under that tenant's prefix, stored cost and Region),
 repeats the scan-tag-first, version-pinned read, parses, sizes, stores the result and makes the
 conditional transition `QUEUED -> COMPLETED`. Redelivery is safe: a crash leaves the item
 `QUEUED`, a lost race reports what the winner stored, and results are one object per attempt.
