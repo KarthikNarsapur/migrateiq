@@ -305,8 +305,8 @@ snapshot of the day; a newer snapshot can move them slightly, so compare with th
 | Figure | Expected |
 |---|---|
 | Servers | 8 |
-| AWS monthly cost, On-Demand | `932.41` USD |
-| Saving, On-Demand | `81.35` % against the current cost of `5000.00` |
+| AWS monthly cost, On-Demand | `883.36` USD |
+| Saving, On-Demand | `82.33` % against the current cost of `5000.00` |
 | Savings Plan rows and columns (monthly, annual, saving, percent) | **Not available**, with the reason "AWS publishes Savings Plan rates outside the Price List API; they are not included" and the count of servers without a rate |
 
 Savings Plan figures are not available **by design**: the AWS Price List has no Savings Plan rates,
@@ -356,7 +356,7 @@ worker, then `assessment_read`; no `request_failed` at level ERROR and no
    minutes, open it in a new private window: S3 answers 403 `AccessDenied` with "Request has
    expired". Delete the note.
 
-Expected: both files download without a new tab; the CSV and PDF show On-Demand `932.41` USD and
+Expected: both files download without a new tab; the CSV and PDF show On-Demand `883.36` USD and
 Savings Plan rows as `Not available`; each link works for 5 minutes and then expires; `expires_in` is
 `300`.
 
@@ -758,7 +758,7 @@ to the stored artefact (never the artefact itself if it holds anything sensitive
 | 1.1 | Sign-up with emailed code; sign-in requires TOTP MFA; wrong code refused | MFA prompt, refusal | | | | |
 | 1.3 | ID token claim `custom:tenant_id` equals `t-<sub>` for A and B, and differ | As stated | | | | |
 | 1.2 | No token in browser storage | Empty storage panels | | | | |
-| 2.1 | Clean CSV: PENDING, `NO_THREATS_FOUND`, QUEUED, COMPLETED; On-Demand 932.41 USD, 81.35 % saving at cost 5000, Savings Plan `Not available` | Results shown | | | | |
+| 2.1 | Clean CSV: PENDING, `NO_THREATS_FOUND`, QUEUED, COMPLETED; On-Demand 883.36 USD, 82.33 % saving at cost 5000, Savings Plan `Not available` | Results shown | | | | |
 | 2.1h | History lists A's two assessments, each opens; B's History does not list them | As stated | | | | |
 | 2.2 | PDF and CSV download in the same tab; link expires after 5 minutes | Files, no new tab; 403 after expiry | | | | |
 | 2.3 | `=1+1` server name refused at input | `INVALID`, `3:name:formula_like` | | | | |

@@ -61,9 +61,9 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-1 | Public landing page; direct Cognito sign-up from it | done, live | #59, #60 |
 | T5-2 | Signed-in app shell, sidebar with four migration options, On-Prem overview | done, live | #64, #66 |
 | T5-3 | Styled Cognito sign-in and sign-up pages (managed login version 2) | done, live; checklist in `docs/self-signup.md` open (T5-7) | #63, #65 |
-| T5-4 | History of the last 7 days (`GET /assessments` and its page) | done, deployed; not yet confirmed with real data | #67, #68 |
+| T5-4 | History of the last 7 days (`GET /assessments` and its page) | done, live; the owner saw their real assessments listed (2026-12-22) | #67, #68 |
 | T5-5 | A page for each migration option; AWS, Azure and GCP marked "Coming soon" | done, live | #68 |
-| T5-6 | Running assessments remembered across pages | done, live once this change deploys | this change |
+| T5-6 | Running assessments remembered across pages | done, live | #69 |
 | T5-7 | Owner's test round: History, a sign-up with a never-used email on the new pages, the rest of the login checklist, real RVTools export (T4-7) | blocked-human | - |
 | T5-8 | Security testing of the pilot on dev: plan approved by the owner before anything runs | todo, after T5-7 | - |
 

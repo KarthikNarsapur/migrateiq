@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AssessmentResult } from "../src/api/assessments";
 import { grouped } from "../src/components/format";
 import { ResultsView } from "../src/components/ResultsView";
+import { NOTE_TEXT, STATUS_TEXT } from "../src/components/serverText";
 import { testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -305,5 +308,38 @@ describe("saving tile", () => {
     act(() => root?.unmount());
     container?.remove();
     expect(tiles({ ...COMMON, saving_on_demand_pct: null })).not.toContain("of the current cost");
+  });
+});
+
+describe("ResultsView server codes", () => {
+  it("shows the words of the reports, and a code that it does not know as it is", () => {
+    render({
+      summary: {},
+      tco: COMMON,
+      servers: [
+        { name: "a", status: "sized", notes: ["os_licence_not_priced", "cpu_utilisation_missing"] },
+        { name: "b", status: "no_fit", notes: ["constructor"] },
+      ],
+    });
+    const rows = [...document.querySelectorAll("td.cell-notes")].map((cell) => cell.textContent);
+    expect(rows).toEqual([
+      "Red Hat or SUSE licence premium not included; CPU utilisation missing: sized on allocated vCPU",
+      "constructor",
+    ]);
+    const page = document.body.textContent ?? "";
+    expect(page).toContain("No fit");
+    expect(page).not.toContain("no_fit");
+  });
+
+  it("has the same words as the backend's reports", () => {
+    const report = readFileSync(resolve(import.meta.dirname, "../../backend/src/migrateiq/core/report.py"), "utf8");
+    const parse = (name: string): Record<string, string> => {
+      const block = new RegExp(`^${name} = \\{([\\s\\S]*?)\\}$`, "m").exec(report)?.[1] ?? "";
+      const joined = block.replace(/"\s*\n\s*"/g, "");
+      return Object.fromEntries([...joined.matchAll(/"(\w+)":\s*\(?\s*"([^"]*)"/g)].map((m) => [m[1], m[2]]));
+    };
+    expect(Object.keys(parse("NOTE_TEXT")).length).toBeGreaterThan(5);
+    expect(parse("NOTE_TEXT")).toEqual(NOTE_TEXT);
+    expect(parse("STATUS_TEXT")).toEqual(STATUS_TEXT);
   });
 });
