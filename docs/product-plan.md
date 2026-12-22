@@ -12,7 +12,8 @@ the current estate, and a downloadable PDF and CSV report. It is multi-tenant Sa
 pass the AWS Foundational Technical Review (FTR). Security comes first, speed second.
 
 Out of scope for the MVP: other clouds, connecting a customer's own AWS account, billing and
-subscriptions, a prod account. Do not build these. Note them in `docs/backlog.md` if they come up.
+subscriptions, a prod account. Do not build these. (AWS to AWS, including connecting an account, is
+planned in `docs/phase-1-plan.md`.) Note them in `docs/backlog.md` if they come up.
 
 ## 2. Architecture (target)
 
@@ -49,8 +50,8 @@ reports (T1-4, `docs/reports.md`), frontend (T1-5), FTR evidence pack (T1-6, `do
 (T2-1), bootstrap widening (T2-2), API module (T2-3), packaging and the dev deploy workflow (T2-4),
 web hosting (T2-5; dev is served from Cloudflare Pages, CloudFront is gated off), alarms (T2-6, with
 the alarm email subscription), lifecycle rules (T2-7), the end-to-end runbook (T2-8,
-`docs/runbooks/e2e-dev.md`), self sign-up (`docs/self-signup.md`) and assessment deletion. A sealed
-One AWS Price List snapshot per commercial Region is committed (`backend/src/migrateiq/core/price_snapshots/`),
+`docs/runbooks/e2e-dev.md`), self sign-up (`docs/self-signup.md`) and assessment deletion. One
+sealed AWS Price List snapshot per commercial Region is committed (`backend/src/migrateiq/core/price_snapshots/`),
 so `assessment_start` no longer returns 503 for want of a provider while the snapshot is in date.
 Deployed: `main` deploys to dev through GitHub Actions. Not done: the end-to-end runbook has been run
 against dev only in part (G-PEND-4 in `docs/ftr/gaps.md`); open gaps are listed in `docs/ftr/gaps.md`.
