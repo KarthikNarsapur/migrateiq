@@ -27,7 +27,7 @@ const STATUS: Record<AssessmentState["status"], StatusView> = {
 };
 
 /** The service lists it as not started: only this session knows that its file did not get there. */
-const UPLOAD_FAILED: StatusView = { text: "Upload did not finish. Upload the file again.", tone: "error", icon: ALERT };
+const UPLOAD_FAILED: StatusView = { text: "Upload may not have finished. Upload the file again.", tone: "error", icon: ALERT };
 
 /** The tracker follows an assessment that the list, loaded once, may show in an earlier state. */
 function statusOf(row: HistoryRow, tracked: TrackedAssessment | undefined, uploadFailed: boolean): StatusView {

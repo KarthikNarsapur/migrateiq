@@ -129,12 +129,13 @@ nothing, and there is one poller per assessment.
   did not complete, longer than expected (the 20 minute bound), progress could not be checked, or needs
   its monthly cost again (the service put a restored one back). Two show at a time. Opening the
   assessment takes its notice away and asks again if the polling stopped.
-- **The bound** counts time awake: one round counts for at most a minute, so a computer that slept does
+- **The bound** counts time awake: one round counts for at most two minutes, so a computer that slept does
   not use it up. It starts again, once, when the scan is done and the assessment is queued.
 - **Going on by itself.** What stopped without an end is taken up again when the browser is online again,
   when the tab is shown again, or when a fresh list says `QUEUED`. One after the other, 3 s apart, and
-  after an `online` or a shown tab each at most every 30 s. The next answer takes the old notice back; if
-  it fails again, nothing is said twice.
+  after an `online` or a shown tab each at most every 30 s. Each such event is good for one more go per
+  assessment, also when its last try was still under way; without an event nothing is tried again. The
+  next answer takes back "could not be checked"; if it fails again, nothing is said twice.
 - **Request volume.** The assessment on the page polls at the normal pace. The others wait that time
   multiplied by the number of assessments being polled. In a hidden tab nobody polls more often than
   every 30 s; showing the tab catches up. A change of the number applies to waits already under way.
@@ -145,7 +146,7 @@ nothing, and there is one poller per assessment.
   expires them after about 60 minutes, so older ones are left out (`PENDING_MAX_AGE_MS`; a test keeps it
   equal to `pending_max_age_minutes` of the dev stack). If the list fails, nothing is said.
 - **A failed upload** leaves a `PENDING` record that the service cannot tell from one to start. This
-  session remembers it: it is left out of the panel, and History says "Upload did not finish". After a
+  session remembers it: it is left out of the panel, and History says "Upload may not have finished". After a
   reload that is forgotten, and it is listed as "Not started" until it expires; its page says what to do
   if the file did not finish uploading.
 - **Limit: a second tab.** Tabs share nothing (memory only). Another tab shows what the list said when it

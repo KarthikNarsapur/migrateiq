@@ -19,7 +19,7 @@ export const SLOW_INTERVAL_MS = 10_000;
 export const FAST_PHASE_MS = 60_000;
 export const MAX_POLL_MS = 20 * 60_000;
 /** One round counts for at most this much of the bound: a longer one means that the computer slept. */
-export const MAX_COUNTED_ROUND_MS = 60_000;
+export const MAX_COUNTED_ROUND_MS = 120_000;
 /** Tries, the first one included. */
 export const MAX_CONSECUTIVE_UNAVAILABLE = 5;
 

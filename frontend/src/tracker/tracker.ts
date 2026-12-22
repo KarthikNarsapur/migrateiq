@@ -118,6 +118,8 @@ interface Entry {
   expiry: ReturnType<typeof setTimeout> | null;
   /** When it was last taken up again by itself. */
   resumedAt: number;
+  /** The network or the tab came back, and nothing was heard or tried since. */
+  owed: boolean;
   /** The user was told that it is slow or could not be checked, and nothing was heard since. */
   told: boolean;
 }
@@ -156,9 +158,9 @@ export class AssessmentTracker {
     this.closed = false;
     const onVisibility = (): void => {
       this.repace();
-      if (document.visibilityState === "visible") this.resumeStopped();
+      if (document.visibilityState === "visible") this.onReturn();
     };
-    const onOnline = (): void => this.resumeStopped();
+    const onOnline = (): void => this.onReturn();
     const stopListening = onSessionChange(() => this.reset());
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
@@ -301,11 +303,17 @@ export class AssessmentTracker {
     if (entry !== undefined) this.poll(entry);
   }
 
+  /** The network or the tab is back: whatever has stopped, or stops before it hears anything, is owed another go. */
+  private onReturn(): void {
+    for (const entry of this.entries) entry.owed = entry.view.tracked && entry.view.final === null;
+    this.resumeOwed();
+  }
+
   /**
-   * Take up again what stopped without an end, if it can go on without the user. One that is not due
-   * yet follows when it is, so that no event is lost and none can cause a storm.
+   * Take up again what is owed and stopped, if it can go on without the user. One that is not due yet
+   * follows when it is. Each event is good for one go per assessment, so a failing one comes to rest.
    */
-  private resumeStopped(): void {
+  private resumeOwed(): void {
     if (this.resumeTimer !== null) clearTimeout(this.resumeTimer);
     this.resumeTimer = null;
     const now = Date.now();
@@ -313,18 +321,19 @@ export class AssessmentTracker {
     let next = Infinity;
     for (const entry of this.entries) {
       const { phase, tracked, state } = entry.view;
-      if (!tracked || (phase !== "failed" && phase !== "timed_out")) continue;
+      if (!entry.owed || !tracked || (phase !== "failed" && phase !== "timed_out")) continue;
       if (entry.cost === null && state?.status !== "QUEUED") continue;
       const left = entry.resumedAt + RESUME_INTERVAL_MS - now;
       if (left > 0) {
         next = Math.min(next, left);
         continue;
       }
+      entry.owed = false;
       entry.resumedAt = now;
       this.poll(entry, resumed * FAST_INTERVAL_MS);
       resumed += 1;
     }
-    if (next < Infinity) this.resumeTimer = setTimeout(() => this.resumeStopped(), next);
+    if (next < Infinity) this.resumeTimer = setTimeout(() => this.resumeOwed(), next);
   }
 
   /** The assessment was deleted. */
@@ -494,7 +503,8 @@ export class AssessmentTracker {
     const wasRunning = entry.view.running;
     // One that is gone stays only until its page, which says so, is closed.
     this.set(entry, { phase: "failed", running: false, error, ...(gone && { tracked: false }) });
-    if (wasRunning && !gone) this.tell(entry, "unknown");
+    if (entry.owed) this.resumeOwed();
+    if (wasRunning && !gone && entry.live === null) this.tell(entry, "unknown");
   }
 
   private repace(): void {
@@ -548,11 +558,17 @@ export class AssessmentTracker {
     this.notify({ kind, assessmentId, fileName });
   }
 
-  /** The service has said how it is: what was told before no longer holds. */
+  /**
+   * The service has said how it is: that it could not be checked, or needs its cost, no longer holds.
+   * That it takes long still does, until it ends.
+   */
   private heard(entry: Entry): void {
-    if (!entry.told) return;
     entry.told = false;
-    if (entry.view.assessmentId !== null) this.withdraw(entry.view.assessmentId);
+    entry.owed = false;
+    const refuted = (n: TrackerNotice): boolean =>
+      (n.kind === "unknown" || n.kind === "needs_cost") && n.assessmentId === entry.view.assessmentId;
+    if (!this.notices.some(refuted)) return;
+    this.notices = this.notices.filter((n) => !refuted(n));
     this.publish();
   }
 
@@ -591,6 +607,7 @@ export class AssessmentTracker {
       repace: null,
       expiry: null,
       resumedAt: -Infinity,
+      owed: false,
       told: false,
     };
     this.entries = [entry, ...this.entries];

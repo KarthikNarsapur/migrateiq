@@ -573,6 +573,48 @@ describe("a computer that slept, and a network that was away", () => {
     visibility("visible");
     await pass();
     expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    expect(news()).toContain("longer than expected"); // still true, and nobody had time to read it
+    server.set(id(1), "COMPLETED");
+    await pass(10_000);
+    expect(news()).toContain("Assessment complete");
+    expect(news()).not.toContain("longer than expected");
+  });
+
+  it("comes to rest: two failing ones taken up at different times do not wake each other", async () => {
+    await open();
+    for (const n of [1, 2]) {
+      server.set(id(n), "QUEUED");
+      await submit(`f${n}.csv`);
+      await go({ name: "upload" });
+    }
+    // Resumed 12 s apart, so that neither is due when the other is.
+    server.set(id(1), 500);
+    await pass(30_000);
+    online();
+    await pass(6_000);
+    server.set(id(2), 500);
+    await pass(6_000);
+    online();
+    await pass(60_000);
+    log = [];
+    await pass(2 * HOUR);
+    expect(log).toEqual([]);
+  });
+
+  it("goes on when the network came back during the last try, which still failed", async () => {
+    await open();
+    await submit();
+    await go({ name: "overview" });
+    server.set(id(1), "QUEUED");
+    offline = true;
+    await pass(3_000);
+    while (log.filter((line) => line === "offline").length < 4) await pass(1_000);
+    online();
+    await pass(5_000);
+    expect(news()).toBe("");
+    offline = false;
+    await pass(10_000);
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
     expect(news()).toBe("");
   });
 
@@ -655,7 +697,7 @@ describe("an upload that failed", () => {
     expect(main()).toContain("could not be uploaded");
     rows = [row(1, "PENDING", 0, "estate.csv")];
     await go({ name: "history" });
-    expect(get(".history-status").textContent).toBe("Upload did not finish. Upload the file again.");
+    expect(get(".history-status").textContent).toBe("Upload may not have finished. Upload the file again.");
     await show(1);
     await go({ name: "upload" });
     expect(panel()).toBe("");
@@ -688,6 +730,21 @@ it("one that the service puts back asks for its cost again", async () => {
   expect(runningIn()).toEqual([]);
   expect(news()).toMatch(/needs its monthly cost again.*old-7\.csv/);
   expect(panel()).toContain("Not started");
+  // Started in another tab: the old news is wrong as soon as the service says so.
+  server.set(id(7), "QUEUED");
+  rows = [row(7, "QUEUED", 60_000)];
+  await go({ name: "history" });
+  await pass(3_000);
+  expect(runningIn()).toEqual(["On-Prem to AWS"]);
+  expect(news()).toBe("");
+});
+
+it("the news that one needs its cost goes when it expires", async () => {
+  rows = [row(7, "QUEUED", 60_000)];
+  server.set(id(7), "PENDING");
+  await open();
+  await pass(3_000);
+  expect(news()).toMatch(/needs its monthly cost again/);
   await pass(HOUR); // expired: nothing is left to open
   expect(panel()).toBe("");
   expect(news()).toBe("");
