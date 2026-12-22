@@ -43,8 +43,9 @@ resource "aws_iam_role" "function" {
 # request carries no leading key at all, so it is a guard rail, not a boundary.
 # KMS: DynamoDB and S3 use the keys on the caller's behalf, so the key actions
 # are limited with kms:ViaService to those services in this region.
-# Functions that only read items (assessment_get, report_url) get kms:Decrypt
-# and kms:DescribeKey on the table key; GenerateDataKey is for writers.
+# Functions that only read items (assessment_get, assessment_list, report_url)
+# get kms:Decrypt and kms:DescribeKey on the table key; GenerateDataKey is for
+# writers.
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "upload_url" {
@@ -190,6 +191,52 @@ data "aws_iam_policy_document" "assessment_get" {
       test     = "StringEquals"
       variable = "kms:ViaService"
       values   = ["s3.${local.region}.amazonaws.com"]
+    }
+  }
+}
+
+# assessment_list queries the tenant's assessment items and nothing else: no
+# single-item read, no write, no index, no S3 and no queue.
+data "aws_iam_policy_document" "assessment_list" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
+  statement {
+    sid       = "WriteOwnLogs"
+    effect    = "Allow"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.function["assessment_list"].arn}:*"]
+  }
+
+  statement {
+    sid       = "QueryAssessmentItems"
+    effect    = "Allow"
+    actions   = ["dynamodb:Query"]
+    resources = [var.table_arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["TENANT#*"]
+    }
+  }
+
+  statement {
+    sid       = "UseTableKeyThroughDynamoDb"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:DescribeKey"]
+    resources = [var.table_kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.${local.region}.amazonaws.com"]
     }
   }
 }
@@ -510,6 +557,7 @@ locals {
     upload_url        = data.aws_iam_policy_document.upload_url.json
     assessment_start  = data.aws_iam_policy_document.assessment_start.json
     assessment_get    = data.aws_iam_policy_document.assessment_get.json
+    assessment_list   = data.aws_iam_policy_document.assessment_list.json
     assessment_worker = data.aws_iam_policy_document.assessment_worker.json
     report_url        = data.aws_iam_policy_document.report_url.json
     assessment_delete = data.aws_iam_policy_document.assessment_delete.json

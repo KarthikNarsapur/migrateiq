@@ -1,4 +1,4 @@
-# The six functions. Code comes from S3 (the packaging workflow, T2-4, builds
+# The seven functions. Code comes from S3 (the packaging workflow, T2-4, builds
 # the zip and uploads it); environment variables carry configuration only.
 #
 # Not set, and why:
