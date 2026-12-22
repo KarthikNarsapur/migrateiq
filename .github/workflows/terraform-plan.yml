@@ -23,6 +23,8 @@ jobs:
   plan-dev:
     name: plan dev
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    # Always GitHub's machine: this job holds an OIDC token and runs a pull request's
+    # Terraform, so it must not leave anything behind on a server that deploys.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

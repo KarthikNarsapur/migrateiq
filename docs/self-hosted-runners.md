@@ -1,0 +1,90 @@
+# Temporary self-hosted runners
+
+For the days when the GitHub Actions minutes are used up. Normally all jobs run on GitHub's machines, and they do so
+again as soon as the two repository variables below are deleted.
+
+| Server | Variable | Label | Runs |
+|---|---|---|---|
+| Build | `RUNNER_BUILD` | `migrateiq-build` | All checks, the build, and publishing to Cloudflare Pages |
+| Deploy | `RUNNER_DEPLOY` | `migrateiq-deploy` | Only the `deploy` job, which gets AWS access and installs no packages |
+
+**Never give one server both labels.** Code from a package that ran on the build server could otherwise take the AWS
+access of the deploy job. `terraform-plan` always runs on GitHub's machines, so a pull request that changes `infra/`
+has to wait until there are minutes again.
+
+## Create a server (do this once for each)
+
+1. In the EC2 console, Region Mumbai (`ap-south-1`), choose **Launch instance**:
+   - Name: `migrateiq-build` or `migrateiq-deploy`
+   - Image: **Ubuntu Server 24.04 LTS**, 64-bit (x86)
+   - Instance type: `t3a.medium`
+   - Key pair: **Proceed without a key pair**
+   - Network settings, **Edit**: public IP on; one inbound rule, type SSH, source type **Custom**, source the prefix
+     list `com.amazonaws.ap-south-1.ec2-instance-connect`. No other inbound rule.
+   - Storage: 30 GiB gp3, **Encrypted**
+   - Advanced details: IAM instance profile **none**; Shutdown behavior **Stop**; Metadata version **V2 only**;
+     User data: the whole content of `scripts/runner_user_data.sh`
+2. Wait about 5 minutes. Select the server, choose **Connect**, then **EC2 Instance Connect**, then **Connect**.
+3. Check that the setup has finished. This must print `/opt/migrateiq/ready`:
+
+   ```bash
+   ls /opt/migrateiq/ready
+   ```
+
+4. Become the runner user and open its folder:
+
+   ```bash
+   sudo -iu runner
+   ```
+
+   ```bash
+   cd ~/actions-runner
+   ```
+
+5. On GitHub, open the repository, **Settings > Actions > Runners > New self-hosted runner**, and choose **Linux** and
+   **x64**. Run the commands under **Download**, except the first line that makes and opens a folder. Include the one that
+   checks the hash.
+6. Run the `./config.sh` command under **Configure**, with this added at its end (for the other server:
+   `migrateiq-deploy`):
+
+   ```text
+   --unattended --name migrateiq-build --labels migrateiq-build
+   ```
+
+   The token in that command is valid for one hour. Do not send it to anyone. Do not run `./run.sh`.
+7. Turn on the cleaning before and after every job, then leave the runner user:
+
+   ```bash
+   printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/migrateiq/clean.sh\nACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/migrateiq/clean.sh\n' >> .env
+   ```
+
+   ```bash
+   exit
+   ```
+
+8. Start the runner as a service, also after a restart:
+
+   ```bash
+   cd /home/runner/actions-runner && sudo ./svc.sh install runner && sudo ./svc.sh start
+   ```
+
+9. GitHub now shows the runner as **Idle**. In EC2, remove the inbound SSH rule from the server's security group.
+10. On GitHub, **Settings > Secrets and variables > Actions > Variables**, create the variable from the table, with the
+    label as its value. Create `RUNNER_DEPLOY` only when the deploy server exists.
+
+## Use it
+
+A server stops by itself after 60 minutes without a job. Start it in the EC2 console before there is work: the build
+server for checks, both for a deployment. A job waits up to 24 hours for its server.
+
+## Cost
+
+In Mumbai a `t3a.medium` costs 0.0246 USD per hour while it runs, plus 0.005 USD per hour for its public address. The
+disk costs about 0.09 USD per day, also while the server is stopped.
+
+## Remove it
+
+1. Delete the variables `RUNNER_BUILD` and `RUNNER_DEPLOY` on GitHub. All jobs use GitHub's machines again.
+2. On GitHub, **Settings > Actions > Runners**, remove both runners.
+3. In EC2, **terminate** both servers (stopping is not enough). Check under **Volumes** that their disks are gone, and
+   delete their security groups.
