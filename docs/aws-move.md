@@ -84,9 +84,13 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
 - Not priced: Spot, dedicated servers, images with SQL Server and similar, Aurora Serverless hours, RDS `gp3` performance
   above 3,000 IOPS or 125 MiB/s, and requests to magnetic disks and Aurora Standard. The item or its note says so.
 - The inventory is of today and the bill is of last month. A server that was stopped or deleted since then is in the bill only.
-- A bucket without a reported size is usually empty, but it can be too new to be measured. It does not stop the
-  estimate, unless AWS counts objects in it. A bucket without its Region is in no total, and stops the estimate for S3.
-- Commitments shared from another account of the organisation are not in the file, so their discount gives no note.
+- A bucket with neither a size nor an object count is unknown (`buckets_not_measured`). It can simply be empty, or
+  not measured yet, or not readable. It is in no total and not in the priced share. With 0 objects it is empty; with objects but
+  no size it stops the estimate. A bucket without its Region is in no total, and stops the estimate for S3.
+- Commitments shared from another account of the organisation are not in the file. If the real cost of servers or
+  databases is below 0.9 of the list price (`FULL_PRICE_TO_LIST`) and no commitment in the file explains it, the
+  estimate carries a note that an unknown discount may not move. The cause can also be a negotiated price, or servers that were off.
+  February has 0.92 of a 730-hour month, so a short month alone does not cause the note.
 - An Aurora instance whose cluster is not in the file has a price for its hours, and a note that its storage has none.
 - The price of a bucket is None if one of its storage classes has no price.
 - `customer_presentable` checks the source of the prices. Their age is checked when they are loaded.

@@ -653,7 +653,7 @@ def test_buckets_of_two_regions_share_the_tiers_at_the_target() -> None:
     ("changes", "today", "reasons", "notes"),
     [
         ({"storage": (), "objects": 0}, D(0), (), (Note.EMPTY,)),
-        ({"storage": (), "objects": None}, None, (Reason.SIZE_UNKNOWN,), ()),
+        ({"storage": (), "objects": None}, None, (Reason.NOT_MEASURED,), ()),
         ({"storage": (), "objects": 5}, None, (Reason.SIZE_UNKNOWN,), ()),
         (
             {"storage": (BucketStorage("FutureStorage", GIB),)},
@@ -821,9 +821,46 @@ def test_something_of_unknown_size_stops_the_estimate(
     assert (row.estimated_target, row.estimate_gap) == (None, EstimateGap.SIZE_UNKNOWN)
 
 
-def test_a_bucket_that_is_probably_empty_does_not_stop_the_estimate() -> None:
-    parts = {"buckets": (bucket(), bucket("new", storage=(), objects=None))}
-    assert total(move(**parts, cost=BILL), Service.BUCKETS).estimate_gap is None
+def test_a_bucket_that_was_not_measured_is_counted_and_in_no_figure() -> None:
+    new = [bucket(f"new-{n}", storage=(), objects=None) for n in range(2)]
+    empty = bucket("empty", storage=(), objects=0)
+    plan = move(buckets=(bucket(), empty, *new), cost=BILL)
+    row = total(plan, Service.BUCKETS)
+    assert plan.gaps.buckets_not_measured == plan.data[0].unknown_sizes == 2
+    assert (row.compared, row.not_compared) == (2, 2)
+    assert (row.list_today, row.priced_share, row.estimate_gap) == (D("3.00"), D(1), None)
+
+
+@pytest.mark.parametrize(
+    ("real", "found", "warned"),
+    [
+        ("65.69", (), True),
+        ("65.70", (), False),  # 73 x 0.9
+        ("65.69", (commitment(region=LONDON),), True),
+        ("65.69", (commitment(kind="reserved_database"),), True),
+        # This one explains it, and follows the servers to the other Region.
+        ("65.69", (commitment(kind="savings_plan", region=None, description="Compute"),), False),
+    ],
+)
+def test_a_discount_that_the_file_does_not_explain_is_a_warning(
+    real: str, found: tuple[Commitment, ...], warned: bool
+) -> None:
+    cost = bill(line(COMPUTE, "BoxUsage:m5.large", real))
+    row = total(move(servers=(server(),), cost=cost, commitments=found), Service.SERVERS)
+    notes = (EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE,) if warned else ()
+    assert row.estimated_target is not None and row.estimated_target.notes == notes
+
+
+def test_an_unexplained_discount_is_for_servers_and_databases_only() -> None:
+    plan = move(**ESTATE, cost=BILL)
+    notes = {r.service: r.estimated_target.notes for r in plan.services if r.estimated_target}
+    unknown = (EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE,)
+    assert notes == {
+        Service.SERVERS: unknown,
+        Service.DATABASES: unknown,
+        Service.DISKS: (),
+        Service.BUCKETS: (),
+    }
 
 
 @pytest.mark.parametrize(
@@ -868,7 +905,13 @@ def test_an_estimate_carries_the_warning_about_a_discount_that_stays_behind(
     found: Commitment, same_account: bool, warned: set[Service]
 ) -> None:
     to = choices(same_account=same_account)
-    plan = move(**ESTATE, cost=BILL, commitments=(found,), to=to)
+    full = bill(
+        line(COMPUTE, "BoxUsage:m5.large", "73"),
+        line(EC2_OTHER, "EBS:VolumeUsage.gp2", "10"),
+        line(RDS, "InstanceUsage:db.t3.medium", "78"),
+        line(S3, "TimedStorage-ByteHrs", "3"),
+    )
+    plan = move(**ESTATE, cost=full, commitments=(found,), to=to)
     note = (EstimateNote.DISCOUNT_MAY_NOT_MOVE,)
     notes = {r.service: r.estimated_target.notes for r in plan.services if r.estimated_target}
     assert notes == {service: note if service in warned else () for service in Service}
@@ -876,7 +919,7 @@ def test_an_estimate_carries_the_warning_about_a_discount_that_stays_behind(
 
 def test_an_estimate_says_when_the_commitments_were_not_read() -> None:
     plan = move(**ESTATE, cost=BILL, regions=(RegionStatus(MUMBAI, ("commitments",)),))
-    unread = (EstimateNote.COMMITMENTS_UNREAD,)
+    unread = (EstimateNote.COMMITMENTS_UNREAD, EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE)
     assert total(plan, Service.SERVERS).estimated_target == Estimate(D("100.00"), unread)
     assert total(plan, Service.DATABASES).estimated_target == Estimate(D("88.00"), unread)
     assert total(plan, Service.DISKS).estimated_target == Estimate(D("16.00"), ())

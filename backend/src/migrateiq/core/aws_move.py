@@ -52,6 +52,9 @@ MIN_PRICED_SHARE: Final = Decimal("0.8")
 # discount explains it (AWS's largest Savings Plan discount is 72%): most did not run last month.
 MAX_REAL_TO_LIST: Final = 1 / MIN_PRICED_SHARE
 MIN_REAL_TO_LIST: Final = Decimal("0.2")
+# Below this the real cost is clearly under the list price. A short month alone is not: February
+# has 672 of the 730 hours, which is 0.92.
+FULL_PRICE_TO_LIST: Final = Decimal("0.9")
 BYTES_PER_GB: Final = 2**30
 # What an EBS gp3 volume includes. An RDS gp3 volume never includes less.
 GP3_IOPS: Final = 3000
@@ -100,6 +103,7 @@ class Reason(StrEnum):
     TENANCY = "tenancy"
     SERVERLESS = "serverless"
     SIZE_UNKNOWN = "size_unknown"
+    NOT_MEASURED = "not_measured"  # a bucket with no size and no object count: it may be empty
     CLUSTER_NOT_IN_FILE = "cluster_not_in_file"
 
 
@@ -135,6 +139,9 @@ class EstimateNote(StrEnum):
     # Today's real cost can be lower because of a commitment that stays behind. The estimate then
     # still has that discount, and is too low.
     DISCOUNT_MAY_NOT_MOVE = "discount_may_not_move"
+    # The real cost is clearly below the list price and no commitment in the file explains it. It
+    # can be a discount shared from another account, a negotiated one, or a server that was off.
+    UNKNOWN_DISCOUNT_MAY_NOT_MOVE = "unknown_discount_may_not_move"
     COMMITMENTS_UNREAD = "commitments_unread"  # there may be such a commitment
 
 
@@ -287,6 +294,7 @@ class Gaps:
     bill_status: str
     bill_warnings: tuple[str, ...]
     buckets_without_region: tuple[str, ...]
+    buckets_not_measured: int  # in no price and no share. They may simply be empty
     not_priced_needs: tuple[str, ...]
     same_region_not_charged: tuple[str, ...]
     same_region_not_priced: tuple[str, ...]
@@ -883,6 +891,7 @@ class _Estate:
             self._remember(bucket.name, parts)
             # AWS reports no size for an empty bucket, and none for one it has not measured yet.
             unknown = not bucket.storage and bucket.objects != 0
+            missing = Reason.NOT_MEASURED if bucket.objects is None else Reason.SIZE_UNKNOWN
             found.append(
                 _Raw(
                     Service.BUCKETS,
@@ -891,10 +900,10 @@ class _Estate:
                     False,
                     None if unknown else _sum(part.today for part in parts),
                     None if unknown else _sum(part.target for part in parts),
-                    (Reason.SIZE_UNKNOWN,) if unknown else _why(parts),
+                    (missing,) if unknown else _why(parts),
                     () if unknown or parts else (Note.EMPTY,),
                     gb=_gb(sum(one.size_bytes for one in bucket.storage)),
-                    # Without a count of objects either, it is most likely empty.
+                    # Without a count of objects either, it may be empty: `buckets_not_measured`.
                     unknown=unknown and bucket.objects is not None,
                 )
             )
@@ -1102,6 +1111,7 @@ def _service_total(
     real: Decimal | None,
     unread: bool,
     notes: tuple[EstimateNote, ...],
+    explained: bool,
 ) -> ServiceTotal:
     both = [i for i in items if i.today is not None and i.target is not None]
     today = sum((i.today or Decimal(0) for i in both), Decimal(0))
@@ -1131,6 +1141,8 @@ def _service_total(
         gap = EstimateGap.SHARE_TOO_SMALL
     elif not MIN_REAL_TO_LIST <= real / today <= MAX_REAL_TO_LIST:
         gap = EstimateGap.BILL_FAR_FROM_LIST
+    elif not explained and real / today < FULL_PRICE_TO_LIST:
+        notes += (EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE,)
     return ServiceTotal(
         service=service,
         region=region,
@@ -1196,14 +1208,15 @@ def _discounts(commitment: Commitment) -> set[Service]:
     return plans.get(commitment.description, {Service.SERVERS, Service.DATABASES})
 
 
+def _covers(commitment: Commitment, service: Service, region: str) -> bool:
+    return service in _discounts(commitment) and commitment.region in {None, region}
+
+
 def _estimate_notes(
     service: Service, region: str, affected: Iterable[AffectedCommitment], unread: bool
 ) -> tuple[EstimateNote, ...]:
     notes = []
-    if any(
-        service in _discounts(a.commitment) and a.commitment.region in {None, region}
-        for a in affected
-    ):
+    if any(_covers(a.commitment, service, region) for a in affected):
         notes.append(EstimateNote.DISCOUNT_MAY_NOT_MOVE)
     if unread and service in {Service.SERVERS, Service.DATABASES}:
         notes.append(EstimateNote.COMMITMENTS_UNREAD)
@@ -1284,6 +1297,9 @@ def _plan(
             service in unread.get(region, ())
             or (service is Service.BUCKETS and bool(lost_buckets)),
             _estimate_notes(service, region, affected, "commitments" in unread.get(region, ())),
+            # Commitments discount servers and databases only.
+            service not in {Service.SERVERS, Service.DATABASES}
+            or any(_covers(c, service, region) for c in inventory.commitments),
         )
         for service in Service
         for region in sources
@@ -1317,6 +1333,7 @@ def _plan(
             bill_status=inventory.cost.status,
             bill_warnings=inventory.cost.warnings,
             buckets_without_region=lost_buckets,
+            buckets_not_measured=sum(Reason.NOT_MEASURED in i.reasons for i in raw),
             not_priced_needs=NOT_PRICED_NEEDS,
             same_region_not_charged=SAME_REGION_NOT_CHARGED if same_region else (),
             same_region_not_priced=SAME_REGION_NOT_PRICED if same_region else (),
