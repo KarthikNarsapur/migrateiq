@@ -1,0 +1,827 @@
+/*
+ * The signed-in screens: start page, assessment status and results. Scoped by .app-shell where a
+ * rule must beat a shared one. Values are tokens (landing/tokens.css); cards, chips, buttons and
+ * notices come from landing/landing.css and shell/shell.css.
+ */
+
+.start,
+.screen,
+.results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-5);
+}
+
+.app-shell h1 {
+  font-size: var(--mq-font-size-2xl);
+  font-weight: var(--mq-font-weight-bold);
+  line-height: var(--mq-line-height-snug);
+}
+
+.app-shell h2 {
+  font-size: var(--mq-font-size-xl);
+  font-weight: var(--mq-font-weight-bold);
+  line-height: var(--mq-line-height-snug);
+}
+
+.app-shell .notice {
+  font-size: var(--mq-font-size-sm);
+}
+
+.app-shell .notice p {
+  margin: 0;
+  color: var(--mq-color-text);
+  font-size: inherit;
+}
+
+.app-shell .notice p.muted {
+  color: var(--mq-color-text-muted);
+}
+
+.app-shell .notice .lp-btn {
+  margin-top: var(--mq-space-3);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mq-space-3);
+}
+
+@media (max-width: 30rem) {
+  .actions .lp-btn {
+    flex: 1 1 auto;
+  }
+
+  .results-head .actions,
+  .page-head .actions {
+    width: 100%;
+  }
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--mq-radius-pill);
+  background: linear-gradient(180deg, var(--mq-color-primary), var(--mq-color-primary-deep));
+  color: var(--mq-color-on-primary);
+  font-size: var(--mq-font-size-sm);
+  font-weight: var(--mq-font-weight-bold);
+}
+
+.spinner {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: var(--mq-radius-pill);
+  animation: spin 900ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* Start page */
+.start-hero {
+  padding: var(--mq-space-5);
+  border-radius: var(--mq-radius-lg);
+  background:
+    radial-gradient(36rem 20rem at 90% 0%, var(--mq-color-band-highlight), transparent 70%),
+    linear-gradient(135deg, var(--mq-color-band-start), var(--mq-color-band-end));
+}
+
+@media (min-width: 48rem) {
+  .start-hero {
+    padding: var(--mq-space-6);
+  }
+}
+
+.app-shell .start-hero h1 {
+  color: var(--mq-color-on-band);
+}
+
+.start-hero p {
+  max-width: 90ch;
+  margin-top: var(--mq-space-2);
+  color: var(--mq-color-band-words-end);
+  font-size: var(--mq-font-size-lg);
+}
+
+.start-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-5);
+}
+
+@media (min-width: 72rem) {
+  .start-grid {
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  }
+}
+
+.start-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--mq-space-5);
+}
+
+@media (min-width: 48rem) and (max-width: 71.99rem) {
+  .start-side {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: stretch;
+  }
+}
+
+/* The form fills its card, so the action stays at the bottom whatever the side panel's height. */
+.start-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.start-form form {
+  display: grid;
+  flex: 1;
+  grid-template-rows: auto auto 1fr;
+  gap: var(--mq-space-6);
+  margin-top: var(--mq-space-5);
+}
+
+@media (min-width: 48rem) {
+  .start-form {
+    padding: var(--mq-space-6);
+  }
+}
+
+.form-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--mq-space-4);
+}
+
+.form-step-body {
+  display: grid;
+  gap: var(--mq-space-2);
+}
+
+.form-step .step-number {
+  margin-top: -0.125rem;
+}
+
+@media (max-width: 30rem) {
+  .form-step {
+    position: relative;
+    display: block;
+  }
+
+  .form-step .step-number {
+    position: absolute;
+    top: 0;
+    left: 0;
+  }
+
+  .form-step .field-label {
+    min-height: 2rem;
+    padding: 0.125rem 0 0 2.75rem;
+  }
+}
+
+.field-label {
+  color: var(--mq-color-heading);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.app-shell .field-hint {
+  margin-top: 0;
+  color: var(--mq-color-text-muted);
+  font-size: var(--mq-font-size-sm);
+}
+
+.dropzone,
+.money-input {
+  margin-top: var(--mq-space-1);
+}
+
+.dropzone {
+  border: 2px dashed var(--mq-color-control-border);
+  border-radius: var(--mq-radius-lg);
+  background: var(--mq-color-surface-alt);
+  position: relative;
+  /* One height with and without a file, so choosing one does not move the page. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-height: 14.5rem;
+  transition:
+    background-color var(--mq-duration-fast) var(--mq-easing),
+    border-color var(--mq-duration-fast) var(--mq-easing);
+}
+
+.dropzone:hover,
+.dropzone-over {
+  border-color: var(--mq-color-link);
+}
+
+.dropzone-over {
+  border-style: solid;
+  background: var(--mq-color-primary-soft);
+}
+
+/* The real file input is visually hidden: show its focus on the zone. */
+.dropzone:has(input:focus-visible) {
+  outline: var(--mq-focus-width) solid var(--mq-color-focus);
+  outline-offset: 2px;
+}
+
+.dropzone:has(input[aria-invalid="true"]) {
+  border-color: var(--mq-color-danger-text);
+}
+
+.dropzone-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mq-space-2);
+  padding: var(--mq-space-5) var(--mq-space-4);
+  text-align: center;
+  cursor: pointer;
+}
+
+.dropzone-empty .lp-icon-tile {
+  width: 3.5rem;
+  height: 3.5rem;
+  margin-bottom: var(--mq-space-1);
+}
+
+.dropzone-title {
+  color: var(--mq-color-heading);
+  font-size: var(--mq-font-size-lg);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.chosen-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mq-space-3);
+  padding: var(--mq-space-4);
+}
+
+.app-shell .chosen-file-text {
+  display: grid;
+  flex: 1 1 10rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.chosen-file-name {
+  color: var(--mq-color-heading);
+  font-size: var(--mq-font-size-md);
+  font-weight: var(--mq-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.chosen-file-actions {
+  display: flex;
+  gap: var(--mq-space-1);
+}
+
+.app-shell .chosen-file-actions .lp-btn {
+  color: var(--mq-color-link);
+}
+
+.money-input {
+  display: flex;
+  max-width: 22rem;
+  min-height: var(--mq-cta-height);
+  border: var(--mq-border-width) solid var(--mq-color-control-border);
+  border-radius: var(--mq-radius-md);
+  background: var(--mq-color-surface);
+  overflow: hidden;
+}
+
+.money-input > span {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: var(--mq-space-4);
+  border-right: var(--mq-border-width) solid var(--mq-color-border);
+  background: var(--mq-color-surface-alt);
+  color: var(--mq-color-text-muted);
+  font-size: var(--mq-font-size-sm);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.money-input input {
+  flex: 1;
+  min-width: 0;
+  padding: var(--mq-space-2) var(--mq-space-4);
+  border: 0;
+  background: transparent;
+  color: var(--mq-color-text);
+  font: inherit;
+  font-size: var(--mq-font-size-lg);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .money-input input:focus-visible {
+  outline: none;
+}
+
+.money-input:focus-within {
+  outline: var(--mq-focus-width) solid var(--mq-color-focus);
+  outline-offset: 2px;
+}
+
+.money-input:has(input[aria-invalid="true"]) {
+  border-color: var(--mq-color-danger-text);
+}
+
+.form-submit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mq-space-3) var(--mq-space-4);
+  align-self: end;
+  padding-top: var(--mq-space-5);
+  border-top: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.app-shell .form-status {
+  margin: 0;
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-md);
+}
+
+@media (max-width: 30rem) {
+  .form-submit .lp-btn {
+    width: 100%;
+  }
+}
+
+.side-list,
+.check-list {
+  display: grid;
+  gap: var(--mq-space-4);
+  margin-top: var(--mq-space-4);
+}
+
+.side-list li {
+  display: flex;
+  gap: var(--mq-space-4);
+}
+
+.app-shell .side-list p {
+  margin-top: var(--mq-space-1);
+}
+
+.check-list {
+  gap: var(--mq-space-3);
+  font-size: var(--mq-font-size-sm);
+}
+
+.check-list li {
+  display: flex;
+  gap: var(--mq-space-3);
+}
+
+.check-list .icon {
+  margin-top: 0.125rem;
+  color: var(--mq-color-success);
+}
+
+.app-shell .scan-note {
+  display: flex;
+  gap: var(--mq-space-3);
+  margin-top: var(--mq-space-4);
+  padding-top: var(--mq-space-4);
+  border-top: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.scan-note .icon {
+  margin-top: 0.125rem;
+  color: var(--mq-color-icon);
+}
+
+.start-steps ol {
+  display: grid;
+  gap: var(--mq-space-4);
+  margin-top: var(--mq-space-4);
+}
+
+.start-steps li {
+  display: flex;
+  gap: var(--mq-space-4);
+}
+
+@media (min-width: 64rem) {
+  .start-steps ol {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Assessment */
+.page-head,
+.results-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mq-space-3) var(--mq-space-5);
+}
+
+.page-head-text {
+  min-width: 0;
+}
+
+.page-head code {
+  overflow-wrap: anywhere;
+}
+
+.app-shell code {
+  font-family: var(--mq-font-mono);
+  font-size: 0.9em;
+}
+
+.app-shell .btn-danger-text {
+  color: var(--mq-color-danger-text);
+}
+
+.confirm {
+  display: grid;
+  gap: var(--mq-space-4);
+  border-color: var(--mq-color-alert-border);
+}
+
+.app-shell .confirm p {
+  margin: 0;
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-md);
+}
+
+.status-card {
+  display: grid;
+  gap: var(--mq-space-5);
+}
+
+.status-success,
+.status-error {
+  padding-block: var(--mq-space-3);
+}
+
+.status-success {
+  border-color: var(--mq-color-success);
+  background: var(--mq-color-success-soft);
+}
+
+.status-error {
+  border-color: var(--mq-color-alert-border);
+  background: var(--mq-color-alert-bg);
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  color: var(--mq-color-link);
+}
+
+.status-success .status-line {
+  color: var(--mq-color-success);
+}
+
+.status-error .status-line {
+  color: var(--mq-color-danger-text);
+}
+
+.app-shell .status-line p {
+  margin: 0;
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-md);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.stages {
+  display: grid;
+  gap: var(--mq-space-3);
+}
+
+@media (min-width: 40rem) {
+  .stages {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.stage {
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  padding: var(--mq-space-3);
+  border: var(--mq-border-width) solid var(--mq-color-border);
+  border-radius: var(--mq-radius-md);
+  color: var(--mq-color-text-muted);
+  font-size: var(--mq-font-size-sm);
+}
+
+.stage .step-number {
+  background: var(--mq-color-surface-alt);
+  color: var(--mq-color-text-muted);
+}
+
+.stage-current {
+  border-color: var(--mq-color-link);
+  background: var(--mq-color-primary-soft);
+  color: var(--mq-color-heading);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.stage-current .step-number {
+  background: var(--mq-color-primary);
+  color: var(--mq-color-on-primary);
+}
+
+.stage-done {
+  color: var(--mq-color-text);
+}
+
+.stage-done .step-number {
+  background: var(--mq-color-success-soft);
+  color: var(--mq-color-success);
+}
+
+.problems summary {
+  min-height: var(--mq-touch-target);
+  align-content: center;
+  font-weight: var(--mq-font-weight-medium);
+  cursor: pointer;
+}
+
+.problems li {
+  overflow-wrap: anywhere;
+}
+
+.resume-form {
+  display: grid;
+  justify-items: start;
+  gap: var(--mq-space-3);
+}
+
+.app-shell .resume-form > p {
+  margin: 0;
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-md);
+}
+
+.resume-form .money-input {
+  width: 100%;
+}
+
+/* Results */
+.tiles {
+  display: grid;
+  gap: var(--mq-space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+
+.tile dt {
+  color: var(--mq-color-text-muted);
+  font-size: var(--mq-font-size-sm);
+}
+
+.tile dd {
+  margin-top: var(--mq-space-1);
+  color: var(--mq-color-heading);
+  font-size: 1.625rem;
+  font-weight: var(--mq-font-weight-bold);
+  line-height: var(--mq-line-height-snug);
+  overflow-wrap: anywhere;
+}
+
+.tile .tile-note {
+  color: var(--mq-color-text-muted);
+  font-size: var(--mq-font-size-xs);
+  font-weight: var(--mq-font-weight-regular);
+}
+
+.tile-main {
+  border-color: transparent;
+  background: linear-gradient(135deg, var(--mq-color-band-start), var(--mq-color-band-end));
+}
+
+.tile-main dt {
+  color: var(--mq-color-band-words-end);
+}
+
+.tile-main dd {
+  color: var(--mq-color-on-band);
+}
+
+.panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-5);
+}
+
+@media (min-width: 72rem) {
+  .panels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .panel-wide {
+    grid-column: 1 / -1;
+  }
+}
+
+.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--mq-space-4);
+}
+
+.app-shell .panel h3 {
+  font-size: var(--mq-font-size-lg);
+}
+
+.app-shell .panel :is(p, .muted) {
+  margin: 0;
+  font-size: var(--mq-font-size-sm);
+}
+
+.app-shell .panel p:not(.muted) {
+  color: var(--mq-color-text);
+}
+
+.app-shell table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--mq-font-size-sm);
+}
+
+.app-shell :is(th, td) {
+  padding: var(--mq-space-2) var(--mq-space-3);
+  border-bottom: var(--mq-border-width) solid var(--mq-color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.app-shell tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.app-shell tbody th {
+  font-weight: var(--mq-font-weight-regular);
+}
+
+.app-shell .key-values :is(th, td) {
+  padding-inline: 0;
+}
+
+.app-shell .key-values th {
+  padding-right: var(--mq-space-4);
+  color: var(--mq-color-text-muted);
+}
+
+.app-shell .key-values td {
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.app-shell :is(.key-values td, .num) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell :is(.key-values td, td.num) {
+  white-space: nowrap;
+}
+
+@media (max-width: 24rem) {
+  .app-shell .panel > table td {
+    white-space: normal;
+  }
+}
+
+.app-shell .data-table thead th {
+  background: var(--mq-color-surface-alt);
+  color: var(--mq-color-heading);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.app-shell .total-row > * {
+  border-top: 2px solid var(--mq-color-border-strong);
+  font-weight: var(--mq-font-weight-bold);
+}
+
+.table-scroll {
+  overflow-x: auto;
+  border: var(--mq-border-width) solid var(--mq-color-border);
+  border-radius: var(--mq-radius-md);
+}
+
+.table-scroll td {
+  white-space: nowrap;
+}
+
+.table-scroll thead th {
+  min-width: 6rem;
+  vertical-align: bottom;
+}
+
+/* The server name stays in view while the other columns scroll. */
+.app-shell .table-scroll :is(.cell-name, thead th:first-child) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 8rem;
+  max-width: 11rem;
+  border-right: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.app-shell .table-scroll .cell-name {
+  background: var(--mq-color-surface);
+  color: var(--mq-color-heading);
+  font-weight: var(--mq-font-weight-medium);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.app-shell .table-scroll .cell-os {
+  min-width: 11rem;
+  white-space: normal;
+}
+
+.app-shell .table-scroll .cell-notes {
+  min-width: 18rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.service-bar {
+  display: block;
+  border-radius: var(--mq-radius-sm);
+}
+
+.service-bar rect {
+  stroke: var(--mq-color-surface);
+  stroke-width: 1px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-right: var(--mq-space-2);
+  border-radius: 3px;
+}
+
+.series-1 {
+  fill: var(--mq-color-series-1);
+  background: var(--mq-color-series-1);
+}
+
+.series-2 {
+  fill: var(--mq-color-series-2);
+  background: var(--mq-color-series-2);
+}
+
+.series-3 {
+  fill: var(--mq-color-series-3);
+  background: var(--mq-color-series-3);
+}
+
+.series-4 {
+  fill: var(--mq-color-series-4);
+  background: var(--mq-color-series-4);
+}
+
+.assumptions {
+  display: grid;
+  gap: var(--mq-space-3);
+  max-width: 90ch;
+  font-size: var(--mq-font-size-sm);
+}
+
+/* Forced colours (Windows High Contrast): the current item and the controls stay recognisable. */
+@media (forced-colors: active) {
+  .app-nav-link[aria-current="page"] {
+    outline: 2px solid Highlight;
+  }
+
+  .swatch,
+  .service-bar {
+    forced-color-adjust: none;
+  }
+}

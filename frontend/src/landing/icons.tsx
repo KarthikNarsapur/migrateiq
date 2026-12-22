@@ -1,5 +1,5 @@
 /**
- * Inline SVG icons for the landing page (24px grid, stroke style). Decorative: hidden from
+ * Inline SVG icons for the landing page and the signed-in app (24px grid, stroke style). Decorative: hidden from
  * assistive technology, never focusable. Colour comes from `currentColor`, so CSS sets it.
  */
 
@@ -209,6 +209,60 @@ export function SheetIcon(props: IconProps) {
     <Icon {...props}>
       <rect x="4" y="3.5" width="16" height="17" rx="2" />
       <path d="M4 9h16M4 14.5h16M10 9v11.5" />
+    </Icon>
+  );
+}
+
+/** On-premises server moving to the cloud. */
+export function MigrateIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M8.5 11.5H7a3.75 3.75 0 0 1-.4-7.48A5 5 0 0 1 16.1 5.1a3.25 3.25 0 0 1 .9 6.4h-1.5" />
+      <path d="M12 15V8.5M9.5 11 12 8.5l2.5 2.5" />
+      <rect x="4.5" y="16" width="15" height="4.5" rx="1.25" />
+      <path d="M7.5 18.25h.01M11 18.25h5.5" />
+    </Icon>
+  );
+}
+
+export function MenuIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 7h16M4 12h16M4 17h16" />
+    </Icon>
+  );
+}
+
+export function CloseIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m6 6 12 12M18 6 6 18" />
+    </Icon>
+  );
+}
+
+export function SignOutIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M14 4H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7" />
+      <path d="M10.5 12H20M16.5 8.5 20 12l-3.5 3.5" />
+    </Icon>
+  );
+}
+
+export function AlertIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5v5.25M12 16h.01" />
+    </Icon>
+  );
+}
+
+export function PlusIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M12 5v14M5 12h14" />
     </Icon>
   );
 }

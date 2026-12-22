@@ -9,10 +9,6 @@
  */
 
 import type { ReactNode } from "react";
-import "@fontsource/roboto/latin-300.css";
-import "@fontsource/roboto/latin-400.css";
-import "@fontsource/roboto/latin-500.css";
-import "@fontsource/roboto/latin-700.css";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { BrandLogo } from "./BrandLogo";
 import {
@@ -24,7 +20,6 @@ import {
   GaugeIcon,
   KeyIcon,
   LockIcon,
-  MoonIcon,
   ReportIcon,
   ScaleIcon,
   ScanIcon,
@@ -32,12 +27,13 @@ import {
   SheetIcon,
   ShieldIcon,
   StorageIcon,
-  SunIcon,
   TrashIcon,
   UploadIcon,
   UsersIcon,
 } from "./icons";
 import { useTheme } from "./theme";
+import { ThemeToggle } from "./ThemeToggle";
+import "./fonts";
 import "./tokens.css";
 import "./landing.css";
 
@@ -308,21 +304,6 @@ function ResultsPreview() {
         Illustrative layout. Your figures come from your own inventory and AWS Price List rates.
       </figcaption>
     </figure>
-  );
-}
-
-function ThemeToggle({ theme, onToggle }: { readonly theme: "light" | "dark"; readonly onToggle: () => void }) {
-  const dark = theme === "dark";
-  return (
-    <button
-      type="button"
-      className="lp-btn lp-btn-icon"
-      aria-label="Dark mode"
-      aria-pressed={dark}
-      onClick={onToggle}
-    >
-      {dark ? <SunIcon /> : <MoonIcon />}
-    </button>
   );
 }
 

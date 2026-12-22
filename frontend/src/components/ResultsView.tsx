@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { AppConfig } from "../config";
 import type { AssessmentResult, Cell } from "../api/assessments";
 import { downloadReport, getReportLink, type ReportFormat } from "../api/reports";
+import { DownloadIcon } from "../landing/icons";
 import { ErrorNotice } from "./ErrorNotice";
 
 const PAGE_SIZE = 100;
@@ -69,6 +70,68 @@ const SUMMARY_ROWS: ReadonlyArray<readonly [string, string]> = [
   ["Complete", "is_complete"],
 ];
 
+/** A titled card. The title is a heading, so the page can be scanned by headings. */
+function Panel({
+  title,
+  wide = false,
+  children,
+}: {
+  readonly title: string;
+  readonly wide?: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className={wide ? "lp-card panel panel-wide" : "lp-card panel"}>
+      <h3>{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+/** A wide table scrolls in its own box, never the page; focusable so the keyboard can scroll it. */
+function TableScroll({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+  return (
+    <div className="table-scroll" role="region" aria-label={label} tabIndex={0}>
+      {children}
+    </div>
+  );
+}
+
+const SERIES = 4;
+
+function seriesClass(index: number): string {
+  return `series-${Math.min(index, SERIES - 1) + 1}`;
+}
+
+/**
+ * The service lines as shares of one bar. Decorative: the table next to it has the figures. Left
+ * out unless every line is a plain amount. Widths are SVG attributes: the CSP forbids styles.
+ */
+function ServiceBar({ amounts }: { readonly amounts: readonly number[] }) {
+  const total = amounts.reduce((sum, amount) => sum + amount, 0);
+  if (!amounts.every((amount) => amount >= 0) || !(total > 0) || !Number.isFinite(total)) return null;
+  return (
+    <svg className="service-bar" aria-hidden="true" focusable="false" width="100%" height="12">
+      {amounts.map((amount, index) => {
+        const before = amounts.slice(0, index).reduce((sum, a) => sum + a, 0);
+        return (
+          <rect
+            key={index}
+            className={seriesClass(index)}
+            x={`${(before / total) * 100}%`}
+            width={`${(amount / total) * 100}%`}
+            height="12"
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
+function amountOf(value: Cell): number {
+  return typeof value === "string" && value.trim() !== "" ? Number(value) : typeof value === "number" ? value : NaN;
+}
+
 export function ResultsView({
   config,
   assessmentId,
@@ -95,6 +158,15 @@ export function ResultsView({
   );
   const licences = (result.licences ?? []).filter((line) => Number(line.servers) > 0);
 
+  /** One comparison figure as shown everywhere on the page: withheld ones read "Not available". */
+  function tcoText(key: string, kind: "money" | "percent"): string {
+    if ((key.includes("_sp_") && !spAvailable) || (key.startsWith("saving_") && !comparable)) {
+      return NOT_AVAILABLE;
+    }
+    return kind === "money" ? money(result.tco[key], currency) : percent(result.tco[key]);
+  }
+  const count = (key: string): Value => result.summary[key] ?? result.tco[key];
+
   async function download(format: ReportFormat): Promise<void> {
     setError(null);
     setDownloading(format);
@@ -109,223 +181,309 @@ export function ResultsView({
   }
 
   return (
-    <section aria-labelledby="results-heading">
-      <h2 id="results-heading">Results</h2>
-
-      <div className="actions">
-        <button type="button" disabled={downloading !== null} onClick={() => void download("pdf")}>
-          Download PDF report
-        </button>
-        <button type="button" disabled={downloading !== null} onClick={() => void download("csv")}>
-          Download CSV report
-        </button>
+    <section className="results" aria-labelledby="results-heading">
+      <div className="results-head">
+        <h2 id="results-heading">Results</h2>
+        <div className="actions">
+          <button
+            type="button"
+            className="lp-btn lp-btn-primary"
+            disabled={downloading !== null}
+            onClick={() => void download("pdf")}
+          >
+            <DownloadIcon className="icon icon-sm" />
+            Download PDF report
+          </button>
+          <button
+            type="button"
+            className="lp-btn btn-secondary"
+            disabled={downloading !== null}
+            onClick={() => void download("csv")}
+          >
+            <DownloadIcon className="icon icon-sm" />
+            Download CSV report
+          </button>
+        </div>
       </div>
       {error !== null && <ErrorNotice error={error} context="report" />}
 
-      <h3>Cost comparison</h3>
-      <table>
-        <tbody>
-          {TCO_ROWS.map(([label, key, kind]) => (
-            <tr key={key}>
-              <th scope="row">{label}</th>
-              <td>
-                {(key.includes("_sp_") && !spAvailable) || (key.startsWith("saving_") && !comparable)
-                  ? NOT_AVAILABLE
-                  : kind === "money"
-                    ? money(result.tco[key], currency)
-                    : percent(result.tco[key])}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {!comparable && <p><strong>{NO_COMPARISON}.</strong> There is no running server in the total, so there is no saving to show.</p>}
-      {!spAvailable && <p className="muted">Savings Plan figures: {SP_UNAVAILABLE_REASON}.</p>}
+      <dl className="tiles">
+        <div className="lp-card tile tile-main">
+          <dt>AWS on-demand, monthly</dt>
+          <dd>{tcoText("aws_on_demand_monthly", "money")}</dd>
+        </div>
+        <div className="lp-card tile">
+          <dt>Current monthly cost</dt>
+          <dd>{tcoText("current_monthly", "money")}</dd>
+          <dd className="tile-note">As you entered it</dd>
+        </div>
+        <div className="lp-card tile">
+          <dt>Monthly saving, on-demand</dt>
+          <dd>{tcoText("saving_on_demand_monthly", "money")}</dd>
+          {comparable && (
+            <dd className="tile-note">{tcoText("saving_on_demand_pct", "percent")} of the current cost</dd>
+          )}
+        </div>
+        <div className="lp-card tile">
+          <dt>Servers in the total</dt>
+          <dd>{text(count("servers_priced"))}</dd>
+          <dd className="tile-note">{text(count("servers_total"))} in the inventory</dd>
+        </div>
+      </dl>
 
-      {result.serviceSummary && (
-        <>
-          <h3>Monthly cost by AWS service (On-Demand)</h3>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Service</th>
-                <th scope="col">Servers</th>
-                <th scope="col">Monthly cost</th>
-              </tr>
-            </thead>
+      <div className="panels">
+        <Panel title="Cost comparison">
+          <table className="key-values">
             <tbody>
-              {result.serviceSummary.lines.map((line) => (
-                <tr key={line.id}>
-                  <th scope="row">{line.service}</th>
-                  <td>{text(line.servers)}</td>
-                  <td>{money(line.monthly, currency)}</td>
+              {TCO_ROWS.map(([label, key, kind]) => (
+                <tr key={key}>
+                  <th scope="row">{label}</th>
+                  <td>{tcoText(key, kind)}</td>
                 </tr>
               ))}
-              <tr>
-                <th scope="row">Total (equals AWS on-demand, monthly)</th>
-                <td />
-                <td>{money(result.serviceSummary.totalMonthly, currency)}</td>
-              </tr>
             </tbody>
           </table>
-        </>
-      )}
+          {!comparable && (
+            <p>
+              <strong>{NO_COMPARISON}.</strong> There is no running server in the total, so there is
+              no saving to show.
+            </p>
+          )}
+          {!spAvailable && <p className="muted">Savings Plan figures: {SP_UNAVAILABLE_REASON}.</p>}
+        </Panel>
 
-      {excluded.length > 0 && (
-        <>
-          <h3>Servers left out of the total: powered off or suspended</h3>
-          <p>
-            {excluded.length} {excluded.length === 1 ? "server is" : "servers are"} powered off or
-            suspended, so {excluded.length === 1 ? "it is" : "they are"} not in any total on this
-            page. If migrated, {excluded.length === 1 ? "it" : "they"} would add{" "}
-            {money(result.tco.excluded_would_add_monthly, currency)} a month (On-Demand).
-          </p>
-          <div className="table-scroll">
-            <table>
+        <Panel title="Summary">
+          <table className="key-values">
+            <tbody>
+              {summaryRows.map(([label, key]) => (
+                <tr key={key}>
+                  <th scope="row">{label}</th>
+                  <td>{text(count(key))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Panel>
+
+        {result.serviceSummary && (
+          <Panel title="Monthly cost by AWS service (On-Demand)">
+            <ServiceBar amounts={result.serviceSummary.lines.map((line) => amountOf(line.monthly))} />
+            <table className="data-table">
               <thead>
                 <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Power state</th>
-                  <th scope="col">vCPU</th>
-                  <th scope="col">Memory (GB)</th>
-                  <th scope="col">Storage (GB)</th>
-                  <th scope="col">Would cost / month</th>
+                  <th scope="col">Service</th>
+                  <th scope="col" className="num">
+                    Servers
+                  </th>
+                  <th scope="col" className="num">
+                    Monthly cost
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {excluded.slice(0, EXCLUDED_CAP).map((server, index) => (
-                  <tr key={index}>
-                    <td>{text(server.name)}</td>
-                    <td>{text(server.power_state)}</td>
-                    <td>{text(server.vcpu)}</td>
-                    <td>{text(server.memory_gb)}</td>
-                    <td>{text(server.storage_gb)}</td>
-                    <td>{money(server.on_demand_monthly, currency)}</td>
+                {result.serviceSummary.lines.map((line, index) => (
+                  <tr key={line.id}>
+                    <th scope="row">
+                      <span className={`swatch ${seriesClass(index)}`} aria-hidden="true" />
+                      {line.service}
+                    </th>
+                    <td className="num">{text(line.servers)}</td>
+                    <td className="num">{money(line.monthly, currency)}</td>
                   </tr>
                 ))}
+                <tr className="total-row">
+                  <th scope="row">Total (equals AWS on-demand, monthly)</th>
+                  <td />
+                  <td className="num">{money(result.serviceSummary.totalMonthly, currency)}</td>
+                </tr>
               </tbody>
             </table>
-          </div>
-          {excluded.length > EXCLUDED_CAP && (
-            <p className="muted">
-              Showing the first {EXCLUDED_CAP} of {excluded.length}, and {excluded.length - EXCLUDED_CAP} more:
-              see the CSV or PDF report for the full list.
-            </p>
-          )}
-        </>
-      )}
+          </Panel>
+        )}
 
-      {result.licences !== undefined && (
-        <>
-          <h3>Licences not included in the total</h3>
-          {licences.length === 0 ? (
-            <p className="muted">No servers were flagged.</p>
-          ) : (
-            <>
-              <p className="muted">
-                Prices are bring-your-own-licence. Servers in the total, by the licence that is not
-                in their price:
-              </p>
-              <table>
+        {result.licences !== undefined && (
+          <Panel title="Licences not included in the total">
+            {licences.length === 0 ? (
+              <p className="muted">No servers were flagged.</p>
+            ) : (
+              <>
+                <p className="muted">
+                  Prices are bring-your-own-licence. Servers in the total, by the licence that is not
+                  in their price:
+                </p>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Licence</th>
+                      <th scope="col" className="num">
+                        Servers
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {licences.map((line) => (
+                      <tr key={line.id}>
+                        <th scope="row">{line.label}</th>
+                        <td className="num">{text(line.servers)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+          </Panel>
+        )}
+
+        {excluded.length > 0 && (
+          <Panel title="Servers left out of the total: powered off or suspended" wide>
+            <p>
+              {excluded.length} {excluded.length === 1 ? "server is" : "servers are"} powered off or
+              suspended, so {excluded.length === 1 ? "it is" : "they are"} not in any total on this
+              page. If migrated, {excluded.length === 1 ? "it" : "they"} would add{" "}
+              {money(result.tco.excluded_would_add_monthly, currency)} a month (On-Demand).
+            </p>
+            <TableScroll label="Servers left out of the total">
+              <table className="data-table">
                 <thead>
                   <tr>
-                    <th scope="col">Licence</th>
-                    <th scope="col">Servers</th>
+                    <th scope="col">Name</th>
+                    <th scope="col">Power state</th>
+                    <th scope="col" className="num">
+                      vCPU
+                    </th>
+                    <th scope="col" className="num">
+                      Memory (GB)
+                    </th>
+                    <th scope="col" className="num">
+                      Storage (GB)
+                    </th>
+                    <th scope="col" className="num">
+                      Would cost / month
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {licences.map((line) => (
-                    <tr key={line.id}>
-                      <th scope="row">{line.label}</th>
-                      <td>{text(line.servers)}</td>
+                  {excluded.slice(0, EXCLUDED_CAP).map((server, index) => (
+                    <tr key={index}>
+                      <td className="cell-name">{text(server.name)}</td>
+                      <td>{text(server.power_state)}</td>
+                      <td className="num">{text(server.vcpu)}</td>
+                      <td className="num">{text(server.memory_gb)}</td>
+                      <td className="num">{text(server.storage_gb)}</td>
+                      <td className="num">{money(server.on_demand_monthly, currency)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </>
+            </TableScroll>
+            {excluded.length > EXCLUDED_CAP && (
+              <p className="muted">
+                Showing the first {EXCLUDED_CAP} of {excluded.length}, and{" "}
+                {excluded.length - EXCLUDED_CAP} more: see the CSV or PDF report for the full list.
+              </p>
+            )}
+          </Panel>
+        )}
+
+        <Panel title="Servers" wide>
+          <TableScroll label="Servers">
+            <table className="data-table servers-table">
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col">OS</th>
+                  <th scope="col" className="num">
+                    vCPU
+                  </th>
+                  <th scope="col" className="num">
+                    Memory (GB)
+                  </th>
+                  <th scope="col" className="num">
+                    Storage provisioned (GB)
+                  </th>
+                  <th scope="col" className="num">
+                    Storage in use (GB)
+                  </th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Instance type</th>
+                  <th scope="col">Confidence</th>
+                  <th scope="col" className="num">
+                    On-demand / month
+                  </th>
+                  <th scope="col" className="num">
+                    Savings Plan / month
+                  </th>
+                  <th scope="col">Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((server, index) => (
+                  <tr key={page * PAGE_SIZE + index}>
+                    <td className="cell-name">{text(server.name)}</td>
+                    <td className="cell-os">{text(server.os)}</td>
+                    <td className="num">{text(server.vcpu)}</td>
+                    <td className="num">{text(server.memory_gb)}</td>
+                    <td className="num">{text(server.storage_gb)}</td>
+                    <td className="num">{text(server.storage_in_use_gb)}</td>
+                    <td>{text(server.status)}</td>
+                    <td>
+                      {server.instance_type ? (
+                        <span className="lp-chip">{text(server.instance_type)}</span>
+                      ) : (
+                        text(server.instance_type)
+                      )}
+                    </td>
+                    <td>{text(server.confidence)}</td>
+                    <td className="num">{money(server.on_demand_monthly, currency)}</td>
+                    <td className="num">
+                      {spAvailable ? money(server.one_year_sp_monthly, currency) : NOT_AVAILABLE}
+                    </td>
+                    <td className="cell-notes">{text(server.notes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableScroll>
+          <p className="muted">
+            Storage is priced on the provisioned size. Storage in use is shown for information only.
+          </p>
+          {pages > 1 && (
+            <div className="actions">
+              <button
+                type="button"
+                className="lp-btn btn-secondary"
+                disabled={page === 0}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </button>
+              <span className="muted">
+                Page {page + 1} of {pages}
+              </span>
+              <button
+                type="button"
+                className="lp-btn btn-secondary"
+                disabled={page >= pages - 1}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </button>
+            </div>
           )}
-        </>
-      )}
+        </Panel>
 
-      <h3>Summary</h3>
-      <table>
-        <tbody>
-          {summaryRows.map(([label, key]) => (
-            <tr key={key}>
-              <th scope="row">{label}</th>
-              <td>{text(result.summary[key] ?? result.tco[key])}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <h3>Servers</h3>
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              <th scope="col">OS</th>
-              <th scope="col">vCPU</th>
-              <th scope="col">Memory (GB)</th>
-              <th scope="col">Storage provisioned (GB)</th>
-              <th scope="col">Storage in use (GB)</th>
-              <th scope="col">Status</th>
-              <th scope="col">Instance type</th>
-              <th scope="col">Confidence</th>
-              <th scope="col">On-demand / month</th>
-              <th scope="col">Savings Plan / month</th>
-              <th scope="col">Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((server, index) => (
-              <tr key={page * PAGE_SIZE + index}>
-                <td>{text(server.name)}</td>
-                <td>{text(server.os)}</td>
-                <td>{text(server.vcpu)}</td>
-                <td>{text(server.memory_gb)}</td>
-                <td>{text(server.storage_gb)}</td>
-                <td>{text(server.storage_in_use_gb)}</td>
-                <td>{text(server.status)}</td>
-                <td>{text(server.instance_type)}</td>
-                <td>{text(server.confidence)}</td>
-                <td>{money(server.on_demand_monthly, currency)}</td>
-                <td>{spAvailable ? money(server.one_year_sp_monthly, currency) : NOT_AVAILABLE}</td>
-                <td>{text(server.notes)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {result.assumptions !== undefined && result.assumptions.length > 0 && (
+          <Panel title="Assumptions" wide>
+            <ul className="assumptions">
+              {result.assumptions.map((item) => (
+                <li key={item.id}>
+                  <strong>{item.value}</strong>: {item.text}
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        )}
       </div>
-      <p className="muted">
-        Storage is priced on the provisioned size. Storage in use is shown for information only.
-      </p>
-      {pages > 1 && (
-        <div className="actions">
-          <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>
-            Previous
-          </button>
-          <span className="muted">
-            Page {page + 1} of {pages}
-          </span>
-          <button type="button" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>
-            Next
-          </button>
-        </div>
-      )}
-      {result.assumptions !== undefined && result.assumptions.length > 0 && (
-        <>
-          <h3>Assumptions</h3>
-          <ul>
-            {result.assumptions.map((item) => (
-              <li key={item.id}>
-                <strong>{item.value}</strong>: {item.text}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
     </section>
   );
 }

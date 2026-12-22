@@ -54,6 +54,26 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 - `BrandLogo.tsx` is the slot for an official logo file; it renders the text wordmark today.
 - No external images, fonts, scripts or links; icons are inline SVG (`icons.tsx`).
 
+## Signed-in area
+
+`src/shell/AppShell.tsx` frames every signed-in screen: top bar, sidebar menu and main region.
+
+- The menu is the typed list in `src/shell/navigation.tsx`. The first item, "On-Prem to AWS
+  Migration", covers the start page (`/`) and the assessment pages. Add an area by adding an item;
+  list only areas that exist.
+- From 60rem the sidebar is always shown and the menu button narrows it to icons. Below that it is
+  a modal drawer (focus moves in and back, the rest is `inert`, Escape, the scrim and navigation
+  close it). Both states are in memory only.
+- The look comes from the landing page: the same `tokens.css`, icons, `BrandLogo`, theme toggle and
+  the shared part of `landing.css` (buttons, cards, notices, focus ring). `shell/shell.css` holds
+  the frame and `components/screens.css` the screens. `App.tsx` imports the four files in cascade
+  order; do not import them elsewhere in another order.
+- A dropped file only becomes the chosen file; submitting runs the same `upload/guard.ts` checks as
+  for a picked one. The start page takes its size limits from `guard.ts`, and a test keeps the
+  server limit equal to the parser's `MAX_ROWS`.
+- There is no list-assessments API, so the app shows no history: an assessment is reachable only by
+  its URL.
+
 ## Sign-in (CLAUDE.md rule 1)
 
 - Cognito managed login, OAuth 2.0 authorization code flow with **PKCE (S256)**, `state` and an

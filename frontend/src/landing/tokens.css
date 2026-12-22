@@ -1,7 +1,8 @@
 /*
- * Design tokens for the public landing page, after the CloudThat Brand Manual 2024 and the
- * security360 product site. landing.css takes every colour, font, radius, shadow, spacing and
- * motion value from here (only small component dimensions are literal), so the page is restyled
+ * Design tokens for the landing page and the signed-in app, after the CloudThat Brand Manual 2024 and the
+ * security360 product site. landing.css, shell/shell.css and
+ * components/screens.css take every colour, font, radius, shadow, spacing and
+ * motion value from here (only small component dimensions are literal), so both are restyled
  * by editing this file alone.
  *
  * Brand source values (manual):
@@ -24,6 +25,10 @@
  *   text #e6edf5 / muted #9fb0c3 on surface #16263a ............. 13.0:1 / 6.9:1
  *   link #6cb8ff on bg #0f1b2a .................................. 8.2:1
  *   focus ring #fbbf24 on bg / surface .......................... 10.4:1 / 9.2:1
+ *   danger text #ff9d92 on alert #3a1f1f / surface #16263a ...... 7.5:1 / 7.6:1
+ *   control border #6f8cab on surface #16263a ................... 4.4:1 (needs 3:1)
+ * Signed-in app, light: white on danger #b42318 6.6:1; danger text on alert #fff1ef 6.0:1;
+ *   control border #738599 on white 3.8:1 (needs 3:1).
  * Blue band and footer: white / #cfe6ff on #174a78 7.2:1+, #c5ceda on #1c2a3a 9.2:1.
  */
 
@@ -92,6 +97,16 @@
   --mq-color-success-soft: #e9f6ee;
   --mq-color-alert-border: var(--mq-brand-red);
   --mq-color-alert-bg: #fff1ef;
+  --mq-color-danger: #b42318;
+  --mq-color-danger-text: #b42318;
+  --mq-color-on-danger: #ffffff;
+  --mq-color-scrim: rgb(11 27 42 / 0.55);
+  --mq-color-control-border: #738599;
+  /* Per-service split bar, in line order; the table beside it carries the same data as text. */
+  --mq-color-series-1: var(--mq-brand-dark-blue);
+  --mq-color-series-2: var(--mq-brand-coral-blue);
+  --mq-color-series-3: #00838d;
+  --mq-color-series-4: var(--mq-brand-orange);
   --mq-color-skeleton: #dfe6ee;
   --mq-color-focus: #b45309;
   --mq-color-focus-on-dark: #fbbf24;
@@ -136,6 +151,10 @@
   --mq-nav-height: 4rem;
   --mq-touch-target: 2.75rem;
   --mq-cta-height: 3rem;
+  --mq-topbar-height: 3.5rem;
+  --mq-sidebar-width: 17rem;
+  --mq-sidebar-rail: 4.5rem;
+  --mq-app-content-max: 92rem;
 
   /* Shape */
   --mq-radius-sm: 6px;
@@ -158,7 +177,9 @@
 }
 
 /* Dark theme: the same semantic tokens, remapped. Set by the theme toggle (data-theme). */
-.landing[data-theme="dark"] {
+.landing[data-theme="dark"],
+.app-shell[data-theme="dark"],
+body:has(.app-shell[data-theme="dark"]) {
   --mq-color-primary-soft: #1b3350;
   --mq-color-accent: #6cb8ff;
   --mq-color-link: #6cb8ff;
@@ -186,6 +207,13 @@
   --mq-color-success: #6fd394;
   --mq-color-success-soft: #173a2a;
   --mq-color-alert-bg: #3a1f1f;
+  --mq-color-danger-text: #ff9d92;
+  --mq-color-scrim: rgb(0 0 0 / 0.6);
+  --mq-color-control-border: #6f8cab;
+  --mq-color-series-1: #6cb8ff;
+  --mq-color-series-2: #1a86df;
+  --mq-color-series-3: #2bb3bd;
+  --mq-color-series-4: #e08a5f;
   --mq-color-skeleton: #27405e;
   --mq-color-focus: #fbbf24;
   --mq-color-nav-bg: rgb(22 38 58 / 0.96);

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AppConfig } from "../config";
 import { deleteAssessment, type AssessmentState } from "../api/assessments";
 import { pollAssessment, type PollOutcome } from "../api/poller";
+import { AlertIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
 import { normaliseMonthlyCost } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
+import { Notice } from "./Notice";
 import { ResultsView } from "./ResultsView";
 
 const STATUS_TEXT: Record<AssessmentState["status"], string> = {
@@ -15,6 +17,31 @@ const STATUS_TEXT: Record<AssessmentState["status"], string> = {
   FAILED: "The assessment could not be completed. Upload the file again to retry.",
   EXPIRED: "The assessment expired before it finished. Upload the file again to retry.",
 };
+
+const STAGES = ["Malware scan", "Sizing and pricing", "Results"] as const;
+
+/** Where a running assessment is. The status line above it says the same in words. */
+function Stages({ current }: { readonly current: number }) {
+  return (
+    <ol className="stages" aria-label="Progress">
+      {STAGES.map((stage, index) => (
+        <li
+          key={stage}
+          className={index < current ? "stage stage-done" : index === current ? "stage stage-current" : "stage"}
+          aria-current={index === current ? "step" : undefined}
+        >
+          <span className="step-number" aria-hidden="true">
+            {index < current ? <CheckIcon className="icon icon-sm" /> : index + 1}
+          </span>
+          <span>
+            {stage}
+            {index < current && <span className="visually-hidden"> (done)</span>}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export function AssessmentScreen({
   config,
@@ -40,10 +67,19 @@ export function AssessmentScreen({
   const [deleteStep, setDeleteStep] = useState<"idle" | "confirm" | "deleting">("idle");
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
+  const openDelete = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
 
-  // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident.
+  // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident;
+  // when it closes, the focus goes back to the button that opened it.
   useEffect(() => {
-    if (deleteStep === "confirm") cancelDelete.current?.focus();
+    if (deleteStep === "confirm") {
+      asked.current = true;
+      cancelDelete.current?.focus();
+    } else if (deleteStep === "idle" && asked.current) {
+      asked.current = false;
+      openDelete.current?.focus();
+    }
   }, [deleteStep]);
 
   useEffect(() => {
@@ -85,103 +121,61 @@ export function AssessmentScreen({
   }
 
   const settled = outcome?.kind === "settled" ? outcome.state : null;
+  const running = settled === null && outcome === null && error === null;
+  const statusTone =
+    settled === null ? "neutral" : settled.status === "COMPLETED" ? "success" : "error";
   return (
-    <section aria-labelledby="assessment-heading">
-      <h2 id="assessment-heading">Assessment</h2>
-      <p className="muted">
-        ID: <code>{assessmentId}</code>
-      </p>
-      {state !== null && (
-        <p role="status" className={settled === null ? "busy" : undefined}>
-          {STATUS_TEXT[state.status]}
-        </p>
-      )}
-      {state === null && error === null && <p role="status">Loading…</p>}
-
-      {settled?.status === "INVALID" && settled.errors.length > 0 && (
-        <details>
-          <summary>Problems found ({settled.errors.length})</summary>
-          <ul>
-            {settled.errors.map((code, index) => (
-              <li key={index}>
-                <code>{code}</code>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-
-      {settled?.status === "COMPLETED" && settled.result !== null && (
-        <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
-      )}
-
-      {outcome?.kind === "needs_cost" && (
-        <form onSubmit={submitCost} noValidate>
-          <p>This assessment has not started yet. Enter the current monthly cost to start it.</p>
-          <label htmlFor="resume-cost">Current monthly cost (USD)</label>
-          <input
-            id="resume-cost"
-            type="text"
-            inputMode="decimal"
-            autoComplete="off"
-            maxLength={15}
-            value={costInput}
-            onChange={(event) => setCostInput(event.target.value)}
-          />
-          <button type="submit">Start</button>
-          {costProblem && (
-            <div className="notice notice-error" role="alert">
-              <p>Enter a plain number, for example 12500 or 12500.50.</p>
-            </div>
-          )}
-        </form>
-      )}
-
-      {outcome?.kind === "timed_out" && (
-        <div className="notice">
-          <p>This is taking longer than expected. Check again later.</p>
-          <button type="button" onClick={retry}>
-            Check again
-          </button>
+    <div className="screen">
+      <header className="page-head">
+        <div className="page-head-text">
+          <h1>Assessment</h1>
+          <p className="muted">
+            ID: <code>{assessmentId}</code>
+          </p>
         </div>
-      )}
-
-      {error !== null && (
-        <>
-          <ErrorNotice error={error} />
-          <button type="button" onClick={retry}>
-            Try again
-          </button>
-        </>
-      )}
+        {deleteStep === "idle" && (
+          <div className="actions">
+            <button type="button" className="lp-btn btn-secondary" onClick={onNew}>
+              <PlusIcon className="icon icon-sm" />
+              New assessment
+            </button>
+            {/* Only once nothing can still write for it: the backend refuses running ones anyway. */}
+            {settled !== null && (
+              <button
+                ref={openDelete}
+                type="button"
+                className="lp-btn btn-secondary btn-danger-text"
+                onClick={() => setDeleteStep("confirm")}
+              >
+                <TrashIcon className="icon icon-sm" />
+                Delete assessment
+              </button>
+            )}
+          </div>
+        )}
+      </header>
 
       {deleteError !== null && <ErrorNotice error={deleteError} context="delete" />}
 
-      {deleteStep === "idle" ? (
-        <div className="actions">
-          <button type="button" onClick={onNew}>
-            New assessment
-          </button>
-          {/* Only once nothing can still write for it: the backend refuses running ones anyway. */}
-          {settled !== null && (
-            <button type="button" onClick={() => setDeleteStep("confirm")}>
-              Delete assessment
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="notice" role="alertdialog" aria-labelledby="delete-question">
+      {deleteStep !== "idle" && (
+        <div className="lp-card confirm" role="alertdialog" aria-labelledby="delete-question">
           <p id="delete-question">
             Delete this assessment? The uploaded file, the result and the reports are removed. This
             cannot be undone.
           </p>
           <div className="actions">
-            <button type="button" onClick={confirmDelete} disabled={deleteStep === "deleting"}>
+            <button
+              type="button"
+              className="lp-btn btn-danger"
+              onClick={confirmDelete}
+              disabled={deleteStep === "deleting"}
+            >
               {deleteStep === "deleting" ? "Deleting…" : "Yes, delete"}
             </button>
             <button
               ref={cancelDelete}
               type="button"
+              className="lp-btn btn-secondary"
               onClick={() => setDeleteStep("idle")}
               disabled={deleteStep === "deleting"}
             >
@@ -190,6 +184,85 @@ export function AssessmentScreen({
           </div>
         </div>
       )}
-    </section>
+
+      {(state !== null || error === null) && (
+        <div className={`lp-card status-card status-${statusTone}`}>
+          <div className="status-line">
+            {running && <span className="spinner" aria-hidden="true" />}
+            {statusTone === "success" && <CheckIcon />}
+            {statusTone === "error" && <AlertIcon />}
+            <p role="status">{state === null ? "Loading…" : STATUS_TEXT[state.status]}</p>
+          </div>
+          {running && state !== null && <Stages current={state.status === "PENDING" ? 0 : 1} />}
+          {settled?.status === "INVALID" && settled.errors.length > 0 && (
+            <details className="problems">
+              <summary>Problems found ({settled.errors.length})</summary>
+              <ul>
+                {settled.errors.map((code, index) => (
+                  <li key={index}>
+                    <code>{code}</code>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+
+      {settled?.status === "COMPLETED" && settled.result !== null && (
+        <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
+      )}
+
+      {outcome?.kind === "needs_cost" && (
+        <form className="lp-card resume-form" onSubmit={submitCost} noValidate>
+          <p>This assessment has not started yet. Enter the current monthly cost to start it.</p>
+          <label className="field-label" htmlFor="resume-cost">
+            Current monthly cost (USD)
+          </label>
+          <div className="money-input">
+            <span aria-hidden="true">USD</span>
+            <input
+              id="resume-cost"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              maxLength={15}
+              value={costInput}
+              aria-invalid={costProblem}
+              aria-describedby="resume-cost-problem"
+              onChange={(event) => setCostInput(event.target.value)}
+            />
+          </div>
+          {costProblem && (
+            <Notice tone="error" id="resume-cost-problem">
+              <p>Enter a plain number, for example 12500 or 12500.50.</p>
+            </Notice>
+          )}
+          <button type="submit" className="lp-btn lp-btn-primary">
+            Start
+          </button>
+        </form>
+      )}
+
+      {outcome?.kind === "timed_out" && (
+        <Notice>
+          <p>This is taking longer than expected. Check again later.</p>
+          <button type="button" className="lp-btn btn-secondary" onClick={retry}>
+            Check again
+          </button>
+        </Notice>
+      )}
+
+      {error !== null && (
+        <>
+          <ErrorNotice error={error} />
+          <div className="actions">
+            <button type="button" className="lp-btn btn-secondary" onClick={retry}>
+              Try again
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
