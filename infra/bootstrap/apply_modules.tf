@@ -108,22 +108,34 @@ data "aws_iam_policy_document" "apply_auth" {
     }
   }
 
+  # The ManagedLoginBranding actions style the pool's own sign-in and sign-up
+  # pages (aws_cognito_managed_login_branding). They are scoped by the pool's
+  # tags like the rest: the AWS service reference lists aws:ResourceTag for them.
+  # A live apply has not proved it yet; if it is wrong, the apply fails closed.
+  # The provider reads a style by listing the pool's clients, hence
+  # ListUserPoolClients.
   statement {
     sid    = "ManageTaggedUserPools"
     effect = "Allow"
     actions = [
       "cognito-idp:AddCustomAttributes",
+      "cognito-idp:CreateManagedLoginBranding",
       "cognito-idp:CreateUserPoolClient",
+      "cognito-idp:DeleteManagedLoginBranding",
       "cognito-idp:DeleteUserPool",
       "cognito-idp:DeleteUserPoolClient",
+      "cognito-idp:DescribeManagedLoginBranding",
+      "cognito-idp:DescribeManagedLoginBrandingByClient",
       "cognito-idp:DescribeUserPool",
       "cognito-idp:DescribeUserPoolClient",
       "cognito-idp:GetLogDeliveryConfiguration",
       "cognito-idp:GetUserPoolMfaConfig",
       "cognito-idp:ListTagsForResource",
+      "cognito-idp:ListUserPoolClients",
       "cognito-idp:SetUserPoolMfaConfig",
       "cognito-idp:TagResource",
       "cognito-idp:UntagResource",
+      "cognito-idp:UpdateManagedLoginBranding",
       "cognito-idp:UpdateUserPool",
       "cognito-idp:UpdateUserPoolClient",
     ]
@@ -852,11 +864,14 @@ data "aws_iam_policy_document" "plan_dev_read" {
     sid    = "ReadTaggedUserPools"
     effect = "Allow"
     actions = [
+      "cognito-idp:DescribeManagedLoginBranding",
+      "cognito-idp:DescribeManagedLoginBrandingByClient",
       "cognito-idp:DescribeUserPool",
       "cognito-idp:DescribeUserPoolClient",
       "cognito-idp:GetLogDeliveryConfiguration",
       "cognito-idp:GetUserPoolMfaConfig",
       "cognito-idp:ListTagsForResource",
+      "cognito-idp:ListUserPoolClients",
     ]
     resources = [local.cognito_pool_arn]
     condition {
