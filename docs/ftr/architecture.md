@@ -41,6 +41,7 @@ flowchart LR
     L3["Lambda assessment_get"]
     L4["Lambda report_url"]
     L5["Lambda assessment_delete"]
+    L6["Lambda assessment_list"]
     W["Lambda assessment_worker"]
     Q["SQS work queue (KMS)"]
     DLQ["SQS dead-letter queue (KMS)"]
@@ -79,7 +80,7 @@ flowchart LR
   U -- "managed login: code + PKCE, MFA" --> COG
   COG -- "invoke on every token" --> PTG
   APIGW -- verifies JWT --> COG
-  APIGW --> L1 & L2 & L3 & L4 & L5
+  APIGW --> L1 & L2 & L3 & L4 & L5 & L6
   U -- "pre-signed POST (5 min)" --> S3U
   S3U --> GD -- writes scan tag --> S3U
   GD --> EB --> CW
@@ -93,15 +94,16 @@ flowchart LR
   L5 --> DDB
   L5 -- "delete only" --> S3U
   L5 -- "delete only" --> S3R
+  L6 -- "query only" --> DDB
   U -- "pre-signed GET (5 min)" --> S3R
-  L1 & L2 & L3 & L4 & L5 & W --> CW
+  L1 & L2 & L3 & L4 & L5 & L6 & W --> CW
   CW --> SNS -- email --> OPS["Operator (human)"]
   S3U & S3R & S3W --> S3L
   GH --> PLAN & APPLY --> STATE
   classDef off stroke-dasharray: 5 5,color:#666
   class CF,WAFW,S3W off
   GH -- "package, sha256 checked" --> S3A
-  S3A --> L1 & L2 & L3 & L4 & L5 & W & PTG
+  S3A --> L1 & L2 & L3 & L4 & L5 & L6 & W & PTG
   GH -- "publish job, no AWS credentials" --> CFP
 ```
 
@@ -180,6 +182,7 @@ sequenceDiagram
   participant GT as assessment_get (TB2)
   participant RU as report_url (TB2)
   participant DL as assessment_delete (TB2)
+  participant LS as assessment_list (TB2)
 
   B->>A: POST /assessments/upload-url {file_name,size,content_type} + ID token
   A->>UL: verified claims
@@ -226,6 +229,10 @@ sequenceDiagram
   DL->>R: DeleteObject on the stored result and report keys (exact shape checked)
   DL->>D: delete the item, conditional on its status
   DL-->>B: 200 deleted
+  B->>A: GET /assessments (no parameters)
+  A->>LS: verified claims
+  LS->>D: query ASSESSMENT# items of this tenant (at most 10 pages)
+  LS-->>B: last 7 days, newest first, five fields per row, no cost figures
 ```
 
 Notes on the flow:

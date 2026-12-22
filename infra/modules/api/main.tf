@@ -59,6 +59,14 @@ locals {
       api         = true
       queue       = false
     }
+    # Lists the tenant's assessments of the last 7 days (at most ten queries).
+    assessment_list = {
+      handler     = "migrateiq.handlers.assessment_list.handler"
+      memory_size = 1769
+      timeout     = 10
+      api         = true
+      queue       = false
+    }
     # Signs a short-lived download link for a report the worker already wrote.
     report_url = {
       handler     = "migrateiq.handlers.report_url.handler"
