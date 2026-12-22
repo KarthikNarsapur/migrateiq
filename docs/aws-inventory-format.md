@@ -80,6 +80,9 @@ missing from `servers`).
 | `iops`, `throughput_mibps` | Integer or null |
 | `cpu` | Usage object or null (instances only) |
 
+A Multi-AZ cluster that is not Aurora can report its storage on the cluster **and** on each of its instances. A reader
+must not add them together.
+
 ## `buckets[]`
 
 `name`, `region` (or null when not known), `storage` (list of `class`, the CloudWatch `StorageType` such as
