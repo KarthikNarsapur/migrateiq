@@ -406,6 +406,9 @@ def _read_savings_plans(
     return unknown
 
 
+_SQL_SERVER = {"0010", "0011", "0012", "0015"}  # Express, Web, Standard, Enterprise
+
+
 def _read_databases(
     rows: Iterable[Row], region: str, table: _Table, units: _Units, gaps: dict[str, str]
 ) -> None:
@@ -432,6 +435,10 @@ def _read_databases(
             # The SQL Server and Windows licences are billed on top, per vCPU.
             gaps[prices._safe(f"databases {row['Instance Type']} {operation}")] = (
                 "licence is billed separately"
+            )
+        elif operation in _SQL_SERVER and "Unbundled Licensing" not in row:
+            gaps[prices._safe(f"databases {row['Instance Type']} {operation}")] = (
+                "licence billing is not stated"
             )
         else:
             _add_hourly(table, (row["Instance Type"], f"{operation} {_DEPLOYMENT[usage]}"), row)

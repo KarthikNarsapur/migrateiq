@@ -21,6 +21,7 @@ from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.service_prices import (
     EC2_COLUMNS,
     Deployment,
+    NoCharge,
     Payment,
     Plan,
     Reserved,
@@ -188,7 +189,7 @@ def offers() -> Rows:
             database("db.m5.large", "0.2", "0002"),
             database("db.m5.large", "0.4", "0002", "Multi-AZUsage"),
             database("db.m5.large", "0.12", "0002", **reserved("3yr", "No Upfront")),
-            database("db.m5.large", "2", "0012", "MirrorUsage"),
+            database("db.m5.large", "2", "0012", "MirrorUsage", **{"Unbundled Licensing": "FALSE"}),
             database("db.r6g.large", "0.3", "0021"),
             database("db.r6g.large", "0.39", "0021", "InstanceUsageIOOptimized"),
             database_unit("RDS:GP3-Storage", "0.13", operation="CreateDBInstance:0002"),
@@ -197,6 +198,10 @@ def offers() -> Rows:
             database_unit("RDS:Mirror-GP3-Storage", "0.27"),
             database_unit("RDS:ChargedBackupUsage", "0.095"),
             database_unit("Aurora:StorageUsage", "0.11"),
+            database_unit("Aurora:BackupUsage", "0.021"),
+            database_unit("Aurora:IO-OptimizedStorageUsage", "0.225"),
+            database_unit("Aurora:ServerlessV2Usage", "0.12", "ACU-Hr"),
+            database_unit("Aurora:ServerlessV2IOOptimizedUsage", "0.16", "ACU-Hr"),
             database_unit("Aurora:StorageIOUsage", "0.0000002200", "IOs"),
         ],
         "AmazonS3": [
@@ -368,7 +373,7 @@ def test_database_storage_by_engine_and_deployment(builder: Any) -> None:
 
     def first(engine: str, deployment: Deployment, item: str) -> str | None:
         tiers = prices.database_storage(engine, deployment, item)
-        return None if tiers is None else f"{tiers.steps[0][1]:f}"
+        return None if not isinstance(tiers, TieredPrice) else f"{tiers.steps[0][1]:f}"
 
     multi = Deployment.MULTI_AZ
     assert first("postgres", Deployment.SINGLE_AZ, "gp3_gb_month") == "0.13"
@@ -379,6 +384,36 @@ def test_database_storage_by_engine_and_deployment(builder: Any) -> None:
     assert first("aurora-mysql", Deployment.SINGLE_AZ, "io") == "0.00000022"
     assert first("aurora-mysql", Deployment.SINGLE_AZ, "gp3_gb_month") is None
     assert first("custom-oracle-ee", Deployment.SINGLE_AZ, "gp3_gb_month") is None
+
+
+@pytest.mark.parametrize("engine", ["aurora-mysql", "aurora-postgresql"])
+def test_aurora_io_optimized_has_its_own_prices_and_no_io_charge(builder: Any, engine: str) -> None:
+    prices = built(builder)
+
+    def price(deployment: Deployment, item: str) -> Decimal | NoCharge | None:
+        found = prices.database_storage(engine, deployment, item)
+        return found.steps[0][1] if isinstance(found, TieredPrice) else found
+
+    standard, optimized = Deployment.SINGLE_AZ, Deployment.IO_OPTIMIZED
+    assert price(standard, "storage_gb_month") == Decimal("0.11")
+    assert price(optimized, "storage_gb_month") == Decimal("0.225")
+    assert price(standard, "serverless_v2_acu_hour") == Decimal("0.12")
+    assert price(optimized, "serverless_v2_acu_hour") == Decimal("0.16")
+    assert price(standard, "io") == Decimal("0.00000022")
+    assert price(optimized, "io") is NoCharge.IO_INCLUDED
+    # Backup has one price, and the full item name means the same thing.
+    assert price(standard, "backup_gb_month") == price(optimized, "backup_gb_month")
+    assert price(optimized, "backup_gb_month") == Decimal("0.021")
+    assert price(optimized, "io_optimized_storage_gb_month") == Decimal("0.225")
+    assert price(optimized, "gp3_gb_month") is None
+
+
+def test_a_missing_io_optimized_price_is_none_and_not_the_standard_one(builder: Any) -> None:
+    files = offers()
+    files["AmazonRDS"] = [r for r in files["AmazonRDS"] if "IO-Opt" not in r["usageType"]]
+    optimized = Deployment.IO_OPTIMIZED
+    found = built(builder, files).database_storage("aurora-mysql", optimized, "storage_gb_month")
+    assert found is None
 
 
 def test_tiers_and_units(builder: Any) -> None:
@@ -536,6 +571,19 @@ def test_the_savings_plans_index_is_a_list_of_addresses(builder: Any) -> None:
     for bad in (None, good.replace("aws", "other"), good.replace("south", "north")):
         with pytest.raises(builder.BuildError):
             versions(bad)
+
+
+def test_without_the_licence_column_sql_server_is_left_out(builder: Any) -> None:
+    files = offers()
+    files["AmazonRDS"] = [
+        {k: v for k, v in r.items() if k != "Unbundled Licensing"} for r in files["AmazonRDS"]
+    ]
+    prices = built(builder, files)
+    sql = ("db.m5.large", "sqlserver-se", "license-included")
+    assert prices.database_on_demand(*sql, Deployment.MULTI_AZ) is None
+    assert gaps(prices)["databases db.m5.large 0012"] == "licence billing is not stated"
+    mysql = ("db.m5.large", "mysql", None)
+    assert prices.database_on_demand(*mysql, Deployment.SINGLE_AZ) == Decimal("0.2")
 
 
 # -- The loader ---------------------------------------------------------------------------------

@@ -50,6 +50,12 @@ class Deployment(StrEnum):
     IO_OPTIMIZED = "io_optimized"  # Aurora I/O-Optimized
 
 
+class NoCharge(StrEnum):
+    """Why an item has no price of its own. Unlike None, this is not a missing price."""
+
+    IO_INCLUDED = "Aurora I/O-Optimized has no charge per I/O"
+
+
 # EC2 UsageOperation of the images without extra software, and the price list's name for it.
 EC2_OPERATIONS: Final = {
     "RunInstances": "Linux",
@@ -288,11 +294,18 @@ class ServicePrices(VerifiedSnapshot):
 
     def database_storage(
         self, engine: str, deployment: Deployment, item: str
-    ) -> TieredPrice | None:
-        """`item` is one of ITEMS["database"] without its first word. Multi-AZ covers all copies."""
+    ) -> TieredPrice | NoCharge | None:
+        """`item` is one of ITEMS["database"] without its first word. Multi-AZ covers all copies.
+
+        Aurora I/O-Optimized has its own storage and ACU prices, and never falls back to Standard.
+        """
         if engine not in _ENGINES:
             return None
         if engine.startswith("aurora-"):
+            if deployment is Deployment.IO_OPTIMIZED and item != "backup_gb_month":
+                if item == "io":
+                    return NoCharge.IO_INCLUDED
+                item = f"io_optimized_{item.removeprefix('io_optimized_')}"
             return self._units["database"].get(f"aurora {item}")
         if item == "backup_gb_month":
             return self._units["database"].get(item)

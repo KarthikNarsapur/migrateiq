@@ -30,10 +30,13 @@ compressed). The files are sealed, carry the source `aws-price-list`, and are re
 | Data transfer to the internet and to each other Region | Target | GB, with tiers |
 
 An EBS `gp3` volume includes 3,000 IOPS and 125 MiBps. The price is for what is above that.
+This is for EBS only. RDS `gp3` has its own, larger baseline, which is not confirmed here. Do not use the EBS
+baseline to compute a cost for extra RDS `gp3` IOPS or throughput.
 
 ## Rules for callers
 
 - **`None` means not priced.** Show the item as not priced, never as zero.
+- **`NoCharge` means there is nothing to pay**, such as I/O on Aurora I/O-Optimized. It is not a missing price.
 - **A commitment can cost more than on demand.** This is real in the price list for some RHEL and SUSE servers
   and SQL Server databases. Compare before recommending one.
 - **"Current generation" is AWS's own label, and it is generous:** EC2 `t2`, `m4` and `c4` are marked current. Do not
