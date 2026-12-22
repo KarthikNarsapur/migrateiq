@@ -46,7 +46,8 @@ instead.** Sums are made on exact values and rounded once.
 }
 ```
 
-- `total` is before credits. `net_total` is after negotiated discounts and before credits, or null.
+- `total` is before credits. `net_total` is after negotiated discounts and before credits, or null. `credits` is null when
+  the bill lists none.
 - `complete` is false when anything is in `unread`. It says nothing about cost: see `cost.status`, one of
   `available`, `not_enabled`, `denied`, `no_data`, `error`. When it is not `available`, every other field of `cost` is
   null, or an empty list.

@@ -317,7 +317,14 @@ def process_assessment(
         if aws_account:
             # The delivery that finished may have stopped before it deleted the file.
             _delete_upload(
-                tenant, assessment_id, item.get("upload_key"), outcome, s3, settings, logger
+                tenant,
+                assessment_id,
+                item.get("upload_key"),
+                outcome,
+                s3,
+                settings,
+                logger,
+                correlation_id,
             )
         return outcome
     if status != AssessmentStatus.QUEUED:
@@ -419,7 +426,7 @@ def process_assessment(
         outcome = _finish_aws_account(
             data, tenant, assessment_id, repo, s3, settings, deadline, logger
         )
-        _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger)
+        _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger, correlation_id)
         return outcome
 
     parse = inventory.parse_csv if content_type == CSV_TYPE else inventory.parse_rvtools_xlsx
@@ -550,6 +557,7 @@ def _delete_upload(
     s3: Any,
     settings: Settings,
     logger: Any,
+    correlation_id: str,
 ) -> None:
     """Delete the file of an ended AWS account assessment. Never raises: the result is stored.
 
@@ -558,9 +566,15 @@ def _delete_upload(
     """
     if outcome.body["status"] not in (AssessmentStatus.COMPLETED, AssessmentStatus.INVALID):
         return
+    if not has_prefix(key, upload_prefix(tenant.tenant_id, assessment_id)):
+        logger.error(
+            VIOLATION_EVENT,
+            tenant_id=tenant.tenant_id,
+            correlation_id=correlation_id,
+            operation="delete_upload",
+        )
+        return
     try:
-        if not has_prefix(key, upload_prefix(tenant.tenant_id, assessment_id)):
-            raise TenantIsolationError("foreign_object_key")
         s3.delete_object(Bucket=settings.upload_bucket, Key=key)
     except Exception as error:
         logger.error("upload_delete_failed", error_type=type(error).__name__)

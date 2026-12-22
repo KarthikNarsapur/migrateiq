@@ -28,7 +28,7 @@ from api_helpers import (
 from core_helpers import csv_row, to_csv
 from migrateiq.common import deadline
 from migrateiq.common.auth import TenantContext
-from migrateiq.common.tenancy import TenantRepository
+from migrateiq.common.tenancy import VIOLATION_EVENT, TenantRepository
 from migrateiq.core import aws_inventory
 from migrateiq.handlers import (
     assessment_get,
@@ -500,7 +500,10 @@ class TestWorker:
         assert api_env.calls.operations == []
         assert item_of(api_env, mine)["status"] == "QUEUED"
 
-    def test_a_foreign_upload_key_is_neither_read_nor_deleted(self, api_env: Any) -> None:
+    def test_a_foreign_upload_key_is_neither_read_nor_deleted(
+        self, api_env: Any, log_capture: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
         victim = uploaded(api_env, tenant="tenant-b")
         mine = queued(api_env)
         update(api_env, mine, upload_key=victim.key)
@@ -508,6 +511,9 @@ class TestWorker:
         assert item_of(api_env, mine)["status"] == "FAILED"
         update(api_env, mine, status="COMPLETED")  # the path of a repeated delivery
         assert run_worker("tenant-a", mine.assessment_id) == OK
+        # The alarm filter matches this event, on both paths.
+        violations = [r for r in log_capture.records if r["message"] == VIOLATION_EVENT]
+        assert [v["operation"] for v in violations] == ["process_assessment", "delete_upload"]
         assert api_env.calls.operations == []
         assert is_visible(api_env, victim.key)
 
