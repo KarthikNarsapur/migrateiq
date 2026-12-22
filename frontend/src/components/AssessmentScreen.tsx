@@ -247,7 +247,10 @@ export function AssessmentScreen({
           className="lp-card resume-form"
           onSubmit={submitCost}
           onFocus={() => (inCostForm.current = true)}
-          onBlur={() => (inCostForm.current = false)}
+          onBlur={(event) => {
+            // Still the active element: only the window lost the focus.
+            inCostForm.current = event.currentTarget.contains(document.activeElement);
+          }}
           noValidate
         >
           <p>

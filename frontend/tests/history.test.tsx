@@ -468,6 +468,18 @@ describe("an assessment opened from the history while its file is still uploadin
     expect(document.activeElement).toBe(get(view, ".status-card"));
   });
 
+  it("does so too when the window went to the background with the focus in the form", async () => {
+    const view = await openWhileUploading();
+    const field = get(view, "#resume-cost");
+    field.focus();
+    // Another window comes to the front: the field gets a blur but stays the active element.
+    act(() => void field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(document.activeElement).toBe(field);
+    finishUpload();
+    await wait();
+    expect(document.activeElement).toBe(get(view, ".status-card"));
+  });
+
   it("leaves the focus alone when it is not in the cost form", async () => {
     const view = await openWhileUploading();
     get(view, "#resume-cost").focus();
