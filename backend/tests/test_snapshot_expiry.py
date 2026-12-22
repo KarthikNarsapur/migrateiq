@@ -140,6 +140,7 @@ class TestLoggedEvents:
         (event,) = _events(log_capture, "price_snapshot_refused")
         assert event["level"] == "ERROR"
         assert event["reason"] == "pricing snapshot is stale"
+        assert event["region"] == "ap-south-1"
         assert _events(log_capture, "price_snapshot_expiring") == []
 
     def test_a_missing_snapshot_logs_refused(

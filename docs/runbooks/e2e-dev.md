@@ -81,8 +81,9 @@ Tick every box before step 1. Record the date and your initials against each in 
       (`MAX_SNAPSHOT_AGE` in `backend/src/migrateiq/core/price_snapshot.py`), which the 30-day
       practice keeps clear of. Check `generated_at` in the file against the day of the run.
 
-If the chosen Region's snapshot is missing or stale, `assessment_start` answers **503** (`service_unavailable`,
-`Retry-After: 5`) before it looks at the scan tag, so neither step 2 nor step 3 can get past
+A Region without a packaged snapshot is not offered: `assessment_start` answers **400**
+(`invalid_region`). If the chosen Region's snapshot is stale or fails its check, or the package has
+none at all, it answers **503** (`service_unavailable`, `Retry-After: 5`) before it looks at the scan tag, so neither step 2 nor step 3 can get past
 `PENDING`, and no report can be produced (CLAUDE.md rule 13). Steps 1, 4a and 4b do not need the
 snapshot.
 

@@ -337,6 +337,9 @@ def test_the_rows_of_a_price_file_are_read_after_its_metadata(builder: Any, tmp_
         price_file([{k: v for k, v in gp3().items() if k != "MarketOption"}]),
         price_file([gp3()]) + b'"cut","off"\r\n',
         price_file([gp3()]) + b'"cut off',
+        b'"stray" quote,"x"\n' + price_file([gp3()]),
+        b'"\xff","x"\n' + price_file([gp3()]),
+        b'"' + b"a" * 200_000 + b'","x"\n' + price_file([gp3()]),
     ],
 )
 def test_an_unexpected_or_cut_off_file_is_refused(

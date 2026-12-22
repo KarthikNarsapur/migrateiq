@@ -272,13 +272,16 @@ def read_rows(path: Path, *, version: str) -> Iterator[Row]:
         reader = csv.reader(handle, strict=True)
         metadata: dict[str, str] = {}
         header: list[str] = []
-        for line in reader:
-            if line and line[0] == "SKU":
-                header = line
-                break
-            if len(line) != 2 or len(metadata) >= 20:
-                break
-            metadata[line[0]] = line[1]
+        try:
+            for line in reader:
+                if line and line[0] == "SKU":
+                    header = line
+                    break
+                if len(line) != 2 or len(metadata) >= 20:
+                    break
+                metadata[line[0]] = line[1]
+        except (csv.Error, ValueError) as error:
+            raise BuildError("the price file has a malformed header") from error
         if (
             metadata.get("FormatVersion") != "v1.0"
             or metadata.get("OfferCode") != "AmazonEC2"
