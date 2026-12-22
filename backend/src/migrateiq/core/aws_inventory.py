@@ -460,6 +460,13 @@ def _build_database(**fields: Any) -> Database:
     return database
 
 
+def _build_commitment(**fields: Any) -> Commitment:
+    commitment = Commitment(**fields)
+    if (commitment.kind == "savings_plan") != (commitment.hourly_commitment is not None):
+        raise _BadValueError("inconsistent")
+    return commitment
+
+
 def _build_cost(**fields: Any) -> Cost:
     cost = Cost(**fields)
     if cost.status == "available":
@@ -550,7 +557,7 @@ _read_bucket = _object(
 )
 
 _read_commitment = _object(
-    Commitment,
+    _build_commitment,
     {
         "kind": _one_of("savings_plan", "reserved_server", "reserved_database"),
         "region": _optional(_region),
@@ -605,8 +612,8 @@ _read_cost = _object(
 
 
 def _require_unique(where: str, keys: Iterable[tuple[str | None, ...]]) -> None:
-    """Two bucket or database names can become equal once their account IDs are replaced. AWS
-    allows only lower case there, so upper case ACCOUNT marks such a name."""
+    """Two database names can become equal once their account IDs are replaced. RDS stores them in
+    lower case, so upper case ACCOUNT marks such a name."""
     seen = set()
     for index, key in enumerate(keys):
         if key in seen and _ACCOUNT not in (key[-1] or ""):
@@ -630,7 +637,7 @@ def _build_inventory(**fields: Any) -> AwsInventory:
     _require_unique("disks", ((d.region, d.id) for d in inventory.disks))
     # RDS lets an instance and a cluster share an identifier.
     _require_unique("databases", ((d.region, d.kind, d.id) for d in inventory.databases))
-    _require_unique("buckets", ((b.region, b.name) for b in inventory.buckets))
+    # Bucket names may repeat: the contract says so, because of the replaced account IDs.
     # The month must be over, or the cost would be a part of a month shown as a full one.
     month = inventory.cost.month
     if month is not None and month >= inventory.collected_at.isoformat()[:7]:
@@ -764,7 +771,8 @@ class AwsSummary:
     net_monthly_cost: Decimal | None
     # As AWS signs it, normally negative. None when the file lists no credit.
     credits: Decimal | None
-    # Every adjustment by type, credits included.
+    # Every adjustment by type, credits included. Discounts here are already inside
+    # `net_monthly_cost`: never subtract them from it.
     adjustments: Mapping[str, Decimal]
     # Amortized, highest first. Empty when the file has no cost lines.
     cost_by_service: Mapping[str, Decimal]

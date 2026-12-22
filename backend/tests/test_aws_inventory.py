@@ -245,6 +245,8 @@ def test_a_valid_file_is_read() -> None:
         (("cost", "lines", 0, "region"), "NoRegion"),
         (("databases", 0), database(kind="cluster", cpu=None, **{"class": None})),
         (("servers",), []),
+        (("commitments", 0), commitment(kind="reserved_server", hourly_commitment=None, count=2)),
+        (("buckets",), [bucket(), bucket()]),
     ],
 )
 def test_legitimate_values_are_accepted(path: tuple[Any, ...], value: Any) -> None:
@@ -441,12 +443,13 @@ def test_every_object_has_exactly_the_fields_of_the_contract(
         (("databases", 0, "class"), None, "inconsistent"),
         (("databases", 0, "kind"), "cluster", "inconsistent"),
         (("databases", 0), database(kind="cluster", cpu=None, cluster_id="c"), "inconsistent"),
-        (("buckets",), [bucket(), bucket()], "duplicate_item"),
         (("buckets", 0, "storage"), None, "wrong_type"),
         (("buckets", 0, "objects"), -1, "out_of_range"),
         (("commitments", 0, "region"), "eu-west-1", "unknown_region"),
         (("commitments", 0, "count"), 0, "out_of_range"),
         (("commitments", 0, "hourly_commitment"), "-1", "out_of_range"),
+        (("commitments", 0, "hourly_commitment"), None, "inconsistent"),
+        (("commitments", 0, "kind"), "reserved_server", "inconsistent"),
         (("cost", "month"), None, "inconsistent"),
         (("cost", "currency"), None, "inconsistent"),
         (("cost", "currency"), "EUR", "invalid_value"),
@@ -578,9 +581,25 @@ def test_an_all_digit_resource_id_is_kept() -> None:
     assert accept(changed("servers", 0, "id", to=all_digits)).servers[0].id == all_digits
 
 
-def test_names_that_become_equal_by_replacing_account_ids_are_not_duplicates() -> None:
-    buckets = [bucket(name=f"logs-{FAKE_ACCOUNT}"), bucket(name="logs-ACCOUNT")]
-    assert len(accept(changed("buckets", to=buckets)).buckets) == 2
+def test_database_names_that_become_equal_by_replacing_account_ids_are_not_duplicates() -> None:
+    databases = [database(id=f"db-{FAKE_ACCOUNT}"), database(id="db-ACCOUNT")]
+    assert len(accept(changed("databases", to=databases)).databases) == 2
+
+
+def test_numbers_of_twelve_digits_are_kept() -> None:
+    assert accept(changed("buckets", 0, "objects", to=int(FAKE_ACCOUNT))).buckets[0].objects == int(
+        FAKE_ACCOUNT
+    )
+    result = accept(changed("cost", "lines", 0, "usage", to=FAKE_ACCOUNT))
+    assert result.cost.lines[0].usage == Decimal(FAKE_ACCOUNT)
+
+
+def test_discount_records_do_not_change_the_totals() -> None:
+    discount = [{"type": "Enterprise Discount Program Discount", "amount": "-3.10"}]
+    summary = summarise(accept(changed("cost", "adjustments", to=discount)))
+    assert summary.net_monthly_cost == Decimal("36.00")
+    assert summary.monthly_cost == Decimal("39.4049000001")
+    assert summary.credits is None
 
 
 # ---------------------------------------------------------------------------
