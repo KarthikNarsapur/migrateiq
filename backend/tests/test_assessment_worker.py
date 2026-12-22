@@ -34,6 +34,7 @@ from migrateiq.common.tenancy import TenantRepository
 from migrateiq.core import inventory
 from migrateiq.handlers import assessment_worker
 from pricing_stub import StaticProvider
+from rvtools_builders import Vm, build_rvtools_workbook
 from xlsx_builders import build_workbook, rvtools_row
 
 OK = {"batchItemFailures": []}
@@ -81,6 +82,19 @@ class TestAcceptance:
         (key,) = result_keys(api_env)
         stored = json.loads(api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read())
         assert len(stored["servers"]) == 5000
+
+    def test_what_the_parser_left_out_is_in_the_stored_result(
+        self, api_env: Any, provider: Any
+    ) -> None:
+        vms = [Vm("app"), Vm("image", template="True"), Vm("vCLS (1)", memory_mib=128)]
+        assessment = seed_queued(api_env, "tenant-a", content_type=XLSX_TYPE)
+        put_object(api_env, assessment.key, build_rvtools_workbook(vms), content_type=XLSX_TYPE)
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "COMPLETED"
+        (key,) = result_keys(api_env)
+        stored = json.loads(api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read())
+        values = {a["id"]: a["value"] for a in stored["assumptions"]}
+        assert values["rows_left_out"] == "1 template, 1 vSphere cluster VM (vCLS)"
 
     def test_a_lost_race_returns_the_stored_result(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch

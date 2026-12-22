@@ -43,7 +43,7 @@ FORBIDDEN_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
 def assert_server_invariants(server: Server) -> None:
     """Whatever the input, an accepted Server is well formed."""
     assert 1 <= server.vcpu <= 1024
-    assert 0.25 <= server.memory_gb <= 24576
+    assert 4 / 1024 <= server.memory_gb <= 24576  # 4 MiB is vSphere's smallest VM
     assert 0 <= server.storage_gb <= 1_000_000
     for util in (server.cpu_utilisation_pct, server.memory_utilisation_pct):
         assert util is None or 0 <= util <= 100

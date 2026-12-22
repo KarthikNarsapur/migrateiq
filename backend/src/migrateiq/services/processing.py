@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -222,12 +222,13 @@ def result_document(
     servers: Sequence[inventory.Server],
     report: SizingReport,
     tco: TcoResult,
+    skipped: Mapping[inventory.SkipReason, int] | None = None,
 ) -> dict[str, Any]:
     """The stored result: what assessment_get returns and what the reports are built from."""
     return {
         "assessment_id": assessment_id,
         "tco": _tco_document(tco),
-        **estimate_documents(report),
+        **estimate_documents(report, skipped),
         "servers": [
             _server_document(server, sizing, savings_plan_available=tco.savings_plan_available)
             for server, sizing in zip(servers, report.results, strict=True)
@@ -395,7 +396,7 @@ def process_assessment(
     require_fresh_prices(provider)
     report: SizingReport = size_servers(parsed.servers, provider)
     tco = compute_tco(current_monthly_cost, report)
-    document = result_document(assessment_id, parsed.servers, report, tco)
+    document = result_document(assessment_id, parsed.servers, report, tco, parsed.skipped_by_reason)
     payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_RESULT_BYTES:
         logger.warning("assessment_invalid", error_count=1)

@@ -227,11 +227,18 @@ def _amount(value: object) -> str:
 
 
 def _quantity(value: object) -> str:
-    """A capacity (vCPU, GiB) rounded half-up to two decimals, or nothing."""
+    """A capacity (vCPU, GiB) rounded half-up to two decimals, or nothing.
+
+    One that is not zero is never shown as zero: a 4 MiB appliance reads 0.01. It stays a plain
+    number, so the CSV columns can still be added up.
+    """
     if value is None:
         return ""
     number = _number(value, allow_float=True)
-    return format(number.quantize(_QUANTITY, rounding=ROUND_HALF_UP), "f")
+    rounded = number.quantize(_QUANTITY, rounding=ROUND_HALF_UP)
+    if rounded == 0 and number > 0:
+        rounded = _QUANTITY
+    return format(rounded, "f")
 
 
 def _server(raw: object) -> _Server:
