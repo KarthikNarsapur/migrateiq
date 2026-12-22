@@ -43,7 +43,7 @@ OK = {"batchItemFailures": []}
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> StaticProvider:
     instance = StaticProvider()
-    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: instance)
+    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda _region: instance)
     return instance
 
 
@@ -133,8 +133,8 @@ def no_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """Simulate a missing price snapshot whatever is committed (rule 13: no fallback)."""
     from migrateiq.services import pricing_source
 
-    monkeypatch.setattr(pricing_source, "SNAPSHOT_PATH", tmp_path / "absent.json")
-    monkeypatch.setattr(pricing_source, "_cached", None)
+    monkeypatch.setattr(pricing_source, "SNAPSHOT_DIR", tmp_path / "absent")
+    monkeypatch.setattr(pricing_source, "_cached", {})
 
 
 class TestRecoverability:
@@ -392,6 +392,49 @@ class TestMessagesAreNotTrusted:
         stored = json.loads(api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read())
         assert stored["tco"]["current_monthly"] == "1000.00"
 
+    @pytest.mark.parametrize(
+        ("stored", "expected"), [("eu-central-1", "eu-central-1"), (None, "ap-south-1")]
+    )
+    def test_the_stored_region_decides_the_prices_and_its_absence_means_mumbai(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, stored: str | None, expected: str
+    ) -> None:
+        asked: list[str] = []
+
+        def factory(region: str) -> StaticProvider:
+            asked.append(region)
+            provider = StaticProvider()
+            provider.region = region
+            return provider
+
+        monkeypatch.setattr(assessment_worker, "get_pricing_provider", factory)
+        extra = {} if stored is None else {"pricing_region": stored}
+        assessment = seed_queued(api_env, "tenant-a", extra=extra)
+        put_object(api_env, assessment.key, csv_bytes())
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        assert asked == [expected]
+        (key,) = result_keys(api_env)
+        result = json.loads(api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read())
+        assert result["pricing_region"]["code"] == expected
+
+    def test_a_message_cannot_supply_the_region(self, api_env: Any, provider: Any) -> None:
+        assessment = queued_csv(api_env)
+        body = {**process_body("tenant-a", assessment.assessment_id), "region": "us-east-1"}
+        event = worker_event(sqs_record(body))
+        assert assessment_worker.handler(event, FakeContext(300_000)) == OK
+        assert item_of(api_env, "tenant-a", assessment)["status"] == "QUEUED"
+
+    @pytest.mark.parametrize("stored", ["", "nope-1", "AP-SOUTH-1", "../ap-south-1", 5, None, {}])
+    def test_a_bad_stored_region_fails_the_assessment_without_reading_the_object(
+        self, api_env: Any, provider: Any, stored: Any
+    ) -> None:
+        assessment = seed_queued(api_env, "tenant-a", extra={"pricing_region": stored})
+        put_object(api_env, assessment.key, csv_bytes())
+        api_env.calls.clear()
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        item = item_of(api_env, "tenant-a", assessment)
+        assert (item["status"], item["failed_reason"]) == ("FAILED", "stored_region")
+        assert api_env.calls.operations == []
+
     @pytest.mark.parametrize("stored", [None, "abc", "-5", True, ""])
     def test_a_bad_stored_cost_fails_the_assessment_without_reading_the_object(
         self, api_env: Any, provider: Any, stored: Any
@@ -637,7 +680,7 @@ class TestProcessing:
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         windows = StaticProvider(windows=False)
-        monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: windows)
+        monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda _region: windows)
         content = to_csv([csv_row("w", os="Windows Server 2022")])
         assessment = queued_csv(api_env, content=content)
         run_worker("tenant-a", assessment.assessment_id)
@@ -760,7 +803,7 @@ class TestCrashLoggingAndTransientPricing:
                 raise SnapshotRefusedError("stale")
 
         instance = Expired()
-        monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: instance)
+        monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda _region: instance)
         assessment = queued_csv(api_env)
         last = api_env.settings.queue_max_receives
         result = run_worker("tenant-a", assessment.assessment_id, receive_count=last)

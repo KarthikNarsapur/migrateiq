@@ -284,7 +284,7 @@
 .start-form form {
   display: grid;
   flex: 1;
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto auto auto 1fr;
   gap: var(--mq-space-6);
   margin-top: var(--mq-space-5);
 }
@@ -476,6 +476,29 @@
 }
 
 .money-input:has(input[aria-invalid="true"]) {
+  border-color: var(--mq-color-danger-text);
+}
+
+.region-select {
+  width: 100%;
+  max-width: 22rem;
+  min-height: var(--mq-cta-height);
+  margin-top: var(--mq-space-1);
+  padding: var(--mq-space-2) var(--mq-space-3);
+  border: var(--mq-border-width) solid var(--mq-color-control-border);
+  border-radius: var(--mq-radius-md);
+  background: var(--mq-color-surface);
+  color: var(--mq-color-text);
+  font: inherit;
+}
+
+/* The list itself is drawn by the browser: without this it can keep light colours in the dark theme. */
+.region-select :is(option, optgroup) {
+  background: var(--mq-color-surface);
+  color: var(--mq-color-text);
+}
+
+.region-select[aria-invalid="true"] {
   border-color: var(--mq-color-danger-text);
 }
 
@@ -725,7 +748,7 @@
   gap: var(--mq-space-3);
 }
 
-.app-shell .resume-form > p {
+.app-shell .resume-form > p:not(.field-hint) {
   margin: 0;
   color: var(--mq-color-text);
   font-size: var(--mq-font-size-md);
@@ -733,6 +756,10 @@
 
 .resume-form .money-input {
   width: 100%;
+}
+
+.app-shell .results-region {
+  margin: 0;
 }
 
 /* Results */

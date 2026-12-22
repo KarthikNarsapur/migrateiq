@@ -6,7 +6,7 @@ import { App } from "../src/App";
 import { parseHistory, UnexpectedResponseError } from "../src/api/assessments";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { navigate } from "../src/router";
-import { fakePolicy, jsonResponse, testConfig } from "./helpers";
+import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -228,7 +228,7 @@ describe("the history page", () => {
   });
 
   it.each([
-    ["PENDING", "Not started. Open it to start.", "Enter the current monthly cost to start this assessment"],
+    ["PENDING", "Not started. Open it to start.", "Enter the current monthly cost and choose the AWS Region to start this assessment"],
     ["QUEUED", "In progress", "Assessing the inventory"],
     ["COMPLETED", "Complete", "no longer available"],
     ["REJECTED", "File not accepted", "The file could not be accepted."],
@@ -430,6 +430,7 @@ describe("an assessment opened from the history while its file is still uploadin
     const cost = get<HTMLInputElement>(view, "#cost");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "12500");
     act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
+    choose(get<HTMLSelectElement>(view, "#region"), "eu-west-1");
     press(view, "Upload and assess");
     await wait();
     act(() => navigate({ name: "history" }));
@@ -456,8 +457,25 @@ describe("starting one that was not started", () => {
     cost.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "12500");
     act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
+    choose(get<HTMLSelectElement>(view, "#resume-region"), "eu-west-1");
     return view;
   }
+
+  it("needs both the cost and the region, and says which is missing", async () => {
+    const view = render(`/assessments/${id(1)}`);
+    await wait();
+    const before = others.length;
+    press(view, "Start");
+    await wait();
+    expect(get(view, "#resume-cost-problem").textContent).toContain("plain number");
+    expect(get(view, "#resume-region-problem").textContent).toContain("Choose the AWS Region");
+    expect(others).toHaveLength(before);
+    choose(get<HTMLSelectElement>(view, "#resume-region"), "eu-west-1");
+    expect(view.querySelector("#resume-region-problem")).toBeNull();
+    press(view, "Start");
+    await wait();
+    expect(others).toHaveLength(before);
+  });
 
   it("takes the focus from the cost form to the status", async () => {
     const view = await openPending();

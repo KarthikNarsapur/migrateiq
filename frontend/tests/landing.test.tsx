@@ -23,7 +23,7 @@ import { App } from "../src/App";
 import { beginSignIn, beginSignUp, SignInError } from "../src/auth/oauth";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { resetThemeChoice } from "../src/landing/theme";
-import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
+import { regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -220,14 +220,14 @@ describe("landing page (signed out)", () => {
     expect(faq?.textContent).not.toMatch(/currently included in the estimate/);
     expect(faq?.textContent).toMatch(/5,000/);
     expect(faq?.textContent).toMatch(/Not available/);
-    expect(faq?.textContent).toMatch(/ap-south-1/);
+    expect(faq?.textContent).toMatch(/You choose the AWS Region/);
   });
 });
 
 describe("landing page claims", () => {
-  it("names only the region of the backend price snapshot", () => {
+  it("promises the prices of no particular region", () => {
     const view = render(<App config={testConfig()} signInError={null} />);
-    expect(regionsNamed(view)).toEqual([priceSnapshotRegion()]);
+    expect(regionsNamed(view)).toEqual([]);
   });
 
   it("does not promise an instance type for every server", () => {

@@ -26,6 +26,7 @@ from migrateiq.core.inventory import Environment, PowerState, Server
 from migrateiq.core.price_snapshot import load_snapshot
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, JsonPricingProvider
 from migrateiq.core.report import (
+    ReportDataError,
     ReportRefusedError,
     build_csv,
     build_pdf,
@@ -41,7 +42,9 @@ from test_assessment_get import complete, get
 
 ID = "0b0e8f4e-5b7a-4bd5-9a43-2f9d7f0ad002"
 FIXTURE = Path(__file__).parent / "fixtures" / "pricing_fixture.json"
-SNAPSHOT = Path(__file__).parents[1] / "src" / "migrateiq" / "core" / "price_snapshot.json"
+SNAPSHOT = (
+    Path(__file__).parents[1] / "src" / "migrateiq" / "core" / "price_snapshots" / "ap-south-1.json"
+)
 LINUX = "Ubuntu 22.04"
 RHEL = "Red Hat Enterprise Linux 8 (64-bit)"
 SUSE = "SUSE Linux Enterprise 15 (64-bit)"
@@ -468,6 +471,24 @@ class TestReports:
         # The sizing table and the findings leave the excluded server out.
         assert text.count("off-01") == 1
 
+    def test_the_region_of_the_prices_is_named_above_the_totals(self) -> None:
+        _, _, doc = build([srv("a")])
+        assert doc["pricing_region"] == {"code": "ap-south-1", "name": "Asia Pacific (Mumbai)"}
+        doc["pricing_region"] = {"code": "sa-east-1", "name": "South America (Sao Paulo)"}
+        reports = build_reports(doc, generated_at=GENERATED_AT)
+        label, region = "AWS Region of the prices", "South America (Sao Paulo), sa-east-1"
+        first = [r[0] for r in csv_cells(reports.csv) if r]
+        assert [label, region] in csv_cells(reports.csv)
+        assert first.index(label) < first.index("Current monthly cost")
+        text = pdf_lines(reports.pdf)
+        assert text.index(label) < text.index(region) < text.index("Current monthly cost")
+
+    @pytest.mark.parametrize("bad", ["ap-south-1", [], {"code": 1, "name": "x"}, {"code": "x"}])
+    def test_a_malformed_region_is_refused_not_guessed(self, bad: object) -> None:
+        _, _, doc = build([srv("a")])
+        with pytest.raises(ReportDataError):
+            build_csv({**doc, "pricing_region": bad}, generated_at=GENERATED_AT)
+
     def test_a_cell_in_the_excluded_table_is_neutralised(self) -> None:
         _, _, doc = build([srv("a"), srv("=HYPERLINK(1)", PowerState.OFF)])
         cells = csv_cells(build_csv(doc, generated_at=GENERATED_AT))
@@ -475,7 +496,7 @@ class TestReports:
 
     def test_a_result_stored_before_these_keys_still_renders(self) -> None:
         old = document([server_doc("old-01"), server_doc("old-02")])
-        for key in ("service_summary", "licences_not_included", "assumptions"):
+        for key in ("pricing_region", "service_summary", "licences_not_included", "assumptions"):
             assert key not in old
         for name in ("servers_excluded", "excluded_would_add_monthly"):
             assert name not in old["tco"]
@@ -484,6 +505,7 @@ class TestReports:
         assert "old-01" in text
         assert "Assumptions" not in text and "Servers left out" not in text
         assert "Licences not included" not in text
+        assert "AWS Region of the prices" not in text
         flat = [" | ".join(r) for r in csv_cells(reports.csv)]
         assert not any(r.startswith("Assumption") or "Servers left out" in r for r in flat)
         assert any(r.startswith("old-01") for r in flat)
@@ -521,6 +543,7 @@ class TestApiResult:
         assert body["service_summary"]["total_monthly"] == body["tco"]["aws_on_demand_monthly"]
         assert len(body["licences_not_included"]["by_kind"]) == 5
         assert body["assumptions"][0]["id"] == "power_state"
+        assert body["pricing_region"] == {"code": "ap-south-1", "name": "Asia Pacific (Mumbai)"}
         assert body["tco"]["servers_excluded"] == 0
         assert body["summary"]["servers_excluded"] == 0
         assert all(s["included"] is True and s["power_state"] == "unknown" for s in body["servers"])
@@ -533,7 +556,7 @@ class TestApiResult:
         assert item is not None
         stored = api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=item["result_key"])["Body"].read()
         stored_doc = json.loads(stored)
-        for key in ("service_summary", "licences_not_included", "assumptions"):
+        for key in ("pricing_region", "service_summary", "licences_not_included", "assumptions"):
             stored_doc.pop(key)
         api_env.s3.put_object(
             Bucket=REPORTS_BUCKET, Key=item["result_key"], Body=json.dumps(stored_doc).encode()
@@ -542,6 +565,7 @@ class TestApiResult:
         assert response["statusCode"] == 200
         body = response_body(response)
         assert "service_summary" not in body and "assumptions" not in body
+        assert "pricing_region" not in body
         assert body["tco"]["aws_on_demand_monthly"]
 
     def test_the_fixture_source_is_still_refused_with_the_new_blocks(

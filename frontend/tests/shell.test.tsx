@@ -15,7 +15,8 @@ import { signOut } from "../src/auth/oauth";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { MAX_SERVERS } from "../src/components/UploadScreen";
 import { resetThemeChoice } from "../src/landing/theme";
-import { pageRequests, priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
+import { REGION_GROUPS } from "../src/regions";
+import { choose, pageRequests, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -310,6 +311,7 @@ describe("upload screen", () => {
     // The name says .xlsx, the content is not a zip archive: only checkFile's byte check sees it.
     drop(view, [new File(["not a zip"], "estate.xlsx")]);
     setCost(view, "12500");
+    choose(get<HTMLSelectElement>(view, "#region"), "eu-west-1");
     await submit(view);
     expect(get(view, "[role=alert]").textContent).toContain("Choose an RVTools .xlsx export or a .csv file.");
     expect(get(view, "input[type=file]").getAttribute("aria-invalid")).toBe("true");
@@ -331,8 +333,44 @@ describe("upload screen", () => {
     expect(view.querySelector(".dropzone-over")).not.toBeNull();
   });
 
-  it("names only the region of the backend price snapshot", () => {
-    expect(regionsNamed(render({ path: UPLOAD }))).toEqual([priceSnapshotRegion()]);
+  it("names no region outside the list to choose from", () => {
+    const view = render({ path: UPLOAD });
+    get(view, "#region").remove();
+    expect(regionsNamed(view)).toEqual([]);
+  });
+
+  it("asks for a region: labelled, required, grouped, and none preselected", () => {
+    const view = render({ path: UPLOAD });
+    const select = get<HTMLSelectElement>(view, "#region");
+    expect(get(view, "label[for=region]").textContent).toBe("AWS Region for prices");
+    expect(select.required).toBe(true);
+    expect(select.value).toBe("");
+    expect(select.selectedOptions[0]?.textContent).toBe("Choose a region");
+    expect(select.selectedOptions[0]?.disabled).toBe(true);
+    const codes = [...select.querySelectorAll("optgroup option")].map((o) => (o as HTMLOptionElement).value);
+    expect(new Set(codes)).toEqual(new Set(REGION_GROUPS.flatMap((g) => g.regions.map((r) => r.code))));
+    expect(codes.length).toBe(new Set(codes).size);
+    expect(select.textContent).toContain("Asia Pacific (Mumbai), ap-south-1");
+    for (const id of select.getAttribute("aria-describedby")?.split(" ") ?? []) {
+      if (id !== "region-problem") get(view, `#${id}`);
+    }
+  });
+
+  it("refuses to go on without a region, at its field and before any request, until one is chosen", async () => {
+    const fetchMock = vi.spyOn(window, "fetch");
+    const view = render({ path: UPLOAD });
+    drop(view, [new File(["a,b\n"], "estate.csv", { type: "text/csv" })]);
+    setCost(view, "12500");
+    await submit(view);
+    const select = get<HTMLSelectElement>(view, "#region");
+    expect(get(view, "#region-problem").textContent).toContain("Choose the AWS Region whose prices to use.");
+    expect(select.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(select);
+    expect(pageRequests(fetchMock.mock.calls)).toEqual([]);
+    choose(select, "sa-east-1");
+    expect(select.value).toBe("sa-east-1");
+    expect(view.querySelector("#region-problem")).toBeNull();
+    expect(select.getAttribute("aria-invalid")).toBe("false");
   });
 
   it("does not promise an instance type for every server", () => {

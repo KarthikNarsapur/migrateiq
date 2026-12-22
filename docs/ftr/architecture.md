@@ -119,7 +119,7 @@ Where each component is defined:
 | Frontend | `frontend/src/auth/tokenStore.ts`, `frontend/src/auth/oauth.ts`, `frontend/src/api/client.ts` |
 | Sign-up trigger (Pre Token Generation Lambda, role, log group) | `infra/modules/auth/pre_token.tf`, `backend/src/migrateiq/handlers/pre_token_generation.py`, `backend/src/migrateiq/common/cognito_trigger.py` |
 | Lambda package bucket | `infra/modules/artifacts/main.tf`, `scripts/package_lambda.py`, `scripts/check_plan_scope.py` |
-| Price snapshot | `backend/src/migrateiq/core/price_snapshot.json`, `backend/src/migrateiq/core/price_snapshot.py`, `scripts/build_price_snapshot.py` |
+| Price snapshot | `backend/src/migrateiq/core/price_snapshots/ap-south-1.json` (one file per Region), `backend/src/migrateiq/services/pricing_source.py`, `backend/src/migrateiq/core/price_snapshot.py`, `scripts/build_price_snapshot.py` |
 | Deploy workflow and plan workflow | `.github/workflows/deploy-dev.yml`, `.github/workflows/terraform-plan.yml`, `.github/workflows/ci.yml` |
 | API Gateway, authorizer, validators, stage, usage plan (off) | `infra/modules/api/api.tf` |
 | Uploads bucket CORS (the app origin only) | `infra/envs/dev/main.tf` |
@@ -193,7 +193,7 @@ sequenceDiagram
   B->>U: POST object (SSE-KMS with the data key, exact type and size)
   U->>GD: object created under incoming/
   GD->>U: tag version GuardDutyMalwareScanStatus
-  B->>A: POST /assessments/{id}/start {current_monthly_cost}
+  B->>A: POST /assessments/{id}/start {current_monthly_cost, region}
   A->>ST: verified claims
   ST->>U: GetObjectTagging (no VersionId)
   alt no tag yet
@@ -245,9 +245,9 @@ Notes on the flow:
   (`backend/tests/test_assessment_worker.py::test_a_foreign_upload_key_in_the_item_is_never_read_and_fails_the_assessment`).
 - Rule 13: no cost figure from the fixture provider can be presented, and the report is refused
   three times (worker, `core.report`, download) unless the source is `aws-price-list`
-  (`docs/reports.md`). The sealed real snapshot is committed
-  (`backend/src/migrateiq/core/price_snapshot.json`); it is refused once 35 days old and is
-  refreshed by hand (G-PRC-3); a log-based alarm warns from 7 days before refusal. Savings Plan figures are withheld because the snapshot has no
+  (`docs/reports.md`). The sealed real snapshots, one per Region, are committed
+  (`backend/src/migrateiq/core/price_snapshots/`); each is refused once 35 days old and they are
+  refreshed by hand (G-PRC-3); a log-based alarm warns from 7 days before refusal. Savings Plan figures are withheld because the snapshots have no
   Savings Plan rates (G-PRC-4).
 - The queue is consumed by the worker through an event source mapping that is on by default
   (`infra/modules/api/queue.tf::aws_lambda_event_source_mapping.worker`); a clean upload completing on

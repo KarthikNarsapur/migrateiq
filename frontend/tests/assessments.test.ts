@@ -126,6 +126,7 @@ describe("parseState", () => {
       },
       licences_not_included: { by_kind: [{ id: "rhel", label: "Red Hat Enterprise Linux", servers: 2 }] },
       assumptions: [{ id: "storage_basis", text: "Provisioned.", value: "Provisioned size" }],
+      pricing_region: { code: "eu-west-1", name: "Europe (Ireland)" },
     };
     const state = parseState({ ...presentable, ...blocks });
     if (state.status !== "COMPLETED" || state.result === null) throw new Error("expected a result");
@@ -133,14 +134,17 @@ describe("parseState", () => {
     expect(state.result.serviceSummary?.totalMonthly).toBe("10.00");
     expect(state.result.licences?.[0]?.servers).toBe(2);
     expect(state.result.assumptions?.[0]?.value).toBe("Provisioned size");
+    expect(state.result.pricingRegion).toEqual({ code: "eu-west-1", name: "Europe (Ireland)" });
 
-    const bad = parseState({ ...presentable, service_summary: { lines: "x" }, assumptions: [1] });
+    const bad = parseState({ ...presentable, service_summary: { lines: "x" }, assumptions: [1], pricing_region: { code: 1 } });
     if (bad.status !== "COMPLETED" || bad.result === null) throw new Error("expected a result");
     expect(bad.result.serviceSummary).toBeUndefined();
     expect(bad.result.assumptions).toBeUndefined();
+    expect(bad.result.pricingRegion).toBeUndefined();
     const old = parseState(presentable);
     if (old.status !== "COMPLETED" || old.result === null) throw new Error("expected a result");
     expect(old.result.licences).toBeUndefined();
+    expect(old.result.pricingRegion).toBeUndefined();
   });
 
   it.each([

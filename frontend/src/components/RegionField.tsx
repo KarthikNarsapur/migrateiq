@@ -1,0 +1,66 @@
+import type { Ref } from "react";
+import { REGION_GROUPS } from "../regions";
+import { Notice } from "./Notice";
+
+export const REGION_PROBLEM = "Choose the AWS Region whose prices to use.";
+
+/**
+ * The AWS Region to price for, as a native select: keyboard, screen readers and phones know it.
+ * Nothing is preselected, because the prices depend on it and nobody should get a default unseen.
+ */
+export function RegionField({
+  id,
+  value,
+  problem,
+  disabled = false,
+  selectRef,
+  onChange,
+}: {
+  readonly id: string;
+  /** "" while nothing is chosen. */
+  readonly value: string;
+  readonly problem: string | null;
+  readonly disabled?: boolean;
+  readonly selectRef?: Ref<HTMLSelectElement>;
+  readonly onChange: (region: string) => void;
+}) {
+  return (
+    <>
+      <label className="field-label" htmlFor={id}>
+        AWS Region for prices
+      </label>
+      <p id={`${id}-hint`} className="field-hint">
+        Prices differ between Regions. The estimate uses the On-Demand prices of the one you choose.
+      </p>
+      <select
+        ref={selectRef}
+        id={id}
+        className="region-select"
+        required
+        value={value}
+        disabled={disabled}
+        aria-describedby={`${id}-hint ${id}-problem`}
+        aria-invalid={problem !== null}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        <option value="" disabled>
+          Choose a region
+        </option>
+        {REGION_GROUPS.map((group) => (
+          <optgroup key={group.label} label={group.label}>
+            {group.regions.map(({ code, name }) => (
+              <option key={code} value={code}>
+                {name}, {code}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      {problem !== null && (
+        <Notice tone="error" id={`${id}-problem`}>
+          <p>{problem}</p>
+        </Notice>
+      )}
+    </>
+  );
+}

@@ -46,8 +46,8 @@ _ONE_HUNDRED = Decimal(100)
 
 # Families AWS has superseded (Haswell/Broadwell era and the first burstable generation). They are
 # priced in the snapshot but never recommended: capacity is limited and a current type is cheaper
-# or equal for the same shape. The snapshot does not carry the Price List's `currentGeneration`
-# attribute, so this set is maintained by hand until scripts/build_price_snapshot.py records it.
+# or equal for the same shape. The AWS price list still calls most of these current generation;
+# scripts/build_price_snapshot.py leaves out the others (`m1`, `c3`, `u-9tb1`...).
 PREVIOUS_GENERATION_FAMILIES = frozenset({"c4", "m4", "r3", "r4", "t2", "x1", "x1e"})
 
 # AWS published baseline CPU, percent per vCPU, of the unlimited-mode burstable families

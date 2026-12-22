@@ -11,12 +11,13 @@ from migrateiq.common.errors import ValidationError
 from migrateiq.core import inventory
 from migrateiq.core.tco import InvalidCostError, parse_monthly_cost
 from migrateiq.services.models import CSV_TYPE, EXTENSIONS, XLSX_TYPE
+from migrateiq.services.pricing_source import available_regions
 
 MAX_FILE_NAME_LENGTH = 255
 _FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _FORMULA_PREFIX = "=+-@\t\r"
 _UPLOAD_FIELDS = frozenset({"file_name", "size", "content_type"})
-_START_FIELDS = frozenset({"current_monthly_cost"})
+_START_FIELDS = frozenset({"current_monthly_cost", "region"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +30,7 @@ class UploadRequest:
 @dataclass(frozen=True, slots=True)
 class StartRequest:
     current_monthly_cost: Decimal
+    region: str
 
 
 def size_limit(content_type: str) -> int:
@@ -75,6 +77,11 @@ def validate_start_request(body: Mapping[str, object]) -> StartRequest:
     if not isinstance(cost, str):
         raise ValidationError("invalid_cost")
     try:
-        return StartRequest(parse_monthly_cost(cost))
+        parsed = parse_monthly_cost(cost)
     except InvalidCostError:
         raise ValidationError("invalid_cost") from None
+    region = body["region"]
+    # Exact membership of the packaged Regions: nothing is trimmed, folded or built into a path.
+    if not isinstance(region, str) or region not in available_regions():
+        raise ValidationError("invalid_region")
+    return StartRequest(parsed, region)

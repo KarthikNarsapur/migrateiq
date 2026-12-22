@@ -43,7 +43,7 @@ from migrateiq.services.processing import Outcome, outcome_from_item
 
 _RESULT_GONE = {"NoSuchKey", "404"}
 # Blocks of the stored result that are passed through when present.
-OPTIONAL_BLOCKS = ("service_summary", "licences_not_included", "assumptions")
+OPTIONAL_BLOCKS = ("pricing_region", "service_summary", "licences_not_included", "assumptions")
 
 
 def _plain(value: Any) -> Any:

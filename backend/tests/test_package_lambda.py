@@ -56,7 +56,9 @@ def _source(tmp_path: Path, snapshot: bool = True) -> Path:
     (src / "core" / "__init__.py").write_text("")
     (src / "core" / "rvtools_columns.json").write_text("{}")
     if snapshot:
-        (src / "core" / "price_snapshot.json").write_text('{"source": "aws-price-list"}')
+        (src / "core" / "price_snapshots").mkdir()
+        for region in ("us-east-1", "ap-south-1"):
+            (src / "core" / "price_snapshots" / f"{region}.json").write_text(f'{{"r": "{region}"}}')
     (src / "tests").mkdir()
     (src / "tests" / "test_x.py").write_text("")
     (src / "core" / "test_y.py").write_text("")
@@ -143,7 +145,8 @@ def test_zip_has_no_tests_bytecode_or_scripts_and_keeps_data_files(
     digest = pkg.build(_requirements(tmp_path, GOOD), _source(tmp_path), out)
     names = zipfile.ZipFile(out).namelist()
     assert names == sorted(names)
-    assert "migrateiq/core/price_snapshot.json" in names
+    assert "migrateiq/core/price_snapshots/ap-south-1.json" in names
+    assert "migrateiq/core/price_snapshots/us-east-1.json" in names
     assert "migrateiq/core/rvtools_columns.json" in names
     assert "dep/__init__.py" in names
     assert "dep-1.0.dist-info/METADATA" in names
@@ -185,7 +188,8 @@ def test_only_code_and_json_data_files_of_the_source_are_shipped(
     assert mine == [
         "migrateiq/__init__.py",
         "migrateiq/core/__init__.py",
-        "migrateiq/core/price_snapshot.json",
+        "migrateiq/core/price_snapshots/ap-south-1.json",
+        "migrateiq/core/price_snapshots/us-east-1.json",
         "migrateiq/core/rvtools_columns.json",
         "migrateiq/py.typed",
     ]
@@ -197,7 +201,26 @@ def test_build_without_a_price_snapshot_still_succeeds(
     _fake_install(pkg, monkeypatch)
     out = tmp_path / "lambda.zip"
     pkg.build(_requirements(tmp_path, GOOD), _source(tmp_path, snapshot=False), out)
-    assert "migrateiq/core/price_snapshot.json" not in zipfile.ZipFile(out).namelist()
+    assert not [n for n in zipfile.ZipFile(out).namelist() if "price_snapshots" in n]
+
+
+def test_every_committed_regional_snapshot_is_packaged_unchanged(
+    pkg: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _fake_install(pkg, monkeypatch)
+    out = tmp_path / "lambda.zip"
+    pkg.build(_requirements(tmp_path, GOOD), pkg.DEFAULT_SOURCE, out)
+    committed = sorted((pkg.DEFAULT_SOURCE / "core" / "price_snapshots").glob("*.json"))
+    assert len(committed) > 1
+    with zipfile.ZipFile(out) as archive:
+        packaged = [n for n in archive.namelist() if n.startswith(pkg.SNAPSHOT_PREFIX)]
+        assert packaged == [f"{pkg.SNAPSHOT_PREFIX}{path.name}" for path in committed]
+        for name, path in zip(packaged, committed, strict=True):
+            assert archive.read(name) == path.read_bytes()
+    assert f"price snapshots included: {len(committed)}" in capsys.readouterr().err
 
 
 def test_zip_is_reproducible_whatever_the_file_times(

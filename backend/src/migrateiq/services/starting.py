@@ -6,14 +6,15 @@ however large the workbook is.
 
 1. The stored assessment must exist for this tenant and be UPLOAD_PENDING (or already QUEUED or
    finished, in which case the stored state is returned and no work is queued twice).
-2. A pricing provider must be available. If none is, the answer is a 503 and nothing is queued,
-   because the work could not produce a presentable result (CLAUDE.md rule 13).
+2. The chosen Region's prices must be available. If they are not, the answer is a 503 and
+   nothing is queued, because the work could not produce a presentable result (CLAUDE.md rule 13).
 3. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
    any value but the exact clean one is rejected. The worker re-checks this on the exact
    version before it reads a byte.
-4. The conditional transition UPLOAD_PENDING -> QUEUED stores the cost the client sent. Whoever
-   loses the race reports what is stored. Only the winner sends the message, and if the send
-   fails the transition is undone so the client can simply call again.
+4. The conditional transition UPLOAD_PENDING -> QUEUED stores the cost and the Region the client
+   sent. Whoever loses the race, or calls again with other values, gets what is stored. Only the
+   winner sends the message, and if the send fails the transition is undone so the client can
+   simply call again.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from migrateiq.core.pricing import PricingProvider
 from migrateiq.services.models import (
     CSV_TYPE,
     GUARDDUTY_TAG,
+    PRICING_REGION_ATTRIBUTE,
     REJECTED_EVENT,
     REQUEUE_AFTER_SECONDS,
     SCAN_CLEAN,
@@ -88,7 +90,7 @@ def start_assessment(
     deadline: Deadline,
     logger: Any,
     correlation_id: str,
-    provider_factory: Callable[[], PricingProvider],
+    provider_factory: Callable[[str], PricingProvider],
 ) -> Outcome:
     sk = assessment_sk(assessment_id)
     item = repo.get_item(sk)
@@ -118,7 +120,7 @@ def start_assessment(
         raise InternalError("unknown_content_type")
 
     # Rule 13: with no real price source nothing is queued. The provider itself is not used here.
-    require_fresh_prices(provider_factory())
+    require_fresh_prices(provider_factory(request.region))
     deadline.check()
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
@@ -150,6 +152,7 @@ def start_assessment(
         new=AssessmentStatus.QUEUED.value,
         attributes={
             "current_monthly_cost": str(request.current_monthly_cost),
+            PRICING_REGION_ATTRIBUTE: request.region,
             "queued_at": queued_at,
             "requeued_at": queued_at,
         },

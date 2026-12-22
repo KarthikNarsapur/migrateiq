@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { act } from "react";
 import { loadConfig, type AppConfig } from "../src/config";
 
 export const VALID_ENV = {
@@ -70,10 +69,10 @@ export function pageRequests(calls: ReadonlyArray<readonly unknown[]>): string[]
   return calls.map(([url]) => String(url)).filter((url) => url !== list);
 }
 
-/** The region every price in the backend's snapshot is for. */
-export function priceSnapshotRegion(): string {
-  const path = resolve(import.meta.dirname, "../../backend/src/migrateiq/core/price_snapshot.json");
-  return (JSON.parse(readFileSync(path, "utf8")) as { region: string }).region;
+/** Choose an option of a select, as a user does. */
+export function choose(select: HTMLSelectElement, value: string): void {
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(select, value);
+  act(() => void select.dispatchEvent(new Event("change", { bubbles: true })));
 }
 
 /** The distinct AWS region codes a page names. Mumbai is ap-south-1, so the city must go with it. */

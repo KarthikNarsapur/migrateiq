@@ -7,8 +7,8 @@
  * poll() does nothing while one is live.
  *
  * Everything is in memory and ends with the session: reset() aborts every call and forgets
- * everything, and an answer that still arrives finds its signal aborted. The typed cost stays in
- * here; it is not part of what the pages can read.
+ * everything, and an answer that still arrives finds its signal aborted. The cost and the Region stay
+ * in here; they are not part of what the pages can read.
  *
  * Request volume: the assessment on the page keeps the poller's own pace (3 s, later 10 s). The
  * others wait that long times the number of live pollers, so together they ask about as often as one
@@ -27,6 +27,7 @@ import {
   type AssessmentState,
   type History,
   type HistoryRow,
+  type StartInput,
 } from "../api/assessments";
 import { ApiError } from "../api/client";
 import { abortableSleep, FAST_INTERVAL_MS, pollAssessment, type PollOutcome } from "../api/poller";
@@ -98,7 +99,7 @@ export interface Submission {
   readonly file: Blob;
   readonly fileName: string;
   readonly contentType: UploadContentType;
-  readonly currentMonthlyCost: string;
+  readonly input: StartInput;
 }
 
 type Fields = { -readonly [K in keyof TrackedAssessment]: TrackedAssessment[K] };
@@ -108,7 +109,8 @@ type NewNotice<N = TrackerNotice> = N extends TrackerNotice ? Omit<N, "key"> : n
 /** The mutable record behind a TrackedAssessment. */
 interface Entry {
   view: TrackedAssessment;
-  cost: string | null;
+  /** What to start it with: kept until it has ended, because the start call is repeated. */
+  input: StartInput | null;
   /** The live upload or poller. */
   live: AbortController | null;
   /** What to go back to when its page is closed while nothing runs and the page was still reading. */
@@ -198,7 +200,7 @@ export class AssessmentTracker {
     if (this.closed) return Promise.reject(new DOMException("Aborted", "AbortError"));
     const { option, fileName, contentType, file } = submission;
     const entry = this.add({ option, fileName, running: true, tracked: true, phase: "uploading" });
-    entry.cost = submission.currentMonthlyCost;
+    entry.input = submission.input;
     const live = new AbortController();
     entry.live = live;
     this.publish();
@@ -228,7 +230,7 @@ export class AssessmentTracker {
     } catch (error) {
       if (!signal.aborted) {
         entry.live = null;
-        entry.cost = null;
+        entry.input = null;
         const { assessmentId } = entry.view;
         if (assessmentId !== null) this.failedUploads = new Set([...this.failedUploads, assessmentId]);
         if (this.shown(entry)) {
@@ -288,11 +290,11 @@ export class AssessmentTracker {
     else if (entry.view.phase === "polling") this.set(entry, entry.before);
   }
 
-  /** Start an assessment that waits for its cost. */
-  start(assessmentId: string, currentMonthlyCost: string): void {
+  /** Start an assessment that waits for its cost and Region. */
+  start(assessmentId: string, input: StartInput): void {
     const entry = this.find(assessmentId);
     if (entry === undefined || entry.live !== null) return;
-    entry.cost = currentMonthlyCost;
+    entry.input = input;
     this.set(entry, { tracked: true, state: null });
     this.poll(entry);
   }
@@ -322,7 +324,7 @@ export class AssessmentTracker {
     for (const entry of this.entries) {
       const { phase, tracked, state } = entry.view;
       if (!entry.owed || !tracked || (phase !== "failed" && phase !== "timed_out")) continue;
-      if (entry.cost === null && state?.status !== "QUEUED") continue;
+      if (entry.input === null && state?.status !== "QUEUED") continue;
       const left = entry.resumedAt + RESUME_INTERVAL_MS - now;
       if (left > 0) {
         next = Math.min(next, left);
@@ -441,7 +443,7 @@ export class AssessmentTracker {
     const { signal } = live;
     entry.live = live;
     entry.before = { phase: entry.view.phase, state, error: entry.view.error };
-    const running = final === null && (entry.cost !== null || state?.status === "QUEUED");
+    const running = final === null && (entry.input !== null || state?.status === "QUEUED");
     this.set(entry, { phase: "polling", running, error: null, state: running ? state : null });
     const deps = {
       start: startAssessment,
@@ -452,8 +454,8 @@ export class AssessmentTracker {
     };
     const run = async (): Promise<PollOutcome> => {
       if (delayMs > 0) await this.wait(entry, signal, () => (this.shown(entry) ? 0 : delayMs));
-      const cost = final === null ? entry.cost : null;
-      return pollAssessment(this.config, assessmentId, cost, (next) => this.answered(entry, next), signal, deps);
+      const input = final === null ? entry.input : null;
+      return pollAssessment(this.config, assessmentId, input, (next) => this.answered(entry, next), signal, deps);
     };
     run().then(
       (outcome) => {
@@ -466,8 +468,8 @@ export class AssessmentTracker {
   }
 
   private answered(entry: Entry, state: AssessmentState): void {
-    // The poller stops right after this one: it asks for the cost.
-    if (state.status === "PENDING" && entry.cost === null) return;
+    // The poller stops right after this one: it asks for the cost and the Region.
+    if (state.status === "PENDING" && entry.input === null) return;
     this.heard(entry);
     const known = entry.view.state;
     const waiting = state.status === "PENDING" || state.status === "QUEUED";
@@ -480,7 +482,7 @@ export class AssessmentTracker {
     const wasRunning = entry.view.running;
     if (outcome.kind === "settled") {
       const { state } = outcome;
-      entry.cost = null;
+      entry.input = null;
       this.set(entry, { phase: "settled", running: false, final: state.status, state: this.shown(entry) ? state : null });
       if (wasRunning) this.tell(entry, state.status === "COMPLETED" ? "complete" : "incomplete");
     } else if (outcome.kind === "needs_cost") {
@@ -601,7 +603,7 @@ export class AssessmentTracker {
     };
     const entry: Entry = {
       view,
-      cost: null,
+      input: null,
       live: null,
       before: view,
       repace: null,

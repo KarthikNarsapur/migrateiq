@@ -3,7 +3,7 @@
  *
  *   POST /assessments/upload-url        {file_name, size, content_type}
  *        -> 200 {assessment_id, upload: {url, fields}, expires_in}   (pre-signed S3 POST form)
- *   POST /assessments/{id}/start        {current_monthly_cost: "1234.56"}
+ *   POST /assessments/{id}/start        {current_monthly_cost: "1234.56", region: "eu-west-1"}
  *        -> 202 {status: "PENDING"}            scan not finished: call start again later
  *        -> 202 {status: "QUEUED", assessment_id}
  *        -> 200 terminal state                  COMPLETED / REJECTED / INVALID / FAILED / EXPIRED
@@ -56,6 +56,13 @@ export interface UploadTicket {
   readonly expiresIn: number;
 }
 
+/** What an assessment is started with. The first start decides; a repeat with other values is no error. */
+export interface StartInput {
+  readonly currentMonthlyCost: string;
+  /** The code of the AWS Region whose prices are used. */
+  readonly region: string;
+}
+
 export type Cell = string | number | boolean | null;
 
 export interface ServiceLine {
@@ -82,12 +89,19 @@ export interface Assumption {
   readonly value: string;
 }
 
+export interface PricingRegion {
+  readonly code: string;
+  readonly name: string;
+}
+
 export interface AssessmentResult {
   readonly summary: Readonly<Record<string, Cell>>;
   readonly tco: Readonly<Record<string, Cell>>;
   readonly servers: ReadonlyArray<Readonly<Record<string, Cell | readonly string[]>>>;
   // Absent in results stored before the pilot estimate defaults: the UI then shows nothing.
   readonly serviceSummary?: ServiceSummary;
+  /** Absent in results stored before the Region was a choice. */
+  readonly pricingRegion?: PricingRegion;
   readonly licences?: readonly LicenceLine[];
   readonly assumptions?: readonly Assumption[];
 }
@@ -239,6 +253,10 @@ function str(value: unknown): string {
 /** The optional blocks; a block that is missing or malformed is left out, never shown half. */
 function parseBlocks(body: Record<string, unknown>): Partial<AssessmentResult> {
   const out: { -readonly [K in keyof AssessmentResult]?: AssessmentResult[K] } = {};
+  const region = body.pricing_region;
+  if (isRecord(region) && str(region.code) !== "" && str(region.name) !== "") {
+    out.pricingRegion = { code: str(region.code), name: str(region.name) };
+  }
   const summary = body.service_summary;
   const lines = isRecord(summary) ? items(summary.lines) : undefined;
   if (isRecord(summary) && lines) {
@@ -311,13 +329,13 @@ export function parseState(body: unknown): AssessmentState {
 export async function startAssessment(
   config: AppConfig,
   assessmentId: string,
-  currentMonthlyCost: string,
+  input: StartInput,
   signal?: AbortSignal,
 ): Promise<AssessmentState> {
   const response = await apiRequest(config, {
     method: "POST",
     path: assessmentPath(assessmentId, "/start"),
-    body: { current_monthly_cost: currentMonthlyCost },
+    body: { current_monthly_cost: input.currentMonthlyCost, region: input.region },
     ...(signal && { signal }),
   });
   return parseState(response.body);

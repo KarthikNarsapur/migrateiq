@@ -35,6 +35,9 @@ REPORT_URL_EXPIRY_SECONDS = 300
 REPORT_KEY_ATTRIBUTES = {"pdf": "report_pdf_key", "csv": "report_csv_key"}
 REPORT_FORMATS = frozenset(REPORT_KEY_ATTRIBUTES)
 
+# The item attribute with the AWS Region whose prices the assessment uses, set when it is queued.
+PRICING_REGION_ATTRIBUTE = "pricing_region"
+
 _ASSESSMENT_PREFIX = "ASSESSMENT#"
 
 

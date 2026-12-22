@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from migrateiq.services.validation import _START_FIELDS, _UPLOAD_FIELDS
+
 INFRA = Path(__file__).resolve().parents[2] / "infra"
 API = INFRA / "modules" / "api"
 DEV = INFRA / "envs" / "dev"
@@ -287,6 +289,19 @@ def test_request_validation_models_reject_unknown_fields() -> None:
     for name, body in models:
         assert "additionalProperties" in body and "false" in body, name
         assert "required" in body, name
+
+
+def test_request_models_accept_exactly_the_fields_the_backend_requires() -> None:
+    """The gateway refuses a body before the Lambda sees it, so a field added to one side only
+    breaks every call."""
+    models = dict(_resources("aws_api_gateway_model"))
+    for name, fields in (("upload_request", _UPLOAD_FIELDS), ("start_request", _START_FIELDS)):
+        body = models[name]
+        required = re.search(r"required\s*=\s*\[([^\]]*)\]", body)
+        assert required, name
+        assert set(re.findall(r'"([^"]+)"', required.group(1))) == fields, name
+        (properties,) = re.findall(r"^    properties = \{\n(.*?)^    \}", body, re.M | re.S)
+        assert set(re.findall(r"^      (\w+)\s*=\s*\{", properties, re.M)) == fields, name
 
 
 def test_waf_acl_is_regional_with_managed_rules_rate_limit_and_association() -> None:

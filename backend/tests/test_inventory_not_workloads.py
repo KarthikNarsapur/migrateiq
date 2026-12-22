@@ -22,7 +22,7 @@ from migrateiq.services.processing import result_document
 from rvtools_builders import VINFO_3X, Vm, build_rvtools_workbook, vinfo_csv
 
 VCLS_UUID = "vCLS-0a1b2c3d-1111-4222-8333-0123456789ab"
-SNAPSHOT = Path(__file__).parents[1] / "src/migrateiq/core/price_snapshot.json"
+SNAPSHOT = Path(__file__).parents[1] / "src/migrateiq/core/price_snapshots/ap-south-1.json"
 ID = "00000000-0000-4000-8000-000000000000"
 
 

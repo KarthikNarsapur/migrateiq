@@ -18,7 +18,7 @@ const TEXT: Record<AssessmentNotice["kind"], string> = {
   complete: "Assessment complete",
   incomplete: "Assessment did not complete",
   slow: "Assessment is taking longer than expected",
-  needs_cost: "Assessment needs its monthly cost again",
+  needs_cost: "Assessment needs its monthly cost and AWS Region again",
   unknown: "The progress of an assessment could not be checked",
 };
 

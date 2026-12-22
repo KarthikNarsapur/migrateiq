@@ -161,6 +161,7 @@ class _Report:
     licences: tuple[tuple[str, str], ...] = ()
     has_licences: bool = False
     assumptions: tuple[tuple[str, str], ...] = ()
+    region: str = ""
 
     @property
     def included(self) -> tuple[_Server, ...]:
@@ -318,6 +319,20 @@ def _assumptions(document: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     )
 
 
+def _region(document: Mapping[str, Any]) -> str:
+    """Name and code of the Region whose prices were used, or nothing."""
+    block = document.get("pricing_region")
+    if block is None:
+        return ""
+    if not isinstance(block, Mapping):
+        raise ReportDataError("invalid_block")
+    name, code = block.get("name"), block.get("code")
+    if not (isinstance(name, str) and isinstance(code, str) and name and code):
+        raise ReportDataError("invalid_block")
+    name, code = _text(name), _text(code)
+    return name if name == code else f"{name}, {code}"
+
+
 def _load(document: object, generated_at: datetime) -> _Report:
     if not isinstance(document, Mapping):
         raise ReportDataError("document_not_a_mapping")
@@ -347,6 +362,7 @@ def _load(document: object, generated_at: datetime) -> _Report:
         licences=licences,
         has_licences=has_licences,
         assumptions=_assumptions(document),
+        region=_region(document),
     )
 
 
@@ -439,6 +455,8 @@ def _summary_rows(report: _Report) -> list[tuple[str, str]]:
                 _text(report.tco.get("comparison_unavailable_reason")) or NO_COMPARISON_REASON,
             ),
         )
+    if report.region:
+        rows.insert(0, ("AWS Region of the prices", report.region))
     if amount["servers_excluded"]:
         rows.extend(
             [

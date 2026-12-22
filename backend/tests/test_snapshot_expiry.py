@@ -66,14 +66,14 @@ class TestDaysUntilRefusal:
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pricing_source, "_cached", None)
+    monkeypatch.setattr(pricing_source, "_cached", {})
 
 
 def _use(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, age: timedelta) -> None:
-    path = tmp_path / "price_snapshot.json"
+    path = tmp_path / "ap-south-1.json"
     document = seal(unsealed(datetime.now(UTC) - age))
     path.write_text(json.dumps(document), encoding="utf-8")
-    monkeypatch.setattr(pricing_source, "SNAPSHOT_PATH", path)
+    monkeypatch.setattr(pricing_source, "SNAPSHOT_DIR", tmp_path)
 
 
 def _events(log_capture: Any, name: str) -> list[dict[str, Any]]:
@@ -91,7 +91,7 @@ class TestLoggedEvents:
     ) -> None:
         monkeypatch.setattr(pricing_source, "_logger", log_capture.logger)
         _use(monkeypatch, tmp_path, DAY * 2)
-        pricing_source.get_pricing_provider()
+        pricing_source.get_pricing_provider("ap-south-1")
         assert log_capture.records == []
 
     def test_one_day_before_the_window_logs_no_warning(
@@ -102,7 +102,7 @@ class TestLoggedEvents:
         # to EXPIRY_WARNING_DAYS, so leave an hour of margin).
         age = MAX_SNAPSHOT_AGE - DAY * (EXPIRY_WARNING_DAYS + 1) - timedelta(hours=1)
         _use(monkeypatch, tmp_path, age)
-        pricing_source.get_pricing_provider()
+        pricing_source.get_pricing_provider("ap-south-1")
         assert _events(log_capture, "price_snapshot_expiring") == []
 
     def test_inside_the_window_one_warning_per_call_with_days_left(
@@ -110,13 +110,14 @@ class TestLoggedEvents:
     ) -> None:
         monkeypatch.setattr(pricing_source, "_logger", log_capture.logger)
         _use(monkeypatch, tmp_path, MAX_SNAPSHOT_AGE - DAY * 3 - timedelta(hours=1))
-        provider = pricing_source.get_pricing_provider()
+        provider = pricing_source.get_pricing_provider("ap-south-1")
         assert provider.source == "aws-price-list"  # still usable: a warning, not a refusal
         (event,) = _events(log_capture, "price_snapshot_expiring")
         assert event["days_left"] == 3
         assert event["level"] == "WARNING"
         assert set(event) >= {"generated_at", "price_list_version"}
-        pricing_source.get_pricing_provider()
+        assert event["region"] == "ap-south-1"
+        pricing_source.get_pricing_provider("ap-south-1")
         assert len(_events(log_capture, "price_snapshot_expiring")) == 2
         assert _events(log_capture, "price_snapshot_refused") == []
 
@@ -125,7 +126,7 @@ class TestLoggedEvents:
     ) -> None:
         monkeypatch.setattr(pricing_source, "_logger", log_capture.logger)
         _use(monkeypatch, tmp_path, MAX_SNAPSHOT_AGE - timedelta(hours=1))
-        pricing_source.get_pricing_provider()
+        pricing_source.get_pricing_provider("ap-south-1")
         (event,) = _events(log_capture, "price_snapshot_expiring")
         assert event["days_left"] == 0
 
@@ -135,19 +136,20 @@ class TestLoggedEvents:
         monkeypatch.setattr(pricing_source, "_logger", log_capture.logger)
         _use(monkeypatch, tmp_path, MAX_SNAPSHOT_AGE + DAY)
         with pytest.raises(ServiceUnavailableError):
-            pricing_source.get_pricing_provider()
+            pricing_source.get_pricing_provider("ap-south-1")
         (event,) = _events(log_capture, "price_snapshot_refused")
         assert event["level"] == "ERROR"
         assert event["reason"] == "pricing snapshot is stale"
+        assert event["region"] == "ap-south-1"
         assert _events(log_capture, "price_snapshot_expiring") == []
 
     def test_a_missing_snapshot_logs_refused(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log_capture: Any
     ) -> None:
         monkeypatch.setattr(pricing_source, "_logger", log_capture.logger)
-        monkeypatch.setattr(pricing_source, "SNAPSHOT_PATH", tmp_path / "absent.json")
+        monkeypatch.setattr(pricing_source, "SNAPSHOT_DIR", tmp_path / "absent")
         with pytest.raises(ServiceUnavailableError):
-            pricing_source.get_pricing_provider()
+            pricing_source.get_pricing_provider("ap-south-1")
         assert len(_events(log_capture, "price_snapshot_refused")) == 1
 
     def test_a_warm_cache_crossing_into_the_window_starts_warning(
@@ -155,7 +157,7 @@ class TestLoggedEvents:
     ) -> None:
         monkeypatch.setattr(pricing_source, "_logger", log_capture.logger)
         _use(monkeypatch, tmp_path, DAY)
-        pricing_source.get_pricing_provider()
+        pricing_source.get_pricing_provider("ap-south-1")
         assert log_capture.records == []
 
         class _Later(datetime):
@@ -164,7 +166,7 @@ class TestLoggedEvents:
                 return datetime.now(UTC) + DAY * 30
 
         monkeypatch.setattr(pricing_source, "datetime", _Later)
-        pricing_source.get_pricing_provider()
+        pricing_source.get_pricing_provider("ap-south-1")
         (event,) = _events(log_capture, "price_snapshot_expiring")
         assert event["days_left"] == 3
 
@@ -173,6 +175,6 @@ class TestLoggedEvents:
     ) -> None:
         monkeypatch.setattr(pricing_source, "_logger", log_capture.logger)
         _use(monkeypatch, tmp_path, MAX_SNAPSHOT_AGE - DAY)
-        pricing_source.get_pricing_provider()
+        pricing_source.get_pricing_provider("ap-south-1")
         assert str(tmp_path) not in log_capture.text
         assert "on_demand_hourly" not in log_capture.text

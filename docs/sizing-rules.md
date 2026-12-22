@@ -11,10 +11,30 @@ Sizing and TCO read prices through the `PricingProvider` interface. Two sources 
 | Source | Used for | Customer facing |
 |--------|----------|-----------------|
 | `fixture` | Unit tests and development. Synthetic numbers, not AWS prices. | Never |
-| `aws-price-list` | Real AWS Price List rates, read from the committed snapshot `core/price_snapshot.json`. | Yes |
+| `aws-price-list` | Real AWS Price List rates, read from the committed snapshot of the Region the user chose, `core/price_snapshots/<region>.json`. | Yes |
 
 `TcoResult.customer_presentable` is true only for `aws-price-list`. Any other source, including
 an unknown one, is not presentable (CLAUDE.md rule 13).
+
+### One snapshot per Region
+
+The user chooses the AWS Region when starting an assessment, and everything in it is sized and
+priced from that Region's snapshot alone. There is one for each of the 35 commercial AWS Regions
+(names in `core/regions.py`); GovCloud, China, Local Zones and Wavelength Zones are not covered.
+`scripts/build_price_snapshot.py` builds them all from AWS's public price list, without
+credentials. What it keeps, per Region:
+
+- On-Demand, shared tenancy, Linux and Windows (licence included), no pre-installed software, and
+  the single-AZ gp3 price per GB-month (not the multi-AZ one, which costs twice as much).
+- Families `t`, `c`, `m`, `r`, `x` and `u`. Everything it leaves out is listed in the snapshot's
+  `coverage_gaps` with a reason: another family, a `*.metal-*` name, or a type that AWS marks as
+  not current generation (`m1`, `m3`, `c3`, `r3`, `u-9tb1` and so on, sold only in older Regions,
+  where some would be the cheapest).
+
+Regions differ: from 213 instance types (Bahrain) to 1,078 (Oregon), and not every family is sold
+everywhere. A server gets the cheapest type *of that Region*, so the same inventory can get other
+instance types, not just other prices, in another Region, and a very large server can be `no_fit`
+in a small one.
 
 ## Required capacity
 
@@ -54,14 +74,16 @@ instead of a 4 vCPU / 16 GiB general purpose one: about 70% more in ap-south-1).
 result lands in is reported as `category`; there is no `family_fallback` note any more.
 
 - Previous-generation families are never recommended, even when priced: `c4`, `m4`, `r3`, `r4`,
-  `t2`, `x1`, `x1e` (`PREVIOUS_GENERATION_FAMILIES` in `core/sizing.py`).
+  `t2`, `x1`, `x1e` (`PREVIOUS_GENERATION_FAMILIES` in `core/sizing.py`). AWS still marks most of
+  these as current; the older ones it does not are left out of the snapshots.
 - Flex types (`*-flex`, for example `m7i-flex`) cannot sustain full CPU all the time. By owner
   decision (2026-12-21) they are recommended only for development and test servers.
 - If no instance is large enough the server is `no_fit` and the notes say
-  `exceeds_largest_instance`. In the current snapshot the largest is 896 vCPU / 16,384 GiB.
-- Known limits. The four `u-*tb1` types are missing from the snapshot (`coverage_gaps`: the build
-  script does not read their names), so a server of 224 vCPU / 6,144 GiB was priced 4.7% too high.
-  Desktop Windows (10, 11) is priced at the Windows Server rate, although AWS does not offer
+  `exceeds_largest_instance`. The largest depends on the Region: 16,384 GiB in Mumbai, 32,768 GiB
+  in N. Virginia, 1,536 GiB in Mexico.
+- The high memory types with a hyphen in their name (`u-3tb1`, `u-6tb1`) are read and used like the
+  `u7i` ones. They are chosen only when nothing smaller covers the server.
+- Known limit. Desktop Windows (10, 11) is priced at the Windows Server rate, although AWS does not offer
   desktop Windows licences at that rate.
 
 ### Burstable

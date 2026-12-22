@@ -54,7 +54,7 @@ def complete(
     provider = (
         make_presentable(monkeypatch, source) if presentable else StaticProvider(source=source)
     )
-    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: provider)
+    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda _region: provider)
     assessment = seed_queued(env, tenant, cost=cost)
     put_object(env, assessment.key, to_csv([csv_row(f"srv-{n}") for n in range(servers)]))
     assert run_worker(tenant, assessment.assessment_id) == {"batchItemFailures": []}
@@ -157,7 +157,7 @@ class TestWorkerReportFailure:
         monkeypatch.setattr(processing, "build_reports", broken)
         monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
         monkeypatch.setattr(
-            assessment_worker, "get_pricing_provider", lambda: make_presentable(monkeypatch)
+            assessment_worker, "get_pricing_provider", lambda _region: make_presentable(monkeypatch)
         )
         assessment = seed_queued(api_env, "tenant-a")
         put_object(api_env, assessment.key, to_csv([csv_row("secret-host-name")]))

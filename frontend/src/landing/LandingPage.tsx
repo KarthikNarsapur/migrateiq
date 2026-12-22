@@ -71,7 +71,7 @@ const CAPABILITIES: ReadonlyArray<{ title: string; text: string; icon: ReactNode
   },
   {
     title: "AWS Price List pricing",
-    text: "The estimate is monthly On-Demand cost from AWS Price List rates for ap-south-1 (Mumbai). A 1-year Savings Plan figure is shown only when rates are available for every server.",
+    text: "The estimate is monthly On-Demand cost from AWS Price List rates for the AWS Region you choose. A 1-year Savings Plan figure is shown only when rates are available for every server.",
     icon: <CoinIcon />,
   },
   {
@@ -104,7 +104,7 @@ const STEPS: ReadonlyArray<{ title: string; text: string; icon: ReactNode }> = [
   },
   {
     title: "We size and price it",
-    text: "Each server is matched to an EC2 instance type where one fits, then priced with its EBS storage at AWS Price List rates for ap-south-1 (Mumbai). RVTools servers are sized on allocated capacity; add utilisation in a CSV to right-size.",
+    text: "Each server is matched to an EC2 instance type where one fits, then priced with its EBS storage at AWS Price List rates for the AWS Region you choose. RVTools servers are sized on allocated capacity; add utilisation in a CSV to right-size.",
     icon: <GaugeIcon />,
   },
   {
@@ -167,8 +167,9 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "Which source environments and AWS Region are covered?",
     a: (
       <p>
-        The pilot covers on-premises and VMware servers moving to AWS, priced for the Asia Pacific
-        (Mumbai) Region, ap-south-1. Prices come from the AWS Price List.
+        The pilot covers on-premises and VMware servers moving to AWS. You choose the AWS Region
+        when you start an assessment, from the commercial AWS Regions; GovCloud and the China
+        Regions are not covered. Prices come from the AWS Price List.
       </p>
     ),
   },
@@ -373,8 +374,8 @@ export function LandingPage({ onSignIn, onSignUp, selfSignUpEnabled, error }: La
             <p className="lp-hero-sub">
               Upload an RVTools export or a CSV of your on-premises or VMware servers. MigrateIQ
               recommends an EC2 instance type for each server where one fits, prices it with its EBS
-              storage from the AWS Price List for ap-south-1, compares the total with what you pay today, and gives you
-              the assessment as a PDF and a CSV.
+              storage from the AWS Price List for the AWS Region you choose, compares the total with
+              what you pay today, and gives you the assessment as a PDF and a CSV.
             </p>
             <div className="lp-cta-row lp-cta-center">
               <button type="button" className="lp-btn lp-btn-primary lp-btn-lg" onClick={onGetStarted}>

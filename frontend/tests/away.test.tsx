@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { navigate } from "../src/router";
-import { fakePolicy, jsonResponse, testConfig } from "./helpers";
+import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -78,6 +78,7 @@ function fill(view: HTMLElement, name: string, value: string): void {
   act(() => void get(view, ".dropzone").dispatchEvent(event));
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost(view), value);
   act(() => void cost(view).dispatchEvent(new Event("input", { bubbles: true })));
+  choose(get<HTMLSelectElement>(view, "#region"), "eu-west-1");
 }
 
 async function startUpload(): Promise<HTMLElement> {
@@ -95,7 +96,7 @@ async function finish(status: number, body?: unknown): Promise<void> {
 }
 
 const go = (name: "overview" | "upload") => act(() => navigate({ name }));
-const STARTED = [[`${config.apiBaseUrl}/assessments/${ID}/start`, { current_monthly_cost: "12500.50" }]];
+const STARTED = [[`${config.apiBaseUrl}/assessments/${ID}/start`, { current_monthly_cost: "12500.50", region: "eu-west-1" }]];
 
 describe("an upload", () => {
   it("still shown: opens the assessment with the cost, and the next form is empty", async () => {

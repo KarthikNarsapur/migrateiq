@@ -52,7 +52,7 @@ def complete(
         else StaticProvider(source=source)
     )
     provider._savings_plan = savings_plan
-    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: provider)
+    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda _region: provider)
     assessment = seed_queued(env, tenant)
     put_object(env, assessment.key, to_csv([csv_row(f"srv-{n}") for n in range(servers)]))
     assert run_worker(tenant, assessment.assessment_id) == {"batchItemFailures": []}
