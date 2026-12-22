@@ -747,12 +747,44 @@ def test_gateway_errors_expose_the_correlation_id_and_retry_after_to_the_app() -
         assert "response_parameters = local.gateway_error_headers" in block, name
     headers = code[code.index("gateway_error_headers = merge(") :]
     headers = headers[: headers.index("\n  )\n")]
-    assert '"gatewayresponse.header.X-Correlation-Id" = "context.requestId"' in headers
+    correlation = r'"gatewayresponse\.header\.X-Correlation-Id"\s+= "context\.requestId"'
+    assert re.search(correlation, headers)
     assert "'X-Correlation-Id, Retry-After'" in headers
     allow_origin = (
         '"gatewayresponse.header.Access-Control-Allow-Origin"   = "\'${var.allowed_origin}\'"'
     )
     assert allow_origin in headers
+
+
+def test_gateway_errors_send_hsts_and_nosniff_even_without_an_app_origin() -> None:
+    code = (API / "api.tf").read_text(encoding="utf-8")
+    headers = code[code.index("gateway_error_headers = merge(") :]
+    always = headers[: headers.index("local.cors_enabled")]
+    hsts = "\"'max-age=63072000; includeSubDomains'\""
+    assert f'"gatewayresponse.header.Strict-Transport-Security" = {hsts}' in always
+    assert '"gatewayresponse.header.X-Content-Type-Options"    = "\'nosniff\'"' in always
+
+
+def test_the_api_requires_tls_1_2_and_redeploys_when_the_policy_changes() -> None:
+    # AWS does not move an existing API from TLS_1_0 to the legacy TLS_1_2 policy.
+    apis = _resources("aws_api_gateway_rest_api")
+    assert len(apis) == 1
+    api = apis[0][1]
+    policy = r'^\s+security_policy\s+=\s+"SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09"$'
+    assert re.search(policy, api, re.MULTILINE)
+    assert re.search(r'^\s+endpoint_access_mode\s+=\s+"BASIC"$', api, re.MULTILINE)
+    # A policy change takes about 15 minutes; the provider's default wait is 3.
+    assert re.search(r'timeouts\s*{\s*update\s*=\s*"30m"', api)
+    deployment = _resources("aws_api_gateway_deployment")[0][1]
+    assert "aws_api_gateway_rest_api.this.security_policy" in deployment
+    assert "aws_api_gateway_rest_api.this.endpoint_access_mode" in deployment
+
+
+def test_the_cors_preflight_sends_hsts_and_nosniff() -> None:
+    for rtype in ("aws_api_gateway_method_response", "aws_api_gateway_integration_response"):
+        (block,) = [b for n, b in _resources(rtype) if n == "options"]
+        assert "method.response.header.Strict-Transport-Security" in block
+        assert "method.response.header.X-Content-Type-Options" in block
 
 
 # ---------------------------------------------------------------------------

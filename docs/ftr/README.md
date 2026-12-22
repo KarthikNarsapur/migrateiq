@@ -13,7 +13,7 @@ Evidence for the AWS Foundational Technical Review (work item T1-6 in `docs/prod
   PR #46 and re-checked live). The rest of the run (G-PEND-4) and the 12 "Needs
   human evidence" controls are the owner's. Re-run this refresh after the remaining steps.
 
-Control counts (checked by the test): 98 controls, of which 49 Met, 22 Partially met, 14 Gap,
+Control counts (checked by the test): 98 controls, of which 49 Met, 23 Partially met, 13 Gap,
 12 Needs human evidence and 1 Not applicable.
 
 ## Contents
