@@ -11,13 +11,31 @@ anything in this file.
 - The customer's whole AWS estate is covered: compute, databases, networking, storage and the rest.
 - All commercial AWS Regions are covered.
 
-## 2. The main idea: start from the bill
+## 2. The main idea: read what is there now, no waiting
 
-AWS has more than 200 services, so saving rules for all of them cannot come at once. The bill already
-lists every service the customer pays for. We read the bill first, so **the total is complete from the
-first release, for the accounts the export covers** (the management account's export can cover the whole
-organisation; a member account's covers only itself), and add advice service by service. A service without advice yet is shown with its real
-cost and marked "Cost shown, savings not analysed". No figure is guessed.
+The owner's rule: **a customer must never wait a day to start.** AWS's detailed bill export (Data Exports)
+takes up to 24 hours the first time, so it is optional and no longer the starting point. We use two sources
+that answer at once:
+
+1. **The live inventory**: AWS's own list calls say which servers, disks, databases and buckets exist in every
+   enabled Region, with type and size. CloudWatch gives each server's CPU use for the last weeks.
+2. **The real cost** per service and usage type, from Cost Explorer: the last full month, before credits.
+
+One **collector** reads both and writes one inventory file. It runs in two ways, with the same code and result:
+
+| Way | How | Access we get |
+|---|---|---|
+| **File upload** | The customer runs our published read-only script in AWS CloudShell (a terminal inside the AWS console), downloads one file and uploads it | None |
+| **Connect account** | Our own function runs the collector through the customer's read-only role | Read-only, temporary |
+
+**If Cost Explorer was never opened** in the account, AWS needs about 24 hours to prepare it. The assessment
+still runs at once, on list prices, marked "Estimated from AWS list prices, not your bill". The customer can
+run it again later for real costs.
+
+AWS has more than 200 services, so saving rules for all of them cannot come at once. Cost Explorer lists every
+service with a cost, so the **total is complete for the account from the first release**, and advice is added
+service by service. A service without advice yet is shown with its real cost and marked "Cost shown, savings
+not analysed". No figure is guessed.
 
 | Wave | Services with savings advice and move pricing |
 |---|---|
@@ -32,27 +50,28 @@ A and B need the same inventory and the same prices, so the shared base comes fi
 
 | Stage | Content | Needs |
 |---|---|---|
-| 1. Bill reader | Read AWS's bill export (Data Exports, CUR 2.0), strictly validated; one inventory of every resource with its cost | A real bill export for testing |
+| 1. Collector and file reader | The read-only script, the inventory file format, and a strict reader for the uploaded file | The owner runs the script once in the dev account |
 | 2. Prices | Snapshots per Region for the wave 1 services, Savings Plans rates and data transfer, from the public AWS price list | - |
 | 3a. Cost optimisation (B) | See section 4 | 1, 2 |
 | 3b. Move (A), in parallel | See section 5 | 1, 2 |
-| 4. Connect AWS account | See section 6. Fills the same inventory as the bill reader | Security approval |
+| 4. Connect AWS account | See section 6. Runs the same collector | Security approval |
 | 5. Waves 2 and 3 | More services for both A and B | 3a, 3b |
 | 6. Security test and accuracy check | As in Phase-0, against an independent calculation and a real bill | All |
 
-The first version that a pilot customer can use is the end of stage 3: file upload, whole bill, advice
+The first version that a pilot customer can use is the end of stage 3: file upload, whole cost, advice
 for wave 1. Each stage ships to dev on its own.
 
-### What the customer uploads
+### How cost is matched to a resource
 
-1. **The bill export** (required): gzip CSV, monthly totals, with resource IDs. An export can have several
-   files. Parquet is not supported, because reading it needs a compiled dependency (`CLAUDE.md` rule 12).
-2. **Compute Optimizer exports** for EC2, EBS, RDS and idle resources (optional, one set per Region). They add the highest CPU use, and memory use
-   where the CloudWatch agent is installed. The export has no plain operating system field and does not
-   say which volume belongs to which server, so the bill stays the main source.
+Cost Explorer gives totals per usage type (for example "hours of `t2.medium` in Mumbai"), not per server. The
+cost of one server is its share of that total. It is exact when every server of a type runs all month, and
+otherwise an estimate, labelled so. A resource deleted during the month appears in the total only.
 
-Without usage figures we do not suggest smaller servers, only newer types, storage changes and
-commitments, and the report says so.
+**Optional, for more detail:** a customer who already has a Data Exports file (CUR 2.0, gzip CSV, with resource
+IDs) can add it later for the exact cost per resource. It is built after stage 3, if pilots ask for it.
+
+CPU use is there for every running server. Memory use exists only where the CloudWatch agent is installed.
+Without it, a smaller server is suggested only with the same memory, and the report says so.
 
 ## 4. Cost optimisation (B)
 
@@ -60,11 +79,10 @@ Each suggestion shows today's cost, the new cost, the reason and a confidence le
 
 - Servers and databases: a smaller size where measured use allows it, or a newer, cheaper generation.
 - Graviton: shown as an option that needs testing, never in the main total.
-- Disks: `gp2` to `gp3`, from the bill. Volumes attached to nothing need the idle-resources export or a
-  connected account, because the bill does not show attachment.
-- S3: storage classes, where the bill shows enough to judge.
+- Disks: `gp2` to `gp3`, and volumes attached to nothing.
+- S3: storage classes, where size and request counts are enough to judge.
 - Commitments: Savings Plans and Reserved Instances, worked out on the estate **after** right-sizing.
-  They apply hour by hour, so advice from a monthly bill is an estimate and is labelled so.
+  They apply hour by hour, so advice from monthly totals is an estimate and is labelled so.
 
 Rules that keep the figures honest:
 
@@ -92,9 +110,7 @@ This is the most sensitive part of the product, so it comes after the file route
 approval before any code.
 
 - **Read-only role made by the customer** from a template we publish. It lists exact read actions, with no
-  `*` actions. It cannot read database contents or secrets, and the only S3 objects it can read are the bill
-  export, in the one bucket the customer names. That bill is needed here too: Cost Explorer has costs per
-  resource only for the last 14 days, and only if the customer switched that on.
+  `*` actions. It cannot read S3 objects, database contents or secrets.
 - **Actions that can return secrets** (environment variables of Lambda and ECS, user data of servers) are
   left out where possible. Otherwise those fields are dropped at once, never stored or logged.
 - **No keys or passwords.** We take temporary credentials of at most 15 minutes and never store or log them.
@@ -119,26 +135,33 @@ It needs one change to the permissions boundary: `sts:AssumeRole` on that role n
 reading function's role** (a condition on `aws:PrincipalArn`, as for the scan role) and denied for our own
 account. The owner applies it by hand from `infra/bootstrap`, as before.
 
-The customer pays AWS 0.01 USD for each Cost Explorer request. A cap per assessment keeps this small, and
-the page says so before they connect.
+The customer pays AWS a few cents per run, by either way: 0.01 USD for each Cost Explorer request and 0.01 USD
+per 1,000 CloudWatch metrics. The collector caps both, and the page says so before they start.
 
-## 7. Security of the bill file
+## 7. Security of the script and the inventory file
 
-A bill holds account IDs, resource names and tags, so it is more sensitive than a server list.
+**The script** runs with the customer's own rights, which may be administrator, so it must be easy to trust:
 
-- Same path as today: tenant-only storage, encryption, malware scan before reading, short links.
-- Only the columns we use are kept, and the uploaded bill is deleted once it has been read. Tags are not stored unless the customer chooses to group by one.
-- Results have the same retention as today (30 days) and the same delete button.
-- Compressed files are a new risk. Unpacked size and ratio are capped, as for `.xlsx`.
-- Upload and row limits are set from a real bill, because the 10 MiB and 5,000-row limits are too small.
-  Large files are read as a stream.
+- One short, readable Python file with no dependencies beyond CloudShell's. It only calls list, describe and get
+  actions, and a test fails the build if it contains any other call.
+- It sends nothing anywhere. It writes one file, which the customer can read before uploading.
+- We publish its SHA-256 checksum, and it is served only from our own site.
+- It never asks for or prints credentials, and it does not collect tags, environment variables or user data.
+
+**The file** holds resource names and IDs, so it is more sensitive than a server list:
+
+- Account IDs are shortened to the last four digits in the file.
+- Same path as today: tenant-only storage, encryption, malware scan before reading, short links, strict
+  validation. It is customer-made data and never trusted: a changed file can only make their own report wrong.
+- The uploaded file is deleted once it has been read. Results keep today's 30 days and the delete button.
+- Size and row limits are set in stage 1 from real files, and large files are read as a stream.
 
 ## 8. Running cost
 
 The limit is 15 USD a month for dev. Expected change, to be measured in stage 1:
 
 - Price lists are public and free to read. The app keeps small snapshots, not AWS's full files.
-- Processing, storage and malware scanning grow with the size of the bills. No new always-on service is
+- Processing, storage and malware scanning grow with the size of the files. No new always-on service is
   planned.
 - If a stage would add more than 2 USD a month, it stops for the owner's decision.
 
@@ -147,22 +170,23 @@ The limit is 15 USD a month for dev. Expected change, to be measured in stage 1:
 | # | What | When | Recommended |
 |---|---|---|---|
 | 1 | This plan and its order | Now | Approve |
-| 2 | A bill export from the dev account, for testing. It stays out of the repository | Stage 1 | Export created on 2026-12-22, first file awaited. Work starts with made-up bills |
+| 2 | Run the script once in the dev account and send the file. It stays out of the repository | Stage 1, once built | Yes. No 24-hour wait. The Data Exports file already on its way is used to check the result |
 | 3 | The owner's extra features, if they affect AWS to AWS | Before stage 3 | Discuss now |
 | 4 | Security design of section 6 and the boundary change | Before stage 4 | Separate review |
-| 5 | A larger real bill from a pilot customer, with their permission | Stage 6 | Ask early |
+| 5 | A larger real inventory from a pilot customer, with their permission | Stage 6 | Ask early |
 | 6 | Savings Plans advice: show 1-year no-upfront first, 3-year as an option | Stage 3 | Yes |
-| 7 | Monthly or hourly bill export | Stage 1 | Monthly: far smaller files. Hourly can come later for exact Savings Plans advice |
-| 8 | One account, or the whole organisation in one report | Stage 1 | Both, from the management account's export |
-| 9 | Delete the uploaded bill right after reading it | Stage 1 | Yes. A failed run then needs a new upload |
+| 7 | One account, or the whole organisation in one report | Stage 1 | One account per file, several files in one assessment |
+| 8 | Delete the uploaded file right after reading it | Stage 1 | Yes. A failed run then needs a new upload |
 
 ## 10. Risks
 
-- **The dev account's bill is small.** It proves the format, not accuracy on a large estate. Made-up bills
+- **The dev account is small.** It proves the format, not accuracy on a large estate. Made-up files
   cover the rest until input 5 arrives.
 - **AWS already offers free advice** (Compute Optimizer, Cost Optimization Hub). Ours has to be better at one
   report for the whole company, move comparisons, and honest totals after discounts.
-- **Private prices.** Customers with a negotiated discount pay less than list. The bill shows what they pay,
+- **Some companies forbid scripts or CloudShell.** They can connect the account instead, or start with the bill
+  CSV from the Billing console if it proves detailed enough (to be checked in stage 1).
+- **Private prices.** Customers with a negotiated discount pay less than list. Cost Explorer shows what they pay,
   but prices at the target or after a change are estimates, and are labelled so.
 - **Phase-0 is closed with one check open** (T5-12). A mismatch reopens Phase-0 and
   comes first, because Phase-1 uses the same pricing code.
