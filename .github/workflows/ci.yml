@@ -63,7 +63,7 @@ jobs:
       - name: Test
         if: ${{ hashFiles('backend/pyproject.toml') != '' }}
         working-directory: backend
-        run: pytest -q
+        run: ../scripts/run_backend_tests.sh
 
   frontend:
     name: frontend lint, test and build

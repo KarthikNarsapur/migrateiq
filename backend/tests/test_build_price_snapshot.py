@@ -9,6 +9,7 @@ import csv
 import importlib.util
 import io
 import json
+import os
 import sys
 import urllib.error
 from datetime import UTC, datetime
@@ -274,7 +275,11 @@ def test_importing_the_script_does_not_import_boto3_or_touch_the_network() -> No
         capture_output=True,
         text=True,
         check=True,
-        env={"PYTHONPATH": str(SCRIPT.parents[1] / "backend" / "src")},
+        env={
+            "PYTHONPATH": str(SCRIPT.parents[1] / "backend" / "src"),
+            # On a self-hosted runner the installed Python finds its own library through this.
+            "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""),
+        },
     )
     assert out.stdout.strip() == "False"
 

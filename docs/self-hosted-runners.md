@@ -27,7 +27,8 @@ has to wait until there are minutes again.
 1. In the EC2 console, Region Mumbai (`ap-south-1`), choose **Launch instance**:
    - Name: `migrateiq-build` or `migrateiq-deploy`
    - Image: **Ubuntu Server 24.04 LTS**, 64-bit (x86)
-   - Instance type: `t3a.medium`
+   - Instance type: `c8i.large` for the build server (or `c7i.large` if it is not offered), `t3a.medium` for the deploy
+     server. On a `t3a.medium` the tests that measure speed fail, because it is about 3 times slower than GitHub's.
    - Key pair: **Proceed without a key pair**
    - Network settings, **Edit**: public IP on; one inbound rule, type SSH, source type **Custom**, source the prefix
      list `com.amazonaws.ap-south-1.ec2-instance-connect`. No other inbound rule.
@@ -90,8 +91,8 @@ server for checks, both for a deployment. A job waits up to 24 hours for its ser
 
 ## Cost
 
-In Mumbai a `t3a.medium` costs 0.0246 USD per hour while it runs, plus 0.005 USD per hour for its public address. The
-disk costs about 0.09 USD per day, also while the server is stopped. Long stretches of heavy work can add about
+In Mumbai a `c8i.large` costs 0.0937 USD and a `t3a.medium` 0.0246 USD per hour while it runs, plus 0.005 USD per hour for its public address. The
+disk costs about 0.09 USD per day, also while the server is stopped. Long stretches of heavy work on the `t3a.medium` can add about
 0.05 USD per vCPU and hour, which AWS charges for CPU above the basic level.
 
 ## Remove it
