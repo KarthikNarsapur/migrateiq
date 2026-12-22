@@ -13,7 +13,7 @@ export interface UserMessage {
   readonly correlationId: string | null;
 }
 
-export type ErrorContext = "default" | "report" | "delete" | "history";
+export type ErrorContext = "default" | "report" | "delete" | "history" | "aws";
 
 export function describeError(error: unknown, context: ErrorContext = "default"): UserMessage {
   if (context === "report" && error instanceof ApiError && error.status === 409) {
@@ -32,6 +32,12 @@ export function describeError(error: unknown, context: ErrorContext = "default")
     // The texts below are about one assessment.
     return {
       text: "Your assessments could not be loaded. Try again later.",
+      correlationId: error.correlationId,
+    };
+  }
+  if (context === "aws" && error instanceof ApiError && error.status === 400) {
+    return {
+      text: "The request was not accepted. Check that this is the file the script wrote, then try again.",
       correlationId: error.correlationId,
     };
   }
@@ -79,3 +85,30 @@ export const UPLOAD_GUARD_MESSAGES = {
   invalid_file_name:
     "Rename the file: the name must not contain slashes or control characters, or start with = + - @.",
 } as const;
+
+/** The same for the file of the AWS collector script. */
+export const AWS_GUARD_MESSAGES = {
+  ...UPLOAD_GUARD_MESSAGES,
+  unsupported_type: "Choose the file the script wrote: migrateiq-aws-inventory.json.",
+  too_large: "The file is too large. The limit is 10 MiB.",
+} as const;
+
+const RUN_AGAIN = "Run the script again and upload the new file as it is, without opening it in an editor that changes it.";
+
+/** Codes of backend/src/migrateiq/core/aws_inventory.py and services/processing.py, without "file:". */
+const AWS_FILE_PROBLEMS = new Map([
+  ["empty_file", `The file is empty. ${RUN_AGAIN}`],
+  ["file_too_large", "The file is larger than 10 MiB, the most that can be read."],
+  ["too_complex", "The file has more entries than can be read."],
+  ["too_many_items", "The file has more entries than can be read."],
+  ["result_too_large", "This account has more data than the results can hold."],
+  ["invalid_encoding", `The file is not plain UTF-8 text any more. It may have been saved by another program. ${RUN_AGAIN}`],
+  ["malformed_json", `The file is damaged or incomplete. The download may have been cut off. ${RUN_AGAIN}`],
+  ["not_an_inventory", "This is not the file that the script writes. Choose migrateiq-aws-inventory.json."],
+  ["unsupported_version", "The file comes from another version of the script. Download the script from this site again, run it and upload the new file."],
+]);
+
+/** What is wrong with the file of an AWS account. Every other code means that a value in it is not as written. */
+export function awsFileProblem(code: string): string {
+  return AWS_FILE_PROBLEMS.get(code.replace(/^file:/, "")) ?? `The file is not as the script writes it. ${RUN_AGAIN}`;
+}

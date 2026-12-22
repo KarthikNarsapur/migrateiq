@@ -271,6 +271,8 @@ describe("landing page (signed out)", () => {
     expect(faq?.textContent).toMatch(/5,000/);
     expect(faq?.textContent).toMatch(/Not available/);
     expect(faq?.textContent).toMatch(/You choose the AWS Region/);
+    expect(faq?.textContent).toMatch(/For an existing AWS account, it is the \.json file that our read-only script writes/);
+    expect(faq?.textContent).toMatch(/MigrateIQ shows what is in it and what it costs/);
   });
 });
 

@@ -9,6 +9,7 @@ import { beginSignIn, beginSignUp, signOut } from "./auth/oauth";
 import { getSession, subscribe } from "./auth/tokenStore";
 import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
+import { AwsScreen } from "./components/AwsScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
 import { PlannedScreen } from "./components/PlannedScreen";
@@ -65,18 +66,23 @@ function SignedInApp({
   const { assessments, notices, failedUploads } = useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
   useEffect(() => tracker.connect(), [tracker]);
   const [draft, setDraft] = useState<UploadDraft>(EMPTY_DRAFT);
+  const [awsFile, setAwsFile] = useState<File | null>(null);
 
-  function uploaded(id: string): void {
-    setDraft(EMPTY_DRAFT);
+  function open(id: string): void {
     navigate({ name: "assessment", assessmentId: id });
   }
+
+  const assessment =
+    route.name === "assessment" ? assessments.find((a) => a.assessmentId === route.assessmentId) : undefined;
+  /** Where another assessment like the one on the page is started. */
+  const start: Route = { name: assessment?.option === "aws-to-aws" ? "aws-to-aws" : "upload" };
 
   function deleted(id: string): void {
     tracker.forget(id);
     // Only from that assessment's own page, and not once the session has ended.
     const shown = parseRoute(window.location.pathname);
     if (getSession() === null || shown.name !== "assessment" || shown.assessmentId !== id) return;
-    navigate({ name: "upload" }, true);
+    navigate(start, true);
   }
 
   const option = NAV_OPTIONS.find(({ overview }) => overview.name === route.name);
@@ -84,6 +90,7 @@ function SignedInApp({
   return (
     <AppShell
       route={route}
+      assessmentOption={assessment?.option ?? "on-prem-to-aws"}
       email={email}
       onSignOut={() => signOut(config)}
       running={assessments.filter((a) => a.running).map((a) => a.option)}
@@ -96,12 +103,23 @@ function SignedInApp({
           config={config}
           assessmentId={route.assessmentId}
           tracker={tracker}
-          assessment={assessments.find((a) => a.assessmentId === route.assessmentId)}
-          onNew={() => navigate({ name: "upload" })}
+          assessment={assessment}
+          onNew={() => navigate(start)}
           onDeleted={() => deleted(route.assessmentId)}
         />
       ) : option?.plannedSource !== undefined ? (
         <PlannedScreen label={option.label} source={option.plannedSource} />
+      ) : route.name === "aws-to-aws" ? (
+        <AwsScreen
+          tracker={tracker}
+          assessments={assessments}
+          file={awsFile}
+          onFile={setAwsFile}
+          onUploaded={(id) => {
+            setAwsFile(null);
+            open(id);
+          }}
+        />
       ) : route.name === "history" ? (
         <HistoryScreen
           tracker={tracker}
@@ -117,7 +135,10 @@ function SignedInApp({
           assessments={assessments}
           draft={draft}
           onDraft={setDraft}
-          onUploaded={uploaded}
+          onUploaded={(id) => {
+            setDraft(EMPTY_DRAFT);
+            open(id);
+          }}
         />
       )}
     </AppShell>

@@ -170,12 +170,13 @@ function visibility(state: "visible" | "hidden"): void {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
   act(() => void document.dispatchEvent(new Event("visibilitychange")));
 }
-const row = (n: number, status: string, ageMs: number, name = `old-${n}.csv`) => ({
+const row = (n: number, status: string, ageMs: number, name = `old-${n}.csv`, kind = "servers") => ({
   assessment_id: id(n),
   file_name: name,
   created_at: new Date(Date.now() - ageMs).toISOString().replace(/\.\d+Z/, "Z"),
   status,
   servers_total: null,
+  kind,
 });
 
 describe("the owner's scenario", () => {

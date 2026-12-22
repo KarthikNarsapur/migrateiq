@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  AWS_INVENTORY_TYPES,
   CSV_TYPE,
+  JSON_TYPE,
   MAX_CSV_BYTES,
+  MAX_JSON_BYTES,
   MAX_XLSX_BYTES,
   XLSX_TYPE,
   checkFile,
@@ -56,6 +59,42 @@ describe("checkFile", () => {
     [`${"a".repeat(252)}.csv`, 100, "text/csv", TEXT, "invalid_file_name"],
   ])("rejects %s (size %i, type %s)", async (name, size, type, head, reason) => {
     await expect(checkFile(fakeFile(name, size, type, head))).resolves.toEqual({ ok: false, reason });
+  });
+});
+
+describe("checkFile for the file of the AWS script", () => {
+  const JSON_HEAD = [0x7b, 0x22, 0x66, 0x6f]; // {"fo
+
+  it.each(["", "application/json", "text/plain"])("accepts .json reported as '%s'", async (type) => {
+    const file = fakeFile("migrateiq-aws-inventory.JSON", MAX_JSON_BYTES, type, JSON_HEAD);
+    await expect(checkFile(file, AWS_INVENTORY_TYPES)).resolves.toEqual({
+      ok: true,
+      contentType: JSON_TYPE,
+      fileName: "migrateiq-aws-inventory.JSON",
+    });
+  });
+
+  it.each([
+    ["a.json", MAX_JSON_BYTES + 1, JSON_TYPE, JSON_HEAD, "too_large"],
+    ["a.json", 0, JSON_TYPE, [], "empty_file"],
+    ["a.json", 100, "text/html", JSON_HEAD, "unsupported_type"],
+    ["a.json", 100, JSON_TYPE, ZIP, "unsupported_type"],
+    ["a.json", 100, JSON_TYPE, [0x5b, 0x5d], "unsupported_type"],
+    ["a.json", 100, JSON_TYPE, [0xef, 0xbb, 0xbf, 0x7b], "unsupported_type"],
+    [".json", 100, JSON_TYPE, JSON_HEAD, "unsupported_type"],
+    ["migrateiq_collect.py", 100, "", TEXT, "unsupported_type"],
+    ["servers.csv", 100, "text/csv", TEXT, "unsupported_type"],
+    ["rv.xlsx", 100, XLSX_TYPE, ZIP, "unsupported_type"],
+    ["=a.json", 100, JSON_TYPE, JSON_HEAD, "invalid_file_name"],
+  ])("rejects %s (size %i, type %s)", async (name, size, type, head, reason) => {
+    await expect(checkFile(fakeFile(name, size, type, head), AWS_INVENTORY_TYPES)).resolves.toEqual({ ok: false, reason });
+  });
+
+  it("is refused where a server list is expected", async () => {
+    await expect(checkFile(fakeFile("a.json", 100, JSON_TYPE, JSON_HEAD))).resolves.toEqual({
+      ok: false,
+      reason: "unsupported_type",
+    });
   });
 });
 

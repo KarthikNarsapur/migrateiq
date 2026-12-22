@@ -23,6 +23,7 @@ function item(n: number, over: Record<string, unknown> = {}): Record<string, unk
     created_at: "2026-12-22T09:15:00Z",
     status: "COMPLETED",
     servers_total: 1042,
+    kind: "servers",
     ...over,
   };
 }
@@ -44,6 +45,7 @@ describe("parseHistory", () => {
           createdAt: "2026-12-22T09:15:00Z",
           status: "COMPLETED",
           serversTotal: 1042,
+          kind: "servers",
         },
       ],
       truncated: true,
@@ -82,6 +84,8 @@ describe("parseHistory", () => {
     ["a fractional count", item(2, { servers_total: 1.5 })],
     ["a count as text", item(2, { servers_total: "42" })],
     ["no count field", item(2, { servers_total: undefined })],
+    ["of no kind", item(2, { kind: undefined })],
+    ["of an unknown kind", item(2, { kind: "aws" })],
     ["a count on a failed assessment", item(2, { status: "FAILED" })],
   ])("leaves out and counts a row that is %s", (_label, bad) => {
     const history = parseHistory(body([item(1), bad, item(3)]));
@@ -206,11 +210,19 @@ describe("the history page", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("says which kind each assessment is", async () => {
+    const view = render();
+    await answer(0, body([item(1), item(2, { kind: "aws_account", file_name: "migrateiq-aws-inventory.json" })]));
+    const types = [...view.querySelectorAll("tbody tr")].map((tr) => tr.querySelector("td")?.textContent);
+    expect(types).toEqual(["TypeServer list", "TypeAWS account"]);
+  });
+
   it("is a table with headers, the local time and no costs", async () => {
     const view = render();
     await answer(0, body([item(1)]));
     expect([...view.querySelectorAll("thead th[scope=col]")].map((th) => th.textContent)).toEqual([
       "File",
+      "Type",
       "Created",
       "Status",
       "Servers",

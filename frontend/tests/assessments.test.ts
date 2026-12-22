@@ -113,7 +113,7 @@ describe("parseState", () => {
 
   it("keeps customer data as plain text values", () => {
     const state = parseState(presentable);
-    if (state.status !== "COMPLETED" || state.result === null) throw new Error("expected a result");
+    if (state.status !== "COMPLETED" || state.result === null || state.result.kind !== undefined) throw new Error("expected a result");
     expect(state.result.servers[0]?.name).toBe("<img src=x onerror=alert(1)>");
     expect(state.result.servers[0]?.notes).toEqual(["a"]);
   });
@@ -129,7 +129,7 @@ describe("parseState", () => {
       pricing_region: { code: "eu-west-1", name: "Europe (Ireland)" },
     };
     const state = parseState({ ...presentable, ...blocks });
-    if (state.status !== "COMPLETED" || state.result === null) throw new Error("expected a result");
+    if (state.status !== "COMPLETED" || state.result === null || state.result.kind !== undefined) throw new Error("expected a result");
     expect(state.result.serviceSummary?.lines[0]?.service).toBe("Amazon EC2 (compute)");
     expect(state.result.serviceSummary?.totalMonthly).toBe("10.00");
     expect(state.result.licences?.[0]?.servers).toBe(2);
@@ -137,12 +137,12 @@ describe("parseState", () => {
     expect(state.result.pricingRegion).toEqual({ code: "eu-west-1", name: "Europe (Ireland)" });
 
     const bad = parseState({ ...presentable, service_summary: { lines: "x" }, assumptions: [1], pricing_region: { code: 1 } });
-    if (bad.status !== "COMPLETED" || bad.result === null) throw new Error("expected a result");
+    if (bad.status !== "COMPLETED" || bad.result === null || bad.result.kind !== undefined) throw new Error("expected a result");
     expect(bad.result.serviceSummary).toBeUndefined();
     expect(bad.result.assumptions).toBeUndefined();
     expect(bad.result.pricingRegion).toBeUndefined();
     const old = parseState(presentable);
-    if (old.status !== "COMPLETED" || old.result === null) throw new Error("expected a result");
+    if (old.status !== "COMPLETED" || old.result === null || old.result.kind !== undefined) throw new Error("expected a result");
     expect(old.result.licences).toBeUndefined();
     expect(old.result.pricingRegion).toBeUndefined();
   });

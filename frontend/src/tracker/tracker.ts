@@ -290,7 +290,7 @@ export class AssessmentTracker {
     else if (entry.view.phase === "polling") this.set(entry, entry.before);
   }
 
-  /** Start an assessment that waits for its cost and Region. */
+  /** Start an assessment that waits for it. */
   start(assessmentId: string, input: StartInput): void {
     const entry = this.find(assessmentId);
     if (entry === undefined || entry.live !== null) return;
@@ -382,8 +382,10 @@ export class AssessmentTracker {
     let resumed = 0;
     for (const row of rows) {
       const { assessmentId, fileName, status } = row;
+      const option: OptionId = row.kind === "aws_account" ? "aws-to-aws" : "on-prem-to-aws";
       const known = this.find(assessmentId);
-      if (known !== undefined && known.view.fileName === null) this.set(known, { fileName });
+      // Its page was opened by a link: the address does not say what it is.
+      if (known !== undefined && known.view.fileName === null) this.set(known, { fileName, option });
       if (status !== "PENDING" && status !== "QUEUED") {
         // Ended elsewhere, while nothing was asked here.
         if (known?.view.tracked === true && known.live === null && known.view.final === null && !this.shown(known)) {
@@ -409,8 +411,7 @@ export class AssessmentTracker {
         }
         continue;
       }
-      // The list has only one migration option so far.
-      const entry = this.add({ option: "on-prem-to-aws", assessmentId, fileName, tracked: true, state: { status } });
+      const entry = this.add({ option, assessmentId, fileName, tracked: true, state: { status } });
       added.push(entry);
       taken[status] += 1;
       if (status === "PENDING") {
@@ -471,6 +472,7 @@ export class AssessmentTracker {
     // The poller stops right after this one: it asks for the cost and the Region.
     if (state.status === "PENDING" && entry.input === null) return;
     this.heard(entry);
+    if (state.status === "COMPLETED" && state.result?.kind === "aws_account") this.set(entry, { option: "aws-to-aws" });
     const known = entry.view.state;
     const waiting = state.status === "PENDING" || state.status === "QUEUED";
     if (known?.status === state.status && waiting) return;
@@ -485,6 +487,10 @@ export class AssessmentTracker {
       entry.input = null;
       this.set(entry, { phase: "settled", running: false, final: state.status, state: this.shown(entry) ? state : null });
       if (wasRunning) this.tell(entry, state.status === "COMPLETED" ? "complete" : "incomplete");
+    } else if (outcome.kind === "needs_cost" && wasRunning && entry.view.option === "aws-to-aws") {
+      // It was queued and the service put it back. Its file is there and it needs no answers: start it again.
+      entry.input = "aws_account";
+      this.poll(entry);
     } else if (outcome.kind === "needs_cost") {
       this.set(entry, { phase: "needs_cost", running: false, state: { status: "PENDING" } });
       if (entry.view.tracked && entry.expiry === null) this.expireIn(entry, PENDING_MAX_AGE_MS);

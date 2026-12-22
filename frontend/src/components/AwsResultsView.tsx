@@ -1,0 +1,255 @@
+/** What an AWS account has and what it costs. Every text comes from the customer's file. */
+
+import { useState } from "react";
+import type { AwsAccount, AwsCost, CostRow, CountName, UnreadPart } from "../api/awsAccount";
+import { grouped } from "./format";
+import { Notice } from "./Notice";
+import { money, PAGE_SIZE, Pager, Panel, TableScroll } from "./ResultsView";
+
+const COUNTS: ReadonlyArray<readonly [string, CountName]> = [
+  ["Servers (EC2)", "servers"],
+  ["Disks (EBS)", "disks"],
+  ["Databases (RDS and Aurora)", "databases"],
+  ["Buckets (S3)", "buckets"],
+  ["Savings Plans and Reserved Instances", "commitments"],
+];
+
+const PART_TEXT: Record<UnreadPart, string> = {
+  servers: "servers",
+  disks: "disks",
+  cpu: "CPU use",
+  memory: "memory use",
+  databases: "databases",
+  buckets: "buckets",
+  commitments: "Savings Plans and Reserved Instances",
+};
+
+const NO_COST: Record<Exclude<AwsCost["status"], "available">, string> = {
+  not_enabled:
+    "Cost Explorer was never opened in this account. Open it once in the AWS console, give AWS a few days to prepare the data, then run the script again.",
+  denied:
+    "The sign-in that ran the script may not see costs. Ask your AWS administrator for access to billing information and the permission ce:GetCostAndUsage, then run the script again.",
+  no_data: "Cost Explorer had no costs for the last full month. If the account is new, run the script again next month.",
+  error: "The script could not read the costs. Run it again to try once more.",
+};
+
+const MONTH = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+
+/** Cost Explorer's own words for a cost without a Region. */
+const REGION_TEXT = new Map([
+  ["global", "Global"],
+  ["NoRegion", "No Region"],
+]);
+
+const percent = (value: number | null): string => (value === null ? "—" : value.toFixed(1));
+
+/** The Regions with the same unread parts together: a missing permission is missing everywhere. */
+function unreadGroups(unread: AwsAccount["unread"]): ReadonlyArray<readonly [string, readonly string[]]> {
+  const groups = new Map<string, string[]>();
+  for (const { region, parts } of unread) {
+    const words = parts.map((part) => PART_TEXT[part]).join(", ");
+    groups.set(words, [...(groups.get(words) ?? []), region]);
+  }
+  return [...groups];
+}
+
+function CostTable({
+  title,
+  column,
+  rows,
+  currency,
+}: {
+  readonly title: string;
+  readonly column: string;
+  readonly rows: readonly CostRow[];
+  readonly currency: string;
+}) {
+  return (
+    <Panel title={title}>
+      {rows.length === 0 ? (
+        <p className="muted">There is nothing to show.</p>
+      ) : (
+        <table className="data-table cost-table">
+          <thead>
+            <tr>
+              <th scope="col">{column}</th>
+              <th scope="col" className="num">
+                Cost
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ name, amount }, index) => (
+              <tr key={index}>
+                <th scope="row">
+                  <bdi>{name}</bdi>
+                </th>
+                <td className="num">{money(amount, currency)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
+  );
+}
+
+export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
+  const { label, collectedAt, unread, counts, cost, servers } = account;
+  const [page, setPage] = useState(0);
+  const month = cost.status === "available" ? MONTH.format(new Date(`${cost.month}-01T00:00:00Z`)) : "";
+  const noServersRead = unread.some(({ parts }) => parts.includes("servers"));
+  return (
+    <section className="results" aria-labelledby="results-heading">
+      <div className="results-head">
+        <h2 id="results-heading">Results</h2>
+      </div>
+      <p className="results-region">
+        AWS account <bdi className="account-label">{label}</bdi>, read on {TIME.format(new Date(collectedAt))} UTC
+      </p>
+
+      {unread.length > 0 && (
+        <Notice>
+          <p>
+            <strong>These results are incomplete.</strong> The script could not read:
+          </p>
+          <ul className="unread">
+            {unreadGroups(unread).map(([words, regions]) => (
+              <li key={words}>
+                <strong>{regions.join(", ")}</strong>: {words}
+              </li>
+            ))}
+          </ul>
+          <p>
+            What is there is missing from the counts and lists below. Check the permissions of the
+            sign-in you used, then run the script again.
+          </p>
+        </Notice>
+      )}
+
+      {cost.status === "available" ? (
+        <dl className="tiles">
+          <div className="lp-card tile tile-main">
+            <dt>Total cost, {month}</dt>
+            <dd>{cost.total === null ? "Not known" : money(cost.total, cost.currency)}</dd>
+            <dd className="tile-note">Before credits, refunds and taxes</dd>
+          </div>
+          <div className="lp-card tile">
+            <dt>Credits, {month}</dt>
+            <dd>{cost.credits === null ? "None listed" : money(cost.credits, cost.currency)}</dd>
+            <dd className="tile-note">Not taken off the total. Credits run out.</dd>
+          </div>
+          {cost.netTotal !== null && (
+            <div className="lp-card tile">
+              <dt>Total after your discounts, {month}</dt>
+              <dd>{money(cost.netTotal, cost.currency)}</dd>
+              <dd className="tile-note">After negotiated discounts, before credits</dd>
+            </div>
+          )}
+        </dl>
+      ) : (
+        <Notice>
+          <p>
+            <strong>Your real cost is not available.</strong> {NO_COST[cost.status]}
+          </p>
+          <p>The rest of these results does not depend on it.</p>
+        </Notice>
+      )}
+
+      <div className="panels">
+        <Panel title="What is in the account">
+          <table className="key-values">
+            <tbody>
+              {COUNTS.map(([name, key]) => (
+                <tr key={key}>
+                  <th scope="row">{name}</th>
+                  <td>{grouped(counts[key])}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Panel>
+
+        <Panel title="Savings advice is coming next">
+          <p>This assessment shows what you have and what it costs today. It does not suggest changes yet.</p>
+        </Panel>
+
+        {cost.status === "available" && (
+          <>
+            <CostTable
+              title={`Cost by service, ${month}`}
+              column="Service"
+              rows={cost.byService}
+              currency={cost.currency}
+            />
+            <CostTable
+              title={`Cost by Region, ${month}`}
+              column="Region"
+              rows={cost.byRegion.map((row) => ({ ...row, name: REGION_TEXT.get(row.name) ?? row.name }))}
+              currency={cost.currency}
+            />
+          </>
+        )}
+
+        <Panel title="Servers" wide>
+          {servers.length === 0 ? (
+            <p>{noServersRead ? "No servers in the Regions that could be read." : "This account has no servers."}</p>
+          ) : (
+            <>
+              <TableScroll label="Servers">
+                <table className="data-table servers-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Name</th>
+                      <th scope="col">Region</th>
+                      <th scope="col">Instance type</th>
+                      <th scope="col" className="num">
+                        CPU average (%)
+                      </th>
+                      <th scope="col" className="num">
+                        CPU peak (%)
+                      </th>
+                      <th scope="col">State</th>
+                      <th scope="col">Platform</th>
+                      <th scope="col">ID</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {servers.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((server) => (
+                      <tr key={server.id}>
+                        <td className="cell-name">
+                          <bdi>{server.name ?? "—"}</bdi>
+                        </td>
+                        <td>{server.region}</td>
+                        <td>
+                          <span className="lp-chip">{server.type}</span>
+                        </td>
+                        <td className="num">{percent(server.cpuAverage)}</td>
+                        <td className="num">{percent(server.cpuP95)}</td>
+                        <td>{server.state}</td>
+                        <td>{server.platform}</td>
+                        <td>{server.id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableScroll>
+              {counts.servers > servers.length && (
+                <p>
+                  Showing the first {grouped(servers.length)} of {grouped(counts.servers)} servers.
+                </p>
+              )}
+              <p className="muted">
+                CPU use is from the last 14 days before the script ran. The peak is the level that 95% of the
+                hourly maximums did not exceed. A dash means that there is no data, for example because the server
+                is stopped.
+              </p>
+              <Pager page={page} pages={Math.ceil(servers.length / PAGE_SIZE)} onPage={setPage} />
+            </>
+          )}
+        </Panel>
+      </div>
+    </section>
+  );
+}

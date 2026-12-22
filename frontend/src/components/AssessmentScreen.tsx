@@ -3,19 +3,21 @@ import type { AppConfig } from "../config";
 import { deleteAssessment } from "../api/assessments";
 import { AlertIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
 import { isRegionCode } from "../regions";
-import { runningText, STAGES, stageOf, STATUS_TEXT } from "../tracker/progress";
-import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
+import { awsFileProblem } from "../messages";
+import { runningText, stageOf, stagesOf, STATUS_TEXT } from "../tracker/progress";
+import type { AssessmentTracker, OptionId, TrackedAssessment } from "../tracker/tracker";
 import { normaliseMonthlyCost } from "../upload/guard";
+import { AwsResultsView } from "./AwsResultsView";
 import { ErrorNotice } from "./ErrorNotice";
 import { Notice } from "./Notice";
 import { REGION_PROBLEM, RegionField } from "./RegionField";
 import { ResultsView } from "./ResultsView";
 
 /** Where a running assessment is. The status line above it says the same in words. */
-function Stages({ current }: { readonly current: number }) {
+function Stages({ option, current }: { readonly option: OptionId; readonly current: number }) {
   return (
     <ol className="stages" aria-label="Progress">
-      {STAGES.map((stage, index) => (
+      {stagesOf(option).map((stage, index) => (
         <li
           key={stage}
           className={index < current ? "stage stage-done" : index === current ? "stage stage-current" : "stage"}
@@ -78,8 +80,14 @@ export function AssessmentScreen({
 
   useEffect(() => tracker.watch("on-prem-to-aws", assessmentId), [tracker, assessmentId]);
 
+  const isAws = assessment?.option === "aws-to-aws";
+
   function submitStart(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
+    if (isAws) {
+      tracker.start(assessmentId, "aws_account");
+      return;
+    }
     const value = normaliseMonthlyCost(costInput);
     setCostProblem(value === null);
     setRegionProblem(!isRegionCode(region));
@@ -194,7 +202,7 @@ export function AssessmentScreen({
           </div>
           {assessment !== undefined && running && (
             <>
-              <Stages current={stageOf(assessment)} />
+              <Stages option={assessment.option} current={stageOf(assessment)} />
               {stageOf(assessment) < 1 && (
                 <p className="muted">
                   You can use other pages meanwhile. Keep this tab open until the malware scan is done.
@@ -202,7 +210,8 @@ export function AssessmentScreen({
               )}
             </>
           )}
-          {settled?.status === "INVALID" && settled.errors.length > 0 && (
+          {isAws && settled?.status === "INVALID" && <p>{awsFileProblem(settled.errors[0] ?? "")}</p>}
+          {!isAws && settled?.status === "INVALID" && settled.errors.length > 0 && (
             <details className="problems">
               <summary>Problems found ({settled.errors.length})</summary>
               <ul>
@@ -217,9 +226,13 @@ export function AssessmentScreen({
         </div>
       )}
 
-      {settled?.status === "COMPLETED" && settled.result !== null && (
-        <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
-      )}
+      {settled?.status === "COMPLETED" &&
+        settled.result !== null &&
+        (settled.result.kind === "aws_account" ? (
+          <AwsResultsView account={settled.result} />
+        ) : (
+          <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
+        ))}
 
       {needsCost && (
         <form
@@ -232,41 +245,50 @@ export function AssessmentScreen({
           }}
           noValidate
         >
-          <p>
-            Enter the current monthly cost and choose the AWS Region to start this assessment. If its
-            file did not finish uploading, start a new assessment instead.
-          </p>
-          <label className="field-label" htmlFor="resume-cost">
-            Current monthly cost (USD)
-          </label>
-          <div className="money-input">
-            <span aria-hidden="true">USD</span>
-            <input
-              id="resume-cost"
-              type="text"
-              inputMode="decimal"
-              autoComplete="off"
-              maxLength={15}
-              value={costInput}
-              aria-invalid={costProblem}
-              aria-describedby="resume-cost-problem"
-              onChange={(event) => setCostInput(event.target.value)}
-            />
-          </div>
-          {costProblem && (
-            <Notice tone="error" id="resume-cost-problem">
-              <p>Enter a plain number, for example 12500 or 12500.50.</p>
-            </Notice>
+          {isAws ? (
+            <p>
+              This assessment has not started. If its file did not finish uploading, start a new
+              assessment instead.
+            </p>
+          ) : (
+            <>
+              <p>
+                Enter the current monthly cost and choose the AWS Region to start this assessment. If its
+                file did not finish uploading, start a new assessment instead.
+              </p>
+              <label className="field-label" htmlFor="resume-cost">
+                Current monthly cost (USD)
+              </label>
+              <div className="money-input">
+                <span aria-hidden="true">USD</span>
+                <input
+                  id="resume-cost"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  maxLength={15}
+                  value={costInput}
+                  aria-invalid={costProblem}
+                  aria-describedby="resume-cost-problem"
+                  onChange={(event) => setCostInput(event.target.value)}
+                />
+              </div>
+              {costProblem && (
+                <Notice tone="error" id="resume-cost-problem">
+                  <p>Enter a plain number, for example 12500 or 12500.50.</p>
+                </Notice>
+              )}
+              <RegionField
+                id="resume-region"
+                value={region}
+                problem={regionProblem ? REGION_PROBLEM : null}
+                onChange={(value) => {
+                  setRegion(value);
+                  setRegionProblem(false);
+                }}
+              />
+            </>
           )}
-          <RegionField
-            id="resume-region"
-            value={region}
-            problem={regionProblem ? REGION_PROBLEM : null}
-            onChange={(value) => {
-              setRegion(value);
-              setRegionProblem(false);
-            }}
-          />
           <button type="submit" className="lp-btn lp-btn-primary">
             Start
           </button>
@@ -284,7 +306,7 @@ export function AssessmentScreen({
 
       {phase === "failed" && (
         <>
-          <ErrorNotice error={assessment?.error} />
+          <ErrorNotice error={assessment?.error} context={isAws ? "aws" : "default"} />
           <div className="actions">
             <button type="button" className="lp-btn btn-secondary" onClick={() => tracker.retry(assessmentId)}>
               Try again

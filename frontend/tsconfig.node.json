@@ -16,5 +16,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["vite.config.ts", "vitest.config.ts", "eslint.config.js", "tests"]
+  "include": ["collector.plugin.ts", "vite.config.ts", "vitest.config.ts", "eslint.config.js", "tests"]
 }
