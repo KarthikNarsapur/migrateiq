@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { loadConfig, type AppConfig } from "../src/config";
 
 export const VALID_ENV = {
@@ -60,4 +62,18 @@ export function jsonResponse(status: number, body: unknown, headers: Record<stri
 /** A base64 S3 POST policy placeholder, built at runtime. */
 export function fakePolicy(): string {
   return Buffer.from(JSON.stringify({ expiration: "" })).toString("base64");
+}
+
+/** The region every price in the backend's snapshot is for. */
+export function priceSnapshotRegion(): string {
+  const path = resolve(import.meta.dirname, "../../backend/src/migrateiq/core/price_snapshot.json");
+  return (JSON.parse(readFileSync(path, "utf8")) as { region: string }).region;
+}
+
+/** The distinct AWS region codes a page names. Mumbai is ap-south-1, so the city must go with it. */
+export function regionsNamed(view: HTMLElement): string[] {
+  const page = view.textContent ?? "";
+  const regions = new Set(page.match(/\b[a-z]{2}-(?:north|south|east|west|central)[a-z]*-\d\b/g) ?? []);
+  if (page.includes("Mumbai")) regions.add("ap-south-1");
+  return [...regions];
 }

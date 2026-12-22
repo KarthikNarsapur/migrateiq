@@ -1,4 +1,5 @@
 import { describeError, type ErrorContext } from "../messages";
+import { Notice } from "./Notice";
 
 export function ErrorNotice({
   error,
@@ -9,13 +10,13 @@ export function ErrorNotice({
 }) {
   const message = describeError(error, context);
   return (
-    <div className="notice notice-error" role="alert">
+    <Notice tone="error">
       <p>{message.text}</p>
       {message.correlationId !== null && (
         <p className="muted">
           Reference: <code>{message.correlationId}</code>
         </p>
       )}
-    </div>
+    </Notice>
   );
 }
