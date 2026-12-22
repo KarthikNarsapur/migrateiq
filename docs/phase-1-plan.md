@@ -18,8 +18,10 @@ takes up to 24 hours the first time, so it is optional and no longer the startin
 that answer at once:
 
 1. **The live inventory**: AWS's own list calls say which servers, disks, databases and buckets exist in every
-   enabled Region, with type and size. CloudWatch gives each server's CPU use for the last weeks.
+   enabled Region, with type and size. CloudWatch gives each server's CPU use for the last weeks,
+   where enough history exists. Existing Savings Plans and Reserved Instances are read too.
 2. **The real cost** per service and usage type, from Cost Explorer: the last full month, before credits.
+   Every query is limited to the account being read, so a management account does not count its members twice.
 
 One **collector** reads both and writes one inventory file. It runs in two ways, with the same code and result:
 
@@ -28,12 +30,19 @@ One **collector** reads both and writes one inventory file. It runs in two ways,
 | **File upload** | The customer runs our published read-only script in AWS CloudShell (a terminal inside the AWS console), downloads one file and uploads it | None |
 | **Connect account** | Our own function runs the collector through the customer's read-only role | Read-only, temporary |
 
-**If Cost Explorer was never opened** in the account, AWS needs about 24 hours to prepare it. The assessment
-still runs at once, on list prices, marked "Estimated from AWS list prices, not your bill". The customer can
-run it again later for real costs.
+**If Cost Explorer has no data**, because it was never opened (AWS then needs about 24 hours for the current
+month and a few days more for earlier ones) or the customer may not see billing, the assessment still runs at
+once. In this order:
+
+1. The bill CSV from the Billing console, if stage 1 shows that it is available at once and detailed enough.
+2. AWS list prices, marked "Estimated from AWS list prices, not your bill". The total then covers only the
+   services we analyse, and the report says so. The customer can run it again later for real costs.
+
+**If a Region or service cannot be read** (for example, company policy blocks it), the report names it and is
+marked incomplete.
 
 AWS has more than 200 services, so saving rules for all of them cannot come at once. Cost Explorer lists every
-service with a cost, so the **total is complete for the account from the first release**, and advice is added
+service with a cost, so with it the **total is complete for the account from the first release**, and advice is added
 service by service. A service without advice yet is shown with its real cost and marked "Cost shown, savings
 not analysed". No figure is guessed.
 
@@ -63,14 +72,16 @@ for wave 1. Each stage ships to dev on its own.
 
 ### How cost is matched to a resource
 
-Cost Explorer gives totals per usage type (for example "hours of `t2.medium` in Mumbai"), not per server. The
-cost of one server is its share of that total. It is exact when every server of a type runs all month, and
-otherwise an estimate, labelled so. A resource deleted during the month appears in the total only.
+Cost Explorer gives totals per usage type (for example "hours of `t2.medium` in Mumbai"), not per server. We
+split them by operating system or database engine and by how they were paid for (on demand, Spot, Savings Plan,
+Reserved Instance). One server's cost is its share of that total: **always an estimate, and labelled so**. A
+resource deleted during the month appears in the total only. If the customer had already switched on Cost
+Explorer's resource data (last 14 days), it is used to improve the split.
 
 **Optional, for more detail:** a customer who already has a Data Exports file (CUR 2.0, gzip CSV, with resource
 IDs) can add it later for the exact cost per resource. It is built after stage 3, if pilots ask for it.
 
-CPU use is there for every running server. Memory use exists only where the CloudWatch agent is installed.
+CPU use is there for running servers with enough history; new ones are marked "not enough data". Memory use exists only where the CloudWatch agent is installed.
 Without it, a smaller server is suggested only with the same memory, and the report says so.
 
 ## 4. Cost optimisation (B)
@@ -80,15 +91,17 @@ Each suggestion shows today's cost, the new cost, the reason and a confidence le
 - Servers and databases: a smaller size where measured use allows it, or a newer, cheaper generation.
 - Graviton: shown as an option that needs testing, never in the main total.
 - Disks: `gp2` to `gp3`, and volumes attached to nothing.
-- S3: storage classes, where size and request counts are enough to judge.
-- Commitments: Savings Plans and Reserved Instances, worked out on the estate **after** right-sizing.
+- S3: storage classes, from size and current class only. How often files are read is usually unknown, so this is
+  an option, never in the main total.
+- Commitments: Savings Plans and Reserved Instances, worked out on the estate **after** right-sizing and
+  after the commitments the customer already has. Plans shared from another account are named as not visible.
   They apply hour by hour, so advice from monthly totals is an estimate and is labelled so.
 
 Rules that keep the figures honest:
 
 - Savings are measured against what the customer **really pays**, after their existing discounts, not
   against list price.
-- Credits (such as Free Tier) are shown on their own line and are **not** taken off before savings are worked
+- Credits are shown on their own line and are **not** taken off before savings are worked
   out. They run out, and a bill they reduce to zero would otherwise show no savings at all.
 - Savings for one resource are never counted twice. Lower usage that an existing commitment already
   paid for is not a saving, and is not shown as one.
@@ -99,6 +112,7 @@ Rules that keep the figures honest:
 - Target: another Region, another account, or both.
 - Monthly cost at the target for each service, beside today's cost.
 - Services or instance types the target Region does not offer are listed as blockers.
+- The amount of data to move is an upper estimate, from the size of disks, databases and buckets.
 - One-time cost: data transfer (for example 0.086 USD per GB from Mumbai to Singapore on 2026-12-22) and
   a period of running both sides, whose length the customer enters.
 - A move to another account in the same Region mostly keeps the same prices. The report then focuses on
@@ -126,6 +140,8 @@ approval before any code.
   connection would break, so it is created in `infra/bootstrap` and the pipeline cannot change it.
 - **A separate function with its own role** does the reading. It can only assume roles with our fixed role
   name, and no other function can. The customer's tenant comes only from the ID token, as everywhere.
+- The reading runs in steps, one Region at a time, each with fresh credentials, so that a large account does not
+  run out of time.
 - One read per assessment, started by the customer. No background reading.
 - Disconnecting deletes our record. The customer can also delete the role at any time.
 - Attempts are limited per customer and logged without account IDs, role names or external IDs. Repeated
@@ -142,15 +158,20 @@ per 1,000 CloudWatch metrics. The collector caps both, and the page says so befo
 
 **The script** runs with the customer's own rights, which may be administrator, so it must be easy to trust:
 
-- One short, readable Python file with no dependencies beyond CloudShell's. It only calls list, describe and get
-  actions, and a test fails the build if it contains any other call.
+- One short, readable Python file with no dependencies beyond CloudShell's. It makes only the calls
+  on an exact list, and writes only the response fields on an exact list. A test fails the build otherwise.
+  Calls that can return secrets or file contents are not on the list.
 - It sends nothing anywhere. It writes one file, which the customer can read before uploading.
-- We publish its SHA-256 checksum, and it is served only from our own site.
-- It never asks for or prints credentials, and it does not collect tags, environment variables or user data.
+- We publish its SHA-256 checksum on our site and, separately, in the code repository, so that a change to the
+  site alone would show.
+- It works Region by Region and can continue where it stopped, because CloudShell closes when idle.
+- It never asks for or prints credentials, and it does not collect environment variables or user data. The
+  only tag it reads is `Name`, because that is where AWS keeps a server's name.
 
 **The file** holds resource names and IDs, so it is more sensitive than a server list:
 
-- Account IDs are shortened to the last four digits in the file.
+- No account IDs, also not inside resource ARNs. Each file gets a label that the customer chooses, such as
+  "Production".
 - Same path as today: tenant-only storage, encryption, malware scan before reading, short links, strict
   validation. It is customer-made data and never trusted: a changed file can only make their own report wrong.
 - The uploaded file is deleted once it has been read. Results keep today's 30 days and the delete button.
@@ -184,8 +205,7 @@ The limit is 15 USD a month for dev. Expected change, to be measured in stage 1:
   cover the rest until input 5 arrives.
 - **AWS already offers free advice** (Compute Optimizer, Cost Optimization Hub). Ours has to be better at one
   report for the whole company, move comparisons, and honest totals after discounts.
-- **Some companies forbid scripts or CloudShell.** They can connect the account instead, or start with the bill
-  CSV from the Billing console if it proves detailed enough (to be checked in stage 1).
+- **Some companies forbid scripts or CloudShell.** They can connect the account instead.
 - **Private prices.** Customers with a negotiated discount pay less than list. Cost Explorer shows what they pay,
   but prices at the target or after a change are estimates, and are labelled so.
 - **Phase-0 is closed with one check open** (T5-12). A mismatch reopens Phase-0 and
