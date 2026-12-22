@@ -85,12 +85,17 @@ still open.
 
 - [ ] In dev, run one sign-up end to end: click Signup, create the account, confirm the email code and
   land signed in (then enrol MFA and check the ID token claim as in the acceptance steps below).
+- On 2026-12-22 the owner saw these work on version 2: sign-in, sign-up, a wrong password ("Incorrect
+  username or password", which does not say which), a password reset and sign-out. Open below: light mode
+  of the login pages, keyboard focus, and the second plan.
 - [ ] After the switch to version 2: sign in, sign up, reset a password and sign out, in light and dark
   mode, and check that each page loads with our colours and that sign-out returns to the landing page.
   Include a wrong password (error message) and a keyboard focus on the main button: those parts keep
   Cognito's own defaults or have low contrast against the button.
   Then run a second plan and check that it shows no change to the style.
-- [ ] On version 2, repeat a sign-up with an email address that has never been used, entering the code once.
+- [x] On version 2, repeat a sign-up with an email address that has never been used, entering the code once.
+  Done by the owner on 2026-12-22: the code was asked for once, no "CONFIRMED" error, signed in, and
+  History was empty. The CloudTrail check below was not made.
   Check in the CloudTrail event history that there is a single `Confirm_POST` event (or the version 2
   equivalent; its event name has not been checked) and that the authenticator set-up page stays up. The
   reason is "Code entry error" below.

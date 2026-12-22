@@ -47,6 +47,10 @@ PDF_CONTENT_TYPE = "application/pdf"
 CSV_CONTENT_TYPE = "text/csv; charset=utf-8"
 MAX_REPORT_SERVERS = MAX_ROWS
 MAX_TEXT_LENGTH = 256
+# Our own explanations (the assumptions) are longer than anything from an inventory.
+MAX_PROSE_LENGTH = 2048
+# A rendered CSV cell. Every field is bounded when it is read; the findings cell joins up to 32.
+MAX_CELL_LENGTH = 4096
 
 # Characters that make a spreadsheet treat a cell as a formula (OWASP CSV injection), and the
 # full-width forms some spreadsheet programs normalise to them.
@@ -180,7 +184,7 @@ def _require_presentable(document: Mapping[str, Any]) -> Mapping[str, Any]:
     return tco
 
 
-def _text(value: object) -> str:
+def _text(value: object, limit: int = MAX_TEXT_LENGTH) -> str:
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -188,7 +192,7 @@ def _text(value: object) -> str:
     if isinstance(value, int | float):
         return str(value)
     if isinstance(value, str):
-        return value[:MAX_TEXT_LENGTH]
+        return value[:limit]
     raise ReportDataError("unexpected_value_type")
 
 
@@ -302,7 +306,7 @@ def _licences(document: Mapping[str, Any]) -> tuple[tuple[tuple[str, str], ...],
 
 def _assumptions(document: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     return tuple(
-        (_text(item.get("text")), _text(item.get("value")))
+        (_text(item.get("text"), MAX_PROSE_LENGTH), _text(item.get("value")))
         for item in _mapping_list(document.get("assumptions"), MAX_ASSUMPTIONS)
     )
 
@@ -514,7 +518,7 @@ def neutralise_cell(value: str) -> str:
 
 
 def _csv_cell(value: object) -> str:
-    text = neutralise_cell(_text(value))
+    text = neutralise_cell(_text(value, MAX_CELL_LENGTH))
     # NUL and other control characters (but not tab, CR, LF, which quoting handles) and
     # bidirectional controls become "?".
     return "".join(
@@ -537,9 +541,9 @@ SERVER_COLUMNS = (
     "Required memory GiB",
     "Sized on allocated capacity",
     "Confidence",
-    "On-Demand monthly",
-    "1-year Savings Plan monthly",
-    "Storage monthly",
+    "On-Demand monthly (storage included)",
+    "1-year Savings Plan monthly (storage included)",
+    "Storage part of the monthly cost",
     "Findings",
     "Power state",
     "Storage in use GiB (information only)",
@@ -650,9 +654,15 @@ _HELVETICA_WIDTHS = (
     333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
     556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
 )  # fmt: skip
-# Helvetica-Bold is at most 1.34 times as wide as Helvetica for the same character (the double
-# quote, 474 against 355); most characters are 1.0 to 1.25 times.
-_BOLD_FACTOR = 1.34
+# The same for Helvetica-Bold.
+_HELVETICA_BOLD_WIDTHS = (
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
+)  # fmt: skip
 
 
 def _winansi(text: str) -> bytes:
@@ -675,8 +685,9 @@ def _winansi(text: str) -> bytes:
 
 
 def _width(data: bytes, size: float, bold: bool) -> float:
-    units = sum(_HELVETICA_WIDTHS[b - 0x20] if 0x20 <= b <= 0x7E else 1000 for b in data)
-    return units * size / 1000 * (_BOLD_FACTOR if bold else 1.0)
+    widths = _HELVETICA_BOLD_WIDTHS if bold else _HELVETICA_WIDTHS
+    units = sum(widths[b - 0x20] if 0x20 <= b <= 0x7E else 1000 for b in data)
+    return units * size / 1000
 
 
 def _fit(text: str, max_width: float, size: float, bold: bool = False) -> bytes:
@@ -692,6 +703,27 @@ def _fit(text: str, max_width: float, size: float, bold: bool = False) -> bytes:
         if used > room:
             return data[:index] + ellipsis
     return data + ellipsis  # not reached: the whole text was measured as too wide above
+
+
+def _wrap(text: str, max_width: float, size: float, max_lines: int) -> list[bytes]:
+    """The text on up to `max_lines` lines, broken at spaces. What is left over, or a word longer
+    than a line, is cut with "..."."""
+    whole = _winansi(text)
+    if _width(whole, size, False) <= max_width:
+        return [whole]
+    words = text.split()
+    lines: list[bytes] = []
+    while words and len(lines) < max_lines - 1:
+        count = 1
+        while count < len(words) and (
+            _width(_winansi(" ".join(words[: count + 1])), size, False) <= max_width
+        ):
+            count += 1
+        lines.append(_fit(" ".join(words[:count]), max_width, size))
+        words = words[count:]
+    if words:
+        lines.append(_fit(" ".join(words), max_width, size))
+    return lines
 
 
 def _pdf_literal(data: bytes) -> str:
@@ -713,18 +745,19 @@ class _Column:
     title: str
     width: float
     right: bool = False
+    lines: int = 1
 
 
 _TABLE = (
-    _Column("Server", 108),
-    _Column("Operating system", 92),
+    _Column("Server", 99),
+    _Column("Operating system", 92, lines=2),
     _Column("vCPU", 28, True),
     _Column("Mem GiB", 40, True),
     _Column("Instance", 70),
-    _Column("Status", 46),
+    _Column("Status", 44),
     _Column("Conf.", 33),
-    _Column("On-Demand/mo", 49, True),
-    _Column("1-yr SP/mo", 49, True),
+    _Column("On-Demand/mo", 62, True),
+    _Column("1-yr SP/mo", 47, True),
 )
 _CELL_PADDING = 3
 
@@ -748,10 +781,12 @@ class _Pages:
             return True
         return False
 
-    def text(self, x: float, data: bytes, size: float, *, bold: bool = False) -> None:
+    def text(
+        self, x: float, data: bytes, size: float, *, bold: bool = False, down: float = 0
+    ) -> None:
         font = "F2" if bold else "F1"
         self.pages[-1].append(
-            f"BT /{font} {size:g} Tf {x:.2f} {self.y:.2f} Td {_pdf_literal(data)} Tj ET"
+            f"BT /{font} {size:g} Tf {x:.2f} {self.y - down:.2f} Td {_pdf_literal(data)} Tj ET"
         )
 
     def shade(self, height: float) -> None:
@@ -793,10 +828,14 @@ def _paragraph(pages: _Pages, text: str, size: float = 9) -> None:
 def _pairs(pages: _Pages, rows: Iterable[tuple[str, str]], size: float = 9) -> None:
     label_width = 300
     for label, value in rows:
-        pages.ensure(size + 4)
-        pages.text(MARGIN, _fit(label, label_width - 6, size), size)
-        pages.text(MARGIN + label_width, _fit(value, _CONTENT_WIDTH - label_width, size), size)
-        pages.advance(size + 4)
+        labels = _wrap(label, label_width - 6, size, 3)
+        values = _wrap(value, _CONTENT_WIDTH - label_width, size, 3)
+        height = max(len(labels), len(values)) * (size + 4)
+        pages.ensure(height)
+        for x, lines in ((MARGIN, labels), (MARGIN + label_width, values)):
+            for index, data in enumerate(lines):
+                pages.text(x, data, size, down=index * (size + 4))
+        pages.advance(height)
 
 
 _EXCLUDED_TABLE = (
@@ -827,25 +866,33 @@ def _table_row(
     bold: bool = False,
     table: Sequence[_Column] = _TABLE,
 ) -> None:
+    """One row. A row that does not fit starts a new page, with the header again."""
+    step = size + 2
+    laid_out = [
+        [_fit(cell, column.width - 2 * _CELL_PADDING, size, bold)]
+        if column.lines == 1 or bold
+        else _wrap(cell, column.width - 2 * _CELL_PADDING, size, column.lines)
+        for column, cell in zip(table, cells, strict=True)
+    ]
+    height = size + 5 + (max(len(lines) for lines in laid_out) - 1) * step
+    if not bold and pages.ensure(height):
+        _table_header(pages, size, table)
     x = float(MARGIN)
-    for column, cell in zip(table, cells, strict=True):
-        room = column.width - 2 * _CELL_PADDING
-        data = _fit(cell, room, size, bold)
-        left = x + _CELL_PADDING
-        if column.right:
-            left = x + column.width - _CELL_PADDING - _width(data, size, bold)
-        pages.text(left, data, size, bold=bold)
+    for column, lines in zip(table, laid_out, strict=True):
+        for index, data in enumerate(lines):
+            left = x + _CELL_PADDING
+            if column.right:
+                left = x + column.width - _CELL_PADDING - _width(data, size, bold)
+            pages.text(left, data, size, bold=bold, down=index * step)
         x += column.width
-    pages.advance(size + 5)
+    pages.advance(height)
 
 
 def _sizing_table(pages: _Pages, servers: Sequence[_Server]) -> None:
     size = 7.5
-    pages.ensure(2 * (size + 5))
+    pages.ensure(3 * (size + 5))
     _table_header(pages, size)
     for server in servers:
-        if pages.ensure(size + 5):
-            _table_header(pages, size)
         _table_row(
             pages,
             [
@@ -869,8 +916,6 @@ def _simple_table(
     pages.ensure(2 * (size + 5))
     _table_header(pages, size, table)
     for row in rows:
-        if pages.ensure(size + 5):
-            _table_header(pages, size, table)
         _table_row(pages, row, size, table=table)
 
 
@@ -935,6 +980,7 @@ def _layout(report: _Report) -> list[list[str]]:
     _pairs(pages, [(label, count) for label, count in _findings(report)])
     _unsized(pages, report.included)
     _heading(pages, "Sizing")
+    _paragraph(pages, "The monthly cost of each server is for compute and its gp3 storage.")
     _sizing_table(pages, report.included)
     _heading(pages, "Notes")
     if report.tco.get("savings_plan_available") is False:
