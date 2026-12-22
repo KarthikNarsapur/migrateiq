@@ -11,7 +11,7 @@ import { App } from "../src/App";
 import { clearSession, getSession, setSession } from "../src/auth/tokenStore";
 import { navigate, type Route } from "../src/router";
 import { PENDING_MAX_AGE_MS } from "../src/tracker/tracker";
-import { fakePolicy, jsonResponse, testConfig } from "./helpers";
+import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -162,6 +162,7 @@ async function submit(name = "estate.csv", value = "12500.50"): Promise<void> {
   const cost = get<HTMLInputElement>("#cost");
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, value);
   act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
+  choose(get<HTMLSelectElement>("#region"), "eu-west-1");
   press("Upload and assess");
   await pass();
 }
@@ -196,7 +197,7 @@ describe("the owner's scenario", () => {
     server.set(id(1), "QUEUED");
     await pass(3_000);
     expect(calls("POST /1/start")).toBe(3);
-    expect(bodies.at(-1)).toEqual({ current_monthly_cost: "12500.50" });
+    expect(bodies.at(-1)).toEqual({ current_monthly_cost: "12500.50", region: "eu-west-1" });
     // From QUEUED on it is only read.
     await pass(3_000);
     expect(calls("POST /1/start")).toBe(3);
@@ -558,7 +559,7 @@ describe("a computer that slept, and a network that was away", () => {
     event();
     await pass();
     expect(log).toEqual(["POST /1/start"]);
-    expect(bodies.at(-1)).toEqual({ current_monthly_cost: "12500.50" });
+    expect(bodies.at(-1)).toEqual({ current_monthly_cost: "12500.50", region: "eu-west-1" });
     expect(runningIn()).toEqual(["On-Prem to AWS"]);
     expect(news()).toBe("");
   });
@@ -728,7 +729,7 @@ it("one that the service puts back asks for its cost again", async () => {
   await open();
   await pass(3_000);
   expect(runningIn()).toEqual([]);
-  expect(news()).toMatch(/needs its monthly cost again.*old-7\.csv/);
+  expect(news()).toMatch(/needs its monthly cost and AWS Region again.*old-7\.csv/);
   expect(panel()).toContain("Not started");
   // Started in another tab: the old news is wrong as soon as the service says so.
   server.set(id(7), "QUEUED");
@@ -744,7 +745,7 @@ it("the news that one needs its cost goes when it expires", async () => {
   server.set(id(7), "PENDING");
   await open();
   await pass(3_000);
-  expect(news()).toMatch(/needs its monthly cost again/);
+  expect(news()).toMatch(/needs its monthly cost and AWS Region again/);
   await pass(HOUR); // expired: nothing is left to open
   expect(panel()).toBe("");
   expect(news()).toBe("");
@@ -974,9 +975,10 @@ describe("after a refresh or a new sign-in", () => {
     const cost = get<HTMLInputElement>("#resume-cost");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "99");
     act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
+    choose(get<HTMLSelectElement>("#resume-region"), "us-east-1");
     press("Start");
     await pass();
-    expect(bodies).toEqual([{ current_monthly_cost: "99" }]);
+    expect(bodies).toEqual([{ current_monthly_cost: "99", region: "us-east-1" }]);
     await go({ name: "overview" });
     expect(runningIn()).toEqual(["On-Prem to AWS"]);
     expect(panel()).toContain("old-8.csv");

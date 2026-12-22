@@ -221,6 +221,15 @@ export function ResultsView({
       </div>
       {error !== null && <ErrorNotice error={error} context="report" />}
 
+      {result.pricingRegion && (
+        <p className="results-region">
+          AWS prices for{" "}
+          <strong>
+            {result.pricingRegion.name}, <span className="nowrap">{result.pricingRegion.code}</span>
+          </strong>
+        </p>
+      )}
+
       <dl className="tiles">
         <div className="lp-card tile tile-main">
           <dt>AWS on-demand, monthly</dt>

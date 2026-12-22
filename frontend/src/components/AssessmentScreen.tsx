@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AppConfig } from "../config";
 import { deleteAssessment } from "../api/assessments";
 import { AlertIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
+import { isRegionCode } from "../regions";
 import { runningText, STAGES, stageOf, STATUS_TEXT } from "../tracker/progress";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { normaliseMonthlyCost } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
 import { Notice } from "./Notice";
+import { REGION_PROBLEM, RegionField } from "./RegionField";
 import { ResultsView } from "./ResultsView";
 
 /** Where a running assessment is. The status line above it says the same in words. */
@@ -52,13 +54,15 @@ export function AssessmentScreen({
 }) {
   const [costInput, setCostInput] = useState("");
   const [costProblem, setCostProblem] = useState(false);
+  const [region, setRegion] = useState("");
+  const [regionProblem, setRegionProblem] = useState(false);
   const [deleteStep, setDeleteStep] = useState<"idle" | "confirm" | "deleting">("idle");
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const openDelete = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
   const statusCard = useRef<HTMLDivElement>(null);
-  const inCostForm = useRef(false);
+  const inStartForm = useRef(false);
 
   // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident;
   // when it closes, the focus goes back to the button that opened it.
@@ -74,11 +78,14 @@ export function AssessmentScreen({
 
   useEffect(() => tracker.watch("on-prem-to-aws", assessmentId), [tracker, assessmentId]);
 
-  function submitCost(event: FormEvent<HTMLFormElement>): void {
+  function submitStart(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const value = normaliseMonthlyCost(costInput);
     setCostProblem(value === null);
-    if (value !== null) tracker.start(assessmentId, value);
+    setRegionProblem(!isRegionCode(region));
+    if (value !== null && isRegionCode(region)) {
+      tracker.start(assessmentId, { currentMonthlyCost: value, region });
+    }
   }
 
   function confirmDelete(): void {
@@ -99,10 +106,10 @@ export function AssessmentScreen({
   const running = assessment?.running === true;
   const busy = running || phase === "polling" || phase === "idle" || (phase === "settled" && state === null);
 
-  // The cost form went away with the focus in it: go on where its result is shown.
+  // The start form went away with the focus in it: go on where its result is shown.
   useEffect(() => {
-    if (needsCost || !inCostForm.current) return;
-    inCostForm.current = false;
+    if (needsCost || !inStartForm.current) return;
+    inStartForm.current = false;
     statusCard.current?.focus();
   }, [needsCost]);
 
@@ -217,17 +224,17 @@ export function AssessmentScreen({
       {needsCost && (
         <form
           className="lp-card resume-form"
-          onSubmit={submitCost}
-          onFocus={() => (inCostForm.current = true)}
+          onSubmit={submitStart}
+          onFocus={() => (inStartForm.current = true)}
           onBlur={(event) => {
             // Still the active element: only the window lost the focus.
-            inCostForm.current = event.currentTarget.contains(document.activeElement);
+            inStartForm.current = event.currentTarget.contains(document.activeElement);
           }}
           noValidate
         >
           <p>
-            Enter the current monthly cost to start this assessment. If its file did not finish
-            uploading, start a new assessment instead.
+            Enter the current monthly cost and choose the AWS Region to start this assessment. If its
+            file did not finish uploading, start a new assessment instead.
           </p>
           <label className="field-label" htmlFor="resume-cost">
             Current monthly cost (USD)
@@ -251,6 +258,15 @@ export function AssessmentScreen({
               <p>Enter a plain number, for example 12500 or 12500.50.</p>
             </Notice>
           )}
+          <RegionField
+            id="resume-region"
+            value={region}
+            problem={regionProblem ? REGION_PROBLEM : null}
+            onChange={(value) => {
+              setRegion(value);
+              setRegionProblem(false);
+            }}
+          />
           <button type="submit" className="lp-btn lp-btn-primary">
             Start
           </button>

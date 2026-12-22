@@ -299,6 +299,22 @@ describe("thousands separators", () => {
   });
 });
 
+describe("pricing region", () => {
+  it("names the region and its code before the totals", () => {
+    const pricingRegion = { code: "sa-east-1", name: "South America (Sao Paulo)" };
+    const view = render({ summary: {}, tco: COMMON, servers: [], pricingRegion });
+    const line = view.querySelector(".results-region");
+    expect(line?.textContent).toBe("AWS prices for South America (Sao Paulo), sa-east-1");
+    expect(line?.nextElementSibling).toBe(view.querySelector(".tiles"));
+  });
+
+  it("says nothing for a result stored before the region was a choice", () => {
+    const view = render({ summary: {}, tco: COMMON, servers: [] });
+    expect(view.querySelector(".results-region")).toBeNull();
+    expect(view.querySelector(".tiles")?.textContent).toContain("932.41");
+  });
+});
+
 describe("saving tile", () => {
   const tiles = (tco: AssessmentResult["tco"]) =>
     render({ summary: {}, tco, servers: [] }).querySelector(".tiles")?.textContent;

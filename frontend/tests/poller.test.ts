@@ -6,6 +6,7 @@ import { testConfig } from "./helpers";
 
 const config = testConfig();
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
+const INPUT = { currentMonthlyCost: "5", region: "eu-west-1" };
 const RESULT = { summary: {}, tco: {}, servers: [] };
 
 function deps(start: AssessmentState[], get: AssessmentState[], clock = { t: 0 }): PollDeps {
@@ -36,11 +37,11 @@ describe("pollAssessment", () => {
       [{ status: "QUEUED" }, { status: "COMPLETED", result: RESULT }],
     );
     const seen: string[] = [];
-    const outcome = await pollAssessment(config, ID, "100", (s) => seen.push(s.status), undefined, d);
+    const outcome = await pollAssessment(config, ID, { ...INPUT, currentMonthlyCost: "100" }, (s) => seen.push(s.status), undefined, d);
     expect(outcome).toEqual({ kind: "settled", state: { status: "COMPLETED", result: RESULT } });
     expect(seen).toEqual(["PENDING", "PENDING", "QUEUED", "QUEUED", "COMPLETED"]);
     expect(d.start).toHaveBeenCalledTimes(3);
-    expect(d.start).toHaveBeenCalledWith(config, ID, "100", undefined);
+    expect(d.start).toHaveBeenCalledWith(config, ID, { ...INPUT, currentMonthlyCost: "100" }, undefined);
   });
 
   it("goes back to start when the worker returns the item to pending", async () => {
@@ -48,13 +49,13 @@ describe("pollAssessment", () => {
       [{ status: "QUEUED" }, { status: "REJECTED" }],
       [{ status: "PENDING" }],
     );
-    const outcome = await pollAssessment(config, ID, "5", () => undefined, undefined, d);
+    const outcome = await pollAssessment(config, ID, INPUT, () => undefined, undefined, d);
     expect(outcome).toEqual({ kind: "settled", state: { status: "REJECTED" } });
   });
 
   it("reads the full result when start answers COMPLETED without one", async () => {
     const d = deps([{ status: "COMPLETED", result: null }], [{ status: "COMPLETED", result: RESULT }]);
-    const outcome = await pollAssessment(config, ID, "5", () => undefined, undefined, d);
+    const outcome = await pollAssessment(config, ID, INPUT, () => undefined, undefined, d);
     expect(outcome).toEqual({ kind: "settled", state: { status: "COMPLETED", result: RESULT } });
   });
 
@@ -74,7 +75,7 @@ describe("pollAssessment", () => {
         throw new ApiError(503, "abcdefgh", 7);
       }),
     };
-    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).rejects.toMatchObject({ status: 503 });
+    await expect(pollAssessment(config, ID, INPUT, () => undefined, undefined, d)).rejects.toMatchObject({ status: 503 });
     expect(d.start).toHaveBeenCalledTimes(MAX_CONSECUTIVE_UNAVAILABLE);
     expect(clock.t).toBe((MAX_CONSECUTIVE_UNAVAILABLE - 1) * 7000);
   });
@@ -84,7 +85,7 @@ describe("pollAssessment", () => {
       const clock = { t: 0 };
       const d = deps([{ status: "REJECTED" }], [], clock);
       vi.mocked(d.start).mockRejectedValueOnce(error);
-      await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toMatchObject({ kind: "settled" });
+      await expect(pollAssessment(config, ID, INPUT, () => undefined, undefined, d)).resolves.toMatchObject({ kind: "settled" });
       expect(clock.t).toBe(error instanceof ApiError ? 9000 : 5000);
     }
   });
@@ -93,7 +94,7 @@ describe("pollAssessment", () => {
     const controller = new AbortController();
     const seen = vi.fn();
     const d = deps([{ status: "REJECTED" }], []);
-    const polling = pollAssessment(config, ID, "5", seen, controller.signal, d);
+    const polling = pollAssessment(config, ID, INPUT, seen, controller.signal, d);
     controller.abort();
     await expect(polling).rejects.toThrow(/Abort/);
     expect(seen).not.toHaveBeenCalled();
@@ -118,7 +119,7 @@ describe("pollAssessment", () => {
       ...deps([{ status: "QUEUED" }], [], clock),
       get: vi.fn(async (): Promise<AssessmentState> => ({ status: "QUEUED" })),
     };
-    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    await expect(pollAssessment(config, ID, INPUT, () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
     expect(clock.t).toBeGreaterThanOrEqual(MAX_POLL_MS);
   });
 
@@ -134,7 +135,7 @@ describe("pollAssessment", () => {
         clock.t += sleeps === 1 || sleeps === 5 ? 25 * 60_000 : ms;
       },
     };
-    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    await expect(pollAssessment(config, ID, INPUT, () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
     // Two sleeps, and nearly the whole bound awake after the start.
     expect(clock.t).toBeGreaterThan(2 * 25 * 60_000 + MAX_POLL_MS - 3 * 60_000);
   });
@@ -144,7 +145,7 @@ describe("pollAssessment", () => {
     let n = 0;
     const answer = async (): Promise<AssessmentState> => ({ status: (n += 1) % 2 === 0 ? "QUEUED" : "PENDING" });
     const d = { ...deps([], [], clock), start: vi.fn(answer), get: vi.fn(answer) };
-    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    await expect(pollAssessment(config, ID, INPUT, () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
     expect(clock.t).toBeLessThan(MAX_POLL_MS + 60_000);
   });
 
@@ -152,7 +153,7 @@ describe("pollAssessment", () => {
     const controller = new AbortController();
     controller.abort();
     await expect(
-      pollAssessment(config, ID, "5", () => undefined, controller.signal, deps([], [])),
+      pollAssessment(config, ID, INPUT, () => undefined, controller.signal, deps([], [])),
     ).rejects.toThrow(/Abort/);
   });
 });

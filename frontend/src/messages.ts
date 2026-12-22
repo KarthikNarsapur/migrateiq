@@ -53,7 +53,7 @@ export function describeError(error: unknown, context: ErrorContext = "default")
   if (error instanceof ApiError) {
     const text =
       error.status === 400
-        ? "The request was not accepted. Check the file and the monthly cost, then try again."
+        ? "The request was not accepted. Check the file, the monthly cost and the AWS Region, then try again."
         : error.status === 403 || error.status === 404
           ? "This assessment was not found."
           : error.status === 409

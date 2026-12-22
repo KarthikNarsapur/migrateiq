@@ -14,9 +14,11 @@ import {
 import { checkFile, MAX_CSV_BYTES, MAX_XLSX_BYTES, normaliseMonthlyCost, XLSX_TYPE } from "../upload/guard";
 import { UPLOAD_GUARD_MESSAGES } from "../messages";
 import { carriesFiles } from "../shell/fileDrag";
+import { isRegionCode } from "../regions";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { ErrorNotice } from "./ErrorNotice";
 import { Notice } from "./Notice";
+import { REGION_PROBLEM, RegionField } from "./RegionField";
 import { RunningPanel } from "./RunningPanel";
 
 type Phase = "idle" | "checking" | "requesting" | "uploading";
@@ -53,12 +55,7 @@ const REPORT_CONTENTS: readonly Item[] = [
   },
   {
     title: "Monthly AWS cost",
-    text: (
-      <>
-        On-Demand rates from the AWS Price List for <span className="nowrap">ap-south-1</span>{" "}
-        (Mumbai), per server and per AWS service.
-      </>
-    ),
+    text: "On-Demand rates from the AWS Price List for the AWS Region you choose, per server and per AWS service.",
     icon: <CoinIcon />,
   },
   {
@@ -95,14 +92,16 @@ const STEPS: readonly Item[] = [
 export interface UploadDraft {
   readonly file: File | null;
   readonly cost: string;
+  /** "" while none is chosen. */
+  readonly region: string;
 }
 
-export const EMPTY_DRAFT: UploadDraft = { file: null, cost: "" };
+export const EMPTY_DRAFT: UploadDraft = { file: null, cost: "", region: "" };
 
 export function UploadScreen({
   tracker,
   assessments,
-  draft: { file, cost },
+  draft: { file, cost, region },
   onDraft,
   onUploaded,
 }: {
@@ -114,13 +113,14 @@ export function UploadScreen({
   readonly onUploaded: (assessmentId: string) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
-  const [problem, setProblem] = useState<{ field: "file" | "cost"; text: string } | null>(null);
+  const [problem, setProblem] = useState<{ field: "file" | "cost" | "region"; text: string } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [dragging, setDragging] = useState(false);
   /** The tracker's key of what this form is uploading: the form itself says so. */
   const [uploading, setUploading] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const costInput = useRef<HTMLInputElement>(null);
+  const regionSelect = useRef<HTMLSelectElement>(null);
   const busy = phase !== "idle";
   const shown = useRef(false);
   const submitting = useRef(false);
@@ -137,7 +137,7 @@ export function UploadScreen({
   // After a refused submit, go to the field to correct (once it is enabled again).
   useEffect(() => {
     if (problem === null || busy) return;
-    (problem.field === "file" ? fileInput : costInput).current?.focus();
+    ({ file: fileInput, cost: costInput, region: regionSelect })[problem.field].current?.focus();
   }, [problem, busy]);
 
   function choose(next: File | null): void {
@@ -188,6 +188,10 @@ export function UploadScreen({
       });
       return;
     }
+    if (!isRegionCode(region)) {
+      setProblem({ field: "region", text: REGION_PROBLEM });
+      return;
+    }
     submitting.current = true;
     try {
       setPhase("checking");
@@ -204,7 +208,7 @@ export function UploadScreen({
           file,
           fileName: checked.fileName,
           contentType: checked.contentType,
-          currentMonthlyCost: monthlyCost,
+          input: { currentMonthlyCost: monthlyCost, region },
         },
         setUploading,
         () => setPhase("uploading"),
@@ -348,6 +352,25 @@ export function UploadScreen({
                     <p>{costProblem}</p>
                   </Notice>
                 )}
+              </div>
+            </div>
+
+            <div className="form-step">
+              <span className="step-number" aria-hidden="true">
+                3
+              </span>
+              <div className="form-step-body">
+                <RegionField
+                  id="region"
+                  value={region}
+                  problem={problem?.field === "region" ? problem.text : null}
+                  disabled={busy}
+                  selectRef={regionSelect}
+                  onChange={(value) => {
+                    onDraft((draft) => ({ ...draft, region: value }));
+                    setProblem((current) => (current?.field === "region" ? null : current));
+                  }}
+                />
               </div>
             </div>
 

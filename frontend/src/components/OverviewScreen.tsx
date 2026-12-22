@@ -10,6 +10,7 @@ import {
   CoinIcon,
   DownloadIcon,
   GaugeIcon,
+  MigrateIcon,
   ReportIcon,
   ScaleIcon,
   ScanIcon,
@@ -65,7 +66,7 @@ export const CSV_ENVIRONMENTS = [
 export const STEPS: readonly PlanItem[] = [
   {
     title: "Upload your inventory",
-    text: "Add the file and enter what these servers cost you per month today.",
+    text: "Add the file, enter what these servers cost you per month today, and choose the AWS Region to price for.",
     planned: "You will add the inventory and enter what these servers cost you per month today.",
     icon: <UploadIcon />,
   },
@@ -98,12 +99,7 @@ export const RESULTS: readonly PlanItem[] = [
   },
   {
     title: "The monthly cost on AWS",
-    text: (
-      <>
-        On-Demand rates from the AWS Price List for <span className="nowrap">ap-south-1</span>{" "}
-        (Mumbai), per server and per AWS service.
-      </>
-    ),
+    text: "On-Demand rates from the AWS Price List for the AWS Region you choose, per server and per AWS service.",
     planned: "What the servers will cost on AWS each month, per server and per AWS service.",
     icon: <CoinIcon />,
   },
@@ -204,6 +200,15 @@ export function OverviewScreen({
               <div>
                 <h3>Your current monthly cost</h3>
                 <p>One figure in US dollars for all the servers in the file.</p>
+              </div>
+            </li>
+            <li>
+              <span className="lp-icon-tile">
+                <MigrateIcon />
+              </span>
+              <div>
+                <h3>The AWS Region to price for</h3>
+                <p>You choose it from a list. Prices, and the instance types on offer, differ between Regions.</p>
               </div>
             </li>
           </ul>

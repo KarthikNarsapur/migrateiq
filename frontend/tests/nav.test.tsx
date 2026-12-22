@@ -8,7 +8,7 @@ import { App } from "../src/App";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { CSV_COLUMNS, CSV_ENVIRONMENTS } from "../src/components/OverviewScreen";
 import { parseRoute, pathFor, type Route } from "../src/router";
-import { pageRequests, priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
+import { pageRequests, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -416,10 +416,10 @@ describe("overview", () => {
     }
   });
 
-  it("shows no amounts, and only the region of the price snapshot", () => {
+  it("shows no amounts, and names no region: the user chooses it", () => {
     const view = render();
     expect(get(view, "main").textContent).not.toMatch(/[$₹%]|USD\s*\d/);
-    expect(regionsNamed(view)).toEqual([priceSnapshotRegion()]);
+    expect(regionsNamed(view)).toEqual([]);
   });
 
   it("lists the parser's own CSV columns", () => {

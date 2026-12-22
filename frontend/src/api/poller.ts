@@ -11,7 +11,7 @@
  */
 
 import type { AppConfig } from "../config";
-import { getAssessment, startAssessment, type AssessmentState } from "./assessments";
+import { getAssessment, startAssessment, type AssessmentState, type StartInput } from "./assessments";
 import { ApiError } from "./client";
 
 export const FAST_INTERVAL_MS = 3_000;
@@ -77,7 +77,8 @@ function isPassing(error: unknown): boolean {
 export async function pollAssessment(
   config: AppConfig,
   assessmentId: string,
-  currentMonthlyCost: string | null,
+  /** Null when it is not known here, so that the assessment can only be read. */
+  input: StartInput | null,
   onState: (state: AssessmentState) => void,
   signal?: AbortSignal,
   deps: PollDeps = defaultDeps,
@@ -94,8 +95,8 @@ export async function pollAssessment(
     elapsed += Math.min(Math.max(now - counted, 0), MAX_COUNTED_ROUND_MS);
     counted = now;
     const lastStatus: AssessmentState["status"] | null = last === null ? null : last.status;
-    const startWith: string | null =
-      lastStatus === null || lastStatus === "PENDING" ? currentMonthlyCost : null;
+    const startWith: StartInput | null =
+      lastStatus === null || lastStatus === "PENDING" ? input : null;
     try {
       const state: AssessmentState =
         startWith !== null
@@ -120,7 +121,7 @@ export async function pollAssessment(
         }
         return { kind: "settled", state };
       }
-      if (state.status === "PENDING" && currentMonthlyCost === null) return { kind: "needs_cost" };
+      if (state.status === "PENDING" && input === null) return { kind: "needs_cost" };
     } catch (error) {
       checkAborted(signal);
       if (!isPassing(error)) throw error;
