@@ -1,32 +1,39 @@
 #!/usr/bin/env python3
-"""Build the AWS Price List snapshot that the backend prices assessments from.
+"""Build the AWS price snapshots that the backend prices assessments from, one per AWS Region.
 
-A HUMAN runs this, because it needs AWS credentials (read-only: pricing:GetProducts and
-pricing:DescribeServices). It writes backend/src/migrateiq/core/price_snapshot.json for
-ap-south-1 (Mumbai): EC2 on-demand Linux and Windows, shared tenancy, plus the EBS gp3 price.
+It reads AWS's public price list, which needs no AWS account and no credentials, with the standard
+library only. It writes backend/src/migrateiq/core/price_snapshots/<region>.json for every
+commercial Region: EC2 On-Demand Linux and Windows, shared tenancy, plus the EBS gp3 price.
 
-    python3 -m pip install boto3
-    AWS_PROFILE=<your-profile> python3 scripts/build_price_snapshot.py
+    python3 scripts/build_price_snapshot.py
     git switch -c chore/price-snapshot origin/main
-    git add backend/src/migrateiq/core/price_snapshot.json
-    git commit -m "chore: refresh AWS price snapshot"
+    git add backend/src/migrateiq/core/price_snapshots
+    git commit -m "chore: refresh AWS price snapshots"
     # then ship it as usual (scripts/ship.sh)
 
-The Pricing API only lives in us-east-1 and ap-south-1; this script uses us-east-1 for the API
-endpoint and filters on the Mumbai location. The snapshot expires after 35 days (see
-MAX_SNAPSHOT_AGE in core/price_snapshot.py): refresh it at least monthly or deployed pricing
-returns 503. Nothing here prints credentials or account IDs, and none are written to the output.
+It downloads about 6 GB, one Region's file (16 to 310 MB) at a time, into a new temporary
+directory and deletes each file after use. `--region <code>` (repeatable) builds only some
+Regions. A Region that cannot be built is named with the reason, its existing file is left alone,
+and the exit code is 1.
 
-Savings Plan rates are NOT in the Price List API and are not in the snapshot; the TCO reports
-servers without a Savings Plan rate and falls back to on-demand for them.
+The snapshots expire after 35 days (see MAX_SNAPSHOT_AGE in core/price_snapshot.py): refresh them
+at least monthly or deployed pricing returns 503. Never edit a snapshot by hand.
+
+Savings Plan rates are NOT in this price list and are not in the snapshots; the TCO reports
+servers without a Savings Plan rate and withholds the Savings Plan figures.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
+import shutil
 import sys
+import tempfile
+import urllib.error
+import urllib.request
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,12 +50,19 @@ from migrateiq.core.price_snapshot import (  # noqa: E402
     seal,
 )
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE  # noqa: E402
+from migrateiq.core.regions import REGION_NAMES  # noqa: E402
 
-OUTPUT = ROOT / "backend" / "src" / "migrateiq" / "core" / "price_snapshot.json"
-REGION = "ap-south-1"
-LOCATION = "Asia Pacific (Mumbai)"
-PRICING_ENDPOINT_REGION = "us-east-1"
+OUTPUT_DIR = ROOT / "backend" / "src" / "migrateiq" / "core" / "price_snapshots"
+PRICE_LIST_HOST = "https://pricing.us-east-1.amazonaws.com"
+INDEX_PATH = "/offers/v1.0/aws/AmazonEC2/current/region_index.json"
+TIMEOUT_SECONDS = 120
+MAX_INDEX_BYTES = 5_000_000
+MAX_PRICE_FILE_BYTES = 1_000_000_000
 
+# Commercial Regions only: Local and Wavelength Zones have a longer code, and GovCloud and China
+# are separate partitions.
+_REGION_CODE = re.compile(r"(?!us-gov-|us-iso|eu-isoe|cn-)[a-z]{2}(?:-[a-z]+)+-[0-9]", re.ASCII)
+_VERSION_PATH = re.compile(r"/offers/v1\.0/aws/AmazonEC2/([0-9]{14})/([a-z0-9-]+)/index\.json")
 _FAMILY_CATEGORY = {
     "t": "burstable",
     "c": "compute",
@@ -57,21 +71,54 @@ _FAMILY_CATEGORY = {
     "x": "high_memory",
     "u": "high_memory",
 }
-_NAME = re.compile(r"([a-z]+)([0-9]+)[a-z0-9\-]*\.[a-z0-9]+", re.ASCII)
+# "m7i.large", "u7i-6tb.112xlarge" and the older "u-6tb1.56xlarge", whose digits follow a hyphen.
+_NAME = re.compile(r"([a-z]+)-?[0-9]+[a-z0-9\-]*\.[a-z0-9]+", re.ASCII)
 _MEMORY = re.compile(r"([0-9]+(?:\.[0-9]+)?) GiB", re.ASCII)
 _PRICE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,10})?", re.ASCII)
+# The usage type of single-AZ gp3 storage. The prefix ("APS3-", "EUC1-") varies by Region and
+# us-east-1 has none. The multi-AZ one ("...VolumeUsage.MULTI_AZ_1.gp3") costs twice as much.
+_GP3_USAGE = re.compile(r"(?:[A-Z0-9]+-)?EBS:VolumeUsage\.gp3", re.ASCII)
+
+_COLUMNS = frozenset(
+    {
+        "TermType",
+        "Unit",
+        "PricePerUnit",
+        "Currency",
+        "Location",
+        "Location Type",
+        "Region Code",
+        "Instance Type",
+        "Current Generation",
+        "vCPU",
+        "Memory",
+        "Physical Processor",
+        "Tenancy",
+        "Operating System",
+        "License Model",
+        "CapacityStatus",
+        "MarketOption",
+        "Pre Installed S/W",
+        "Volume API Name",
+        "EBS AZ Configuration",
+        "usageType",
+    }
+)
+Row = Mapping[str, str]
 
 
-def _on_demand_usd(product: Mapping[str, Any]) -> str | None:
-    """The single on-demand hourly USD price of a product, or None if absent or ambiguous."""
-    prices: set[str] = set()
-    terms = product.get("terms", {}).get("OnDemand", {})
-    for term in terms.values():
-        for dimension in term.get("priceDimensions", {}).values():
-            usd = dimension.get("pricePerUnit", {}).get("USD")
-            if isinstance(usd, str) and _PRICE.fullmatch(usd):
-                prices.add(_normalise(usd))
-    return prices.pop() if len(prices) == 1 else None
+class BuildError(Exception):
+    """A Region cannot be built. Nothing is written for it."""
+
+
+# -- Rows to a snapshot (pure) ----------------------------------------------------------------
+
+
+def _usd(row: Row) -> str | None:
+    price = row["PricePerUnit"]
+    if row["Currency"] != "USD" or not _PRICE.fullmatch(price):
+        return None
+    return _normalise(price)
 
 
 def _normalise(price: str) -> str:
@@ -80,84 +127,91 @@ def _normalise(price: str) -> str:
 
 
 def build_document(
-    products: Iterable[Mapping[str, Any]],
-    storage_products: Iterable[Mapping[str, Any]],
-    *,
-    price_list_version: str,
-    now: datetime,
+    rows: Iterable[Row], *, region: str, price_list_version: str, now: datetime
 ) -> dict[str, Any]:
-    """Turn raw Price List products into a sealed, loader-verified snapshot document.
+    """Turn price list rows into a sealed, loader-verified snapshot document.
 
     This is the only supported path to a presentable snapshot: it stamps the real source, seals
     the content hash and then runs the production loader over the result before returning.
     """
+    if region not in REGION_NAMES:
+        raise BuildError("the Region has no name in core/regions.py")
     instances: dict[str, dict[str, Any]] = {}
     gaps: dict[str, str] = {}
-    conflicts: set[tuple[str, str]] = set()
-    for product in products:
-        attributes = product.get("product", {}).get("attributes", {})
-        if not _is_plain_shared_ec2(attributes):
+    conflicts: set[str] = set()
+    storage: set[str | None] = set()
+    for row in rows:
+        if not _in_region(row, region):
             continue
-        name = attributes.get("instanceType", "")
+        if _location_name(row["Location"]) != REGION_NAMES[region]:
+            raise BuildError("the price list names this Region differently from core/regions.py")
+        if _is_single_az_gp3(row):
+            storage.add(_usd(row))
+            continue
+        if not _is_plain_shared_ec2(row):
+            continue
+        name = row["Instance Type"]
         match = _NAME.fullmatch(name)
-        memory = _MEMORY.fullmatch(attributes.get("memory", "").replace(",", ""))
-        vcpu = attributes.get("vcpu", "")
-        if not match or not memory or not vcpu.isdigit():
+        memory = _MEMORY.fullmatch(row["Memory"].replace(",", ""))
+        vcpu = row["vCPU"]
+        if not match or not memory or not vcpu.isdecimal():
             gaps.setdefault(_safe(name), "unparseable product attributes")
             continue
         category = _FAMILY_CATEGORY.get(match.group(1))
         if category is None:
             gaps.setdefault(_safe(name), "family not supported by sizing")
             continue
-        os_key = {"Linux": "linux", "Windows": "windows"}.get(attributes.get("operatingSystem"))
-        usd = _on_demand_usd(product)
-        if os_key is None or usd is None or float(usd) <= 0:
+        if row["Current Generation"] == "No":
+            # Older Regions still price types such as m1, c3 and m3, and some are the cheapest.
+            gaps.setdefault(_safe(name), "previous generation")
+            continue
+        usd = _usd(row)
+        if row["Unit"] != "Hrs" or usd is None or float(usd) <= 0:
             gaps.setdefault(_safe(name), "no single on-demand price")
             continue
-        arch = "arm64" if "Graviton" in attributes.get("physicalProcessor", "") else "x86_64"
-        entry = instances.setdefault(
-            name,
-            {
-                "name": name,
-                "family": name.split(".")[0],
-                "category": category,
-                "architecture": arch,
-                "vcpu": int(vcpu),
-                "memory_gb": float(memory.group(1)),
-                "prices": {},
-            },
+        shape = {
+            "name": name,
+            "family": name.split(".")[0],
+            "category": category,
+            "architecture": "arm64" if "Graviton" in row["Physical Processor"] else "x86_64",
+            "vcpu": int(vcpu),
+            "memory_gb": float(memory.group(1)),
+        }
+        entry = instances.setdefault(name, {**shape, "prices": {}})
+        if any(entry[key] != value for key, value in shape.items()):
+            conflicts.add(name)
+        previous = entry["prices"].setdefault(
+            row["Operating System"].lower(), {"on_demand_hourly": usd}
         )
-        previous = entry["prices"].get(os_key)
-        if previous is not None and previous["on_demand_hourly"] != usd:
-            conflicts.add((name, os_key))
-        entry["prices"][os_key] = {"on_demand_hourly": usd}
+        if previous["on_demand_hourly"] != usd:
+            conflicts.add(name)
 
-    for name, _os_key in sorted(conflicts):
+    for name in sorted(conflicts):
         # Conflicting duplicate products: do not guess which one is right.
         gaps[name] = "conflicting duplicate prices"
-        instances.pop(name, None)
+        del instances[name]
 
     for name in sorted(instances):
         if "linux" not in instances[name]["prices"]:
-            gaps[name] = "no Linux on-demand price in Mumbai"
+            gaps[name] = "no Linux on-demand price in this Region"
             del instances[name]
 
-    storage = _storage_price(storage_products)
-    if storage is None or not instances:
-        raise SystemExit(
-            "The Price List returned no usable EC2 or gp3 prices; nothing was written."
-        )
+    gp3 = storage.pop() if len(storage) == 1 else None
+    if gp3 is None:
+        raise BuildError("no single gp3 storage price")
+    if not instances:
+        raise BuildError("no usable EC2 prices")
     gaps["savings_plan_rates"] = "not in the Price List API so not included"
 
     document = seal(
         {
             "schema_version": SCHEMA_VERSION,
             "source": AWS_PRICE_LIST_SOURCE,
-            "region": REGION,
+            "region": region,
             "currency": "USD",
             "generated_at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "price_list_version": price_list_version,
-            "storage_gp3_gb_month": storage,
+            "storage_gp3_gb_month": gp3,
             "coverage_gaps": [
                 {"item": item, "reason": reason} for item, reason in sorted(gaps.items())
             ],
@@ -173,103 +227,196 @@ def _safe(text: str) -> str:
     return cleaned or "unknown"
 
 
-def _is_plain_shared_ec2(attributes: Mapping[str, Any]) -> bool:
+def _location_name(location: str) -> str:
+    return f"Europe{location[2:]}" if location.startswith("EU (") else location
+
+
+def _in_region(row: Row, region: str) -> bool:
+    """An On-Demand row of the Region itself, not of an Outpost or a Local or Wavelength Zone."""
     return (
-        attributes.get("regionCode", REGION) == REGION
-        and attributes.get("tenancy") == "Shared"
-        and attributes.get("preInstalledSw") == "NA"
-        and attributes.get("capacitystatus") == "Used"
-        and attributes.get("operatingSystem") in {"Linux", "Windows"}
-        and attributes.get("licenseModel", "No License required") == "No License required"
+        row["TermType"] == "OnDemand"
+        and row["Region Code"] == region
+        and row["Location Type"] == "AWS Region"
     )
 
 
-def _storage_price(products: Iterable[Mapping[str, Any]]) -> str | None:
-    found: set[str] = set()
-    for product in products:
-        attributes = product.get("product", {}).get("attributes", {})
-        if attributes.get("volumeApiName") == "gp3" and attributes.get("usagetype", "").endswith(
-            "VolumeUsage.gp3"
+def _is_plain_shared_ec2(row: Row) -> bool:
+    return (
+        row["Tenancy"] == "Shared"
+        and row["Pre Installed S/W"] == "NA"
+        and row["CapacityStatus"] == "Used"
+        and row["Operating System"] in {"Linux", "Windows"}
+        and row["License Model"] == "No License required"
+        and row["MarketOption"] == "OnDemand"  # not a prepaid Capacity Block, listed at 0
+    )
+
+
+def _is_single_az_gp3(row: Row) -> bool:
+    return (
+        row["Volume API Name"] == "gp3"
+        and row["Unit"] == "GB-Mo"
+        and row["EBS AZ Configuration"] in {"", "single-az"}
+        and _GP3_USAGE.fullmatch(row["usageType"]) is not None
+    )
+
+
+# -- The price file ---------------------------------------------------------------------------
+
+
+def read_rows(path: Path, *, version: str) -> Iterator[Row]:
+    """Stream the rows of a price file, checking that it is the file we asked for.
+
+    A few `"Name","value"` lines come before the header, whose first column is SKU.
+    """
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle, strict=True)
+        metadata: dict[str, str] = {}
+        header: list[str] = []
+        for line in reader:
+            if line and line[0] == "SKU":
+                header = line
+                break
+            if len(line) != 2 or len(metadata) >= 20:
+                break
+            metadata[line[0]] = line[1]
+        if (
+            metadata.get("FormatVersion") != "v1.0"
+            or metadata.get("OfferCode") != "AmazonEC2"
+            or metadata.get("Version") != version
+            or not _COLUMNS.issubset(header)
+            or len(set(header)) != len(header)
         ):
-            usd = _on_demand_usd(product)
-            if usd is not None:
-                found.add(usd)
-    return found.pop() if len(found) == 1 else None
+            raise BuildError("the price file is not in the expected format")
+        try:
+            for line in reader:
+                yield dict(zip(header, line, strict=True))
+        except (csv.Error, ValueError) as error:
+            raise BuildError("the price file has a malformed row") from error
 
 
-# -- AWS access (only here; imported lazily so tests and the loader never need boto3) ----------
+# -- Download (public files, no credentials) --------------------------------------------------
 
 
-def _paged(client: Any, filters: list[dict[str, str]]) -> Iterator[dict[str, Any]]:
-    paginator = client.get_paginator("get_products")
-    for page in paginator.paginate(
-        ServiceCode="AmazonEC2", Filters=filters, FormatVersion="aws_v1"
-    ):
-        for item in page["PriceList"]:
-            yield json.loads(item)
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None  # an unexpected redirect becomes an HTTPError
 
 
-def _filter(field: str, value: str) -> dict[str, str]:
-    return {"Type": "TERM_MATCH", "Field": field, "Value": value}
+def _download(path: str, target: Path, limit: int) -> None:
+    """Save PRICE_LIST_HOST + path. A short, oversize or redirected answer is an error."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(PRICE_LIST_HOST + path, timeout=TIMEOUT_SECONDS) as response:
+            length = int(response.headers["Content-Length"])
+            if not 0 < length <= limit:
+                raise BuildError("the download has an unexpected size")
+            with target.open("xb") as handle:
+                shutil.copyfileobj(response, handle, 1 << 20)
+    except (OSError, TypeError, ValueError) as error:
+        raise BuildError(f"the download failed ({type(error).__name__})") from error
+    if target.stat().st_size != length:
+        raise BuildError("the download is incomplete")
 
 
-def fetch_and_build(profile: str | None) -> dict[str, Any]:
-    import boto3  # noqa: PLC0415 - only the human-run script needs it
+def region_versions(index: object) -> dict[str, str]:
+    """The commercial Regions of the public Region index, each with its price list version."""
+    regions = index.get("regions") if isinstance(index, dict) else None
+    if not isinstance(regions, dict):
+        raise BuildError("the Region index is not in the expected format")
+    found: dict[str, str] = {}
+    for code, entry in regions.items():
+        if not _REGION_CODE.fullmatch(code):
+            continue
+        url = entry.get("currentVersionUrl") if isinstance(entry, dict) else None
+        match = _VERSION_PATH.fullmatch(url) if isinstance(url, str) else None
+        if match is None or match.group(2) != code:
+            raise BuildError("the Region index is not in the expected format")
+        found[code] = match.group(1)
+    return found
 
-    session = boto3.Session(profile_name=profile) if profile else boto3.Session()
-    client = session.client("pricing", region_name=PRICING_ENDPOINT_REGION)
-    base = [_filter("location", LOCATION)]
-    compute = base + [
-        _filter("tenancy", "Shared"),
-        _filter("preInstalledSw", "NA"),
-        _filter("capacitystatus", "Used"),
-    ]
-    products: list[dict[str, Any]] = []
-    for os_name in ("Linux", "Windows"):
-        products.extend(_paged(client, [*compute, _filter("operatingSystem", os_name)]))
-    storage = list(
-        _paged(
-            client, [*base, _filter("productFamily", "Storage"), _filter("volumeApiName", "gp3")]
+
+def fetch_versions(work: Path) -> dict[str, str]:
+    target = work / "region_index.json"
+    _download(INDEX_PATH, target, MAX_INDEX_BYTES)
+    try:
+        return region_versions(json.loads(target.read_text(encoding="utf-8")))
+    except ValueError as error:
+        raise BuildError("the Region index is not JSON") from error
+
+
+def fetch_and_build(region: str, version: str, work: Path) -> dict[str, Any]:
+    target = work / f"{region}.csv"
+    try:
+        _download(
+            f"/offers/v1.0/aws/AmazonEC2/{version}/{region}/index.csv",
+            target,
+            MAX_PRICE_FILE_BYTES,
         )
-    )
-    versions = {p.get("version", "") for p in products if p.get("version")}
-    version = sorted(versions)[-1] if versions else "unknown"
-    return build_document(
-        products,
-        storage,
-        price_list_version=_safe(version).replace(" ", "_"),
-        now=datetime.now(UTC),
-    )
+        return build_document(
+            read_rows(target, version=version),
+            region=region,
+            price_list_version=version,
+            now=datetime.now(UTC),
+        )
+    finally:
+        target.unlink(missing_ok=True)
+
+
+def write_snapshot(document: Mapping[str, Any], output: Path) -> None:
+    """Write next to the old file, load it exactly as production does, then replace the old one."""
+    temporary = output.with_name(output.name + ".partial")
+    text = json.dumps(document, separators=(",", ":"), sort_keys=True)
+    try:
+        temporary.write_text(text + "\n", encoding="utf-8")
+        load_snapshot(temporary)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--profile", help="AWS CLI profile name (read-only pricing access)")
-    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument("--region", action="append", help="only this Region (repeatable)")
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--work-dir", type=Path, help="where the temporary directory is made")
     args = parser.parse_args(argv)
-    try:
-        document = fetch_and_build(args.profile)
-    except SnapshotRefusedError:
-        print("The snapshot failed its own verification; nothing was written.", file=sys.stderr)
-        return 1
-    args.output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    try:
-        load_snapshot(args.output)  # what was written must load exactly as production loads it
-    except SnapshotRefusedError:
-        args.output.unlink(missing_ok=True)
-        print("The written snapshot failed verification and was removed.", file=sys.stderr)
-        return 1
-    shown = args.output.relative_to(ROOT) if args.output.is_relative_to(ROOT) else args.output
-    print(f"Wrote {shown}")
-    print(f"  instance types: {len(document['instance_types'])}")
-    print(f"  coverage gaps:  {len(document['coverage_gaps'])} (see coverage_gaps in the file)")
-    print("Next, review and ship it:")
-    print("  git switch -c chore/price-snapshot origin/main")
-    print("  git add backend/src/migrateiq/core/price_snapshot.json")
-    print('  git commit -m "chore: refresh AWS price snapshot"')
-    print("  scripts/ship.sh")
+
+    failed: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(prefix="price-list-", dir=args.work_dir) as name:
+        work = Path(name)
+        try:
+            versions = fetch_versions(work)
+        except BuildError as error:
+            print(f"ERROR: {error}; nothing was written.", file=sys.stderr)
+            return 1
+        # A Region that we offer but the index no longer lists is reported, not skipped.
+        wanted = sorted(set(args.region or versions.keys() | REGION_NAMES.keys()))
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        for region in wanted:
+            if region not in versions:
+                failed[region] = "not a commercial Region of the price list"
+                continue
+            try:
+                document = fetch_and_build(region, versions[region], work)
+                write_snapshot(document, args.output_dir / f"{region}.json")
+            except BuildError as error:
+                failed[region] = str(error)
+                continue
+            except SnapshotRefusedError:
+                failed[region] = "the snapshot failed its own verification"
+                continue
+            print(
+                f"{region}: {len(document['instance_types'])} instance types, "
+                f"{len(document['coverage_gaps'])} coverage gaps, version {versions[region]}",
+                flush=True,
+            )
+
+    print(f"Wrote {len(wanted) - len(failed)} of {len(wanted)} snapshots.")
+    for region, reason in failed.items():
+        print(f"NOT WRITTEN {region}: {reason}", file=sys.stderr)
+    print("Next, review and ship them (see the top of this script).")
     print("Refresh at least every 30 days; the backend refuses snapshots older than 35 days.")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

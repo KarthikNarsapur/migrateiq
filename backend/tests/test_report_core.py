@@ -717,6 +717,9 @@ class TestNothingIsCutOff:
 
     def test_pdf(self, doc: dict[str, Any]) -> None:
         runs = pdf_text(build_pdf(doc, generated_at=GENERATED_AT))
+        # A paragraph may go on to the next page: the footer between its lines is not part of it.
+        footer = re.compile(r"MigrateIQ assessment \S+ - page [0-9]+ of [0-9]+")
+        runs = [run for run in runs if not footer.fullmatch(run)]
         assert [run for run in runs if run.endswith("...")] == []
         text = " ".join(" ".join(runs).split())
         for words in (*(a["text"] for a in doc["assumptions"]), DISCLAIMER, *NOTE_TEXT.values()):

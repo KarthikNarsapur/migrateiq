@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any
 
 from migrateiq.core.inventory import SkipReason
+from migrateiq.core.regions import REGION_NAMES, region_label
 from migrateiq.core.sizing import (
     HOURS_PER_MONTH,
     LICENCE_KINDS,
@@ -142,11 +143,14 @@ def assumptions(report: SizingReport) -> list[dict[str, str]]:
             "id": "pricing_basis",
             "text": (
                 "Prices are AWS On-Demand rates at the Linux or Windows base rate for the "
-                f"region, from the AWS Price List snapshot dated {snapshot}, for "
+                f"region shown here, from the AWS Price List snapshot dated {snapshot}, for "
                 f"{HOURS_PER_MONTH} hours a month. Data transfer, backup and support are not "
                 "included."
             ),
-            "value": f"On-Demand, Linux/Windows base rates, {report.region}, snapshot {snapshot}",
+            "value": (
+                f"On-Demand, Linux/Windows base rates, {region_label(report.region)}, "
+                f"snapshot {snapshot}"
+            ),
         },
         {
             "id": "headroom",
@@ -218,6 +222,11 @@ def estimate_documents(
     counts = licences_not_included(report)
     priced = _priced_in_estimate(report)
     return {
+        # The Region whose prices were used. Absent in results stored before it was a choice.
+        "pricing_region": {
+            "code": report.region,
+            "name": REGION_NAMES.get(report.region, report.region),
+        },
         "service_summary": {
             "currency": CURRENCY,
             "servers": len(priced),

@@ -29,7 +29,8 @@ from migrateiq.common.auth import TenantContext
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.core import inventory
 from migrateiq.handlers import assessment_start
-from migrateiq.services import starting
+from migrateiq.services import pricing_source, starting
+from migrateiq.services.validation import validate_start_request
 from pricing_stub import StaticProvider
 
 GENERIC_REJECTION = "The file could not be accepted."
@@ -40,7 +41,7 @@ NOT_CLEAN = ["THREATS_FOUND", "UNSUPPORTED", "ACCESS_DENIED", "FAILED", "no_thre
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> StaticProvider:
     instance = StaticProvider()
-    monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: instance)
+    monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda _region: instance)
     return instance
 
 
@@ -49,11 +50,12 @@ def start(
     assessment_id: str,
     *,
     cost: Any = "1000.00",
+    region: Any = "ap-south-1",
     context: Any = None,
     body: Any = "default",
     **event_kwargs: Any,
 ) -> dict[str, Any]:
-    payload = {"current_monthly_cost": cost} if body == "default" else body
+    payload = {"current_monthly_cost": cost, "region": region} if body == "default" else body
     event = api_event(
         tenant=tenant, path={"assessment_id": assessment_id}, body=payload, **event_kwargs
     )
@@ -92,6 +94,7 @@ class TestQueuesAndReturns:
         item = item_of(api_env, "tenant-a", assessment)
         assert item["status"] == "QUEUED"
         assert item["current_monthly_cost"] == "2500.50"
+        assert item["pricing_region"] == "ap-south-1"
         assert item["requeued_at"] == item["queued_at"]
         assert queued_messages(api_env) == [
             {
@@ -134,11 +137,13 @@ class TestQueuesAndReturns:
         assessment = pending_csv(api_env)
         start("tenant-a", assessment.assessment_id, cost="1000.00")
         api_env.calls.clear()
-        second = start("tenant-a", assessment.assessment_id, cost="9999.00")
+        second = start("tenant-a", assessment.assessment_id, cost="9999.00", region="eu-central-1")
         assert response_body(second)["status"] == "QUEUED"
         assert len(queued_messages(api_env)) == 1
         assert api_env.calls.operations == []
-        assert item_of(api_env, "tenant-a", assessment)["current_monthly_cost"] == "1000.00"
+        # The first start decides both; a different repeat is not an error and changes neither.
+        item = item_of(api_env, "tenant-a", assessment)
+        assert (item["current_monthly_cost"], item["pricing_region"]) == ("1000.00", "ap-south-1")
 
     def test_a_lost_race_reports_what_is_stored_and_sends_nothing(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
@@ -152,7 +157,11 @@ class TestQueuesAndReturns:
                 sk,
                 expected="UPLOAD_PENDING",
                 new="QUEUED",
-                attributes={"current_monthly_cost": "1.00", "queued_at": "2026-12-17T00:00:00Z"},
+                attributes={
+                    "current_monthly_cost": "1.00",
+                    "pricing_region": "us-east-1",
+                    "queued_at": "2026-12-17T00:00:00Z",
+                },
             )
             return real(self, sk, **kwargs)
 
@@ -160,7 +169,8 @@ class TestQueuesAndReturns:
         response = start("tenant-a", assessment.assessment_id)
         assert response_body(response)["status"] == "QUEUED"
         assert queued_messages(api_env) == []  # only the winner sends
-        assert item_of(api_env, "tenant-a", assessment)["current_monthly_cost"] == "1.00"
+        item = item_of(api_env, "tenant-a", assessment)
+        assert (item["current_monthly_cost"], item["pricing_region"]) == ("1.00", "us-east-1")
 
     def test_a_failed_send_undoes_the_transition_and_asks_the_client_to_retry(
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
@@ -452,7 +462,17 @@ class TestCurrentMonthlyCost:
 
     @pytest.mark.parametrize(
         "body",
-        [None, {}, {"current_monthly_cost": "1", "extra": 1}, {"tenant_id": "tenant-b"}, [], "x"],
+        [
+            None,
+            {},
+            {"current_monthly_cost": "1"},
+            {"region": "ap-south-1"},
+            {"current_monthly_cost": "1", "region": "ap-south-1", "extra": 1},
+            {"current_monthly_cost": "1", "Region": "ap-south-1"},
+            {"tenant_id": "tenant-b"},
+            [],
+            "x",
+        ],
     )
     def test_the_body_shape_is_strict(self, api_env: Any, provider: Any, body: Any) -> None:
         assessment = pending_csv(api_env)
@@ -475,12 +495,96 @@ class TestCurrentMonthlyCost:
             assert "7391.2" not in str(message)
 
 
+class TestPricingRegion:
+    @pytest.mark.parametrize(
+        "region",
+        [
+            "ap-south-9",  # the right shape, but no such Region
+            "us-gov-east-1",
+            "cn-north-1",
+            "us-east-1-bos-1",  # a Local Zone
+            "AP-SOUTH-1",
+            "Ap-South-1",
+            " ap-south-1",
+            "ap-south-1 ",
+            "ap-south-1\n",
+            "ap-south-1\x00",
+            "ap-south-1.json",
+            "../price_snapshots/ap-south-1",
+            "./ap-south-1",
+            "/etc/passwd",
+            "..\\ap-south-1",
+            "%2e%2e/ap-south-1",
+            "ap\u2010south\u20101",
+            "Asia Pacific (Mumbai)",
+            "*",
+            "",
+            "a" * 5000,
+            None,
+            1,
+            True,
+            1.5,
+            [],
+            ["ap-south-1"],
+            {"ap-south-1": 1},
+        ],
+    )
+    def test_a_bad_region_is_a_generic_400_before_anything_is_read(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, region: Any
+    ) -> None:
+        def must_not_load(*_: Any, **__: Any) -> Any:
+            raise AssertionError("no price file may be opened for a Region that was not checked")
+
+        monkeypatch.setattr(pricing_source, "load_snapshot", must_not_load)
+        assessment = pending_csv(api_env)
+        api_env.calls.clear()
+        response = start("tenant-a", assessment.assessment_id, region=region)
+        assert response["statusCode"] == 400
+        assert set(response_body(response)["error"]) == {"code", "message", "correlation_id"}
+        if isinstance(region, str) and region:
+            assert region not in response_body(response)["error"]["message"]
+        assert api_env.calls.operations == []
+        assert queued_messages(api_env) == []
+        item = item_of(api_env, "tenant-a", assessment)
+        assert item["status"] == "UPLOAD_PENDING" and "pricing_region" not in item
+
+    def test_every_packaged_region_is_accepted(self) -> None:
+        for region in pricing_source.available_regions():
+            request = validate_start_request({"current_monthly_cost": "1", "region": region})
+            assert request.region == region
+
+    def test_the_chosen_regions_prices_are_the_ones_checked_and_stored(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+
+        def factory(region: str) -> StaticProvider:
+            asked.append(region)
+            return StaticProvider()
+
+        monkeypatch.setattr(assessment_start, "get_pricing_provider", factory)
+        assessment = pending_csv(api_env)
+        response = start("tenant-a", assessment.assessment_id, region="eu-central-1")
+        assert response["statusCode"] == 202
+        assert asked == ["eu-central-1"]
+        assert item_of(api_env, "tenant-a", assessment)["pricing_region"] == "eu-central-1"
+        # The item decides, so the message does not carry the Region.
+        assert "eu-central-1" not in str(queued_messages(api_env))
+
+    def test_a_bad_region_for_another_tenants_assessment_looks_like_any_bad_region(
+        self, api_env: Any, provider: Any
+    ) -> None:
+        theirs = pending_csv(api_env, tenant="tenant-b")
+        foreign = start("tenant-a", theirs.assessment_id, region="nope")
+        unknown = start("tenant-a", str(uuid.uuid4()), region="nope")
+        assert foreign["statusCode"] == unknown["statusCode"] == 400
+        assert item_of(api_env, "tenant-b", theirs)["status"] == "UPLOAD_PENDING"
+
+
 def no_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """Simulate a missing price snapshot whatever is committed (rule 13: no fallback)."""
-    from migrateiq.services import pricing_source
-
-    monkeypatch.setattr(pricing_source, "SNAPSHOT_PATH", tmp_path / "absent.json")
-    monkeypatch.setattr(pricing_source, "_cached", None)
+    monkeypatch.setattr(pricing_source, "SNAPSHOT_DIR", tmp_path / "absent")
+    monkeypatch.setattr(pricing_source, "_cached", {})
 
 
 class TestPricingAndBudget:
@@ -508,7 +612,7 @@ class TestPricingAndBudget:
                 raise SnapshotRefusedError("pricing snapshot is stale")
 
         instance = Expired()
-        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: instance)
+        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda _region: instance)
         assessment = pending_csv(api_env)
         api_env.calls.clear()
         assert start("tenant-a", assessment.assessment_id)["statusCode"] == 503
@@ -575,7 +679,7 @@ class TestLogs:
         event = api_event(
             claims={},
             path={"assessment_id": first.assessment_id},
-            body={"current_monthly_cost": "1"},
+            body={"current_monthly_cost": "1", "region": "ap-south-1"},
         )
         assessment_start.handler(event, FakeContext())
         assert all(r.get("tenant_id") is None for r in log_capture.records[seen:])

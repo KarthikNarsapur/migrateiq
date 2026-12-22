@@ -5,7 +5,7 @@
 
 The zip holds the hash-pinned runtime dependencies from backend/requirements-runtime.txt at its root
 and the backend/src/migrateiq package beside them (only .py, .json and .typed files, so
-core/price_snapshot.json is included when it exists). No tests, no bytecode, no pip scripts.
+every core/price_snapshots/<region>.json is included). No tests, no bytecode, no pip scripts.
 
 Safety rules, all enforced here and covered by backend/tests/test_package_lambda.py:
 
@@ -116,8 +116,10 @@ def _excluded_dependency(relative: Path) -> bool:
 
 
 # Only these file types of the application package are shipped: code, data (such as
-# core/price_snapshot.json) and the PEP 561 marker. Anything else in the source tree stays out.
+# core/price_snapshots/*.json) and the PEP 561 marker. Anything else in the source tree stays out.
 SOURCE_SUFFIXES = {".py", ".json", ".typed"}
+# One file per AWS Region; the build log says how many there are.
+SNAPSHOT_PREFIX = "migrateiq/core/price_snapshots/"
 
 
 def _excluded_source(relative: Path) -> bool:
@@ -191,8 +193,8 @@ def build(requirements: Path, source: Path, output: Path) -> str:
         if clashes:
             raise PackagingError(f"a dependency overlaps the application package: {clashes[0]}")
         entries.update(own)
-        has_snapshot = "migrateiq/core/price_snapshot.json" in entries
-        print(f"price snapshot included: {has_snapshot}", file=sys.stderr)
+        snapshots = sum(1 for name in entries if name.startswith(SNAPSHOT_PREFIX))
+        print(f"price snapshots included: {snapshots}", file=sys.stderr)
         write_zip(entries, output)
     finally:
         shutil.rmtree(work, ignore_errors=True)

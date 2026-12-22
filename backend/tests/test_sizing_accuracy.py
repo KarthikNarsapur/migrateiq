@@ -35,13 +35,17 @@ from migrateiq.services.processing import result_document
 from pricing_stub import StaticProvider
 from test_sizing import server
 
-SNAPSHOT = Path(__file__).parents[1] / "src" / "migrateiq" / "core" / "price_snapshot.json"
+SNAPSHOT = (
+    Path(__file__).parents[1] / "src" / "migrateiq" / "core" / "price_snapshots" / "ap-south-1.json"
+)
 RAW: dict[str, Any] = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
 HOURS = Decimal(730)
 CENT = Decimal("0.01")
 
 # What the rules say, written out independently of core/sizing.py.
 PREVIOUS_GENERATION = {"c4", "m4", "r3", "r4", "t2", "x1", "x1e"}
+# Older still: some Regions price them, and there they can be the cheapest of all.
+RETIRED = {"t1", "m1", "m2", "m3", "c1", "c3", "u-9tb1", "u-12tb1", "u-18tb1", "u-24tb1"}
 # AWS published baseline CPU per vCPU, percent, for the unlimited-mode burstable families.
 BASELINE_PCT = {
     "nano": 5,
@@ -133,7 +137,7 @@ class Expected:
     low_confidence: bool
 
 
-def oracle(s: Server) -> Expected:
+def oracle(s: Server, raw: dict[str, Any] = RAW) -> Expected:
     os_text = s.os.casefold()
     os_key = "windows" if "windows" in os_text else "linux"
     unpriced_licence = (
@@ -151,7 +155,7 @@ def oracle(s: Server) -> Expected:
         and s.cpu_utilisation_pct <= 20
     )
     best: tuple[Decimal, str] | None = None
-    for entry in RAW["instance_types"]:
+    for entry in raw["instance_types"]:
         if entry["architecture"] != "x86_64" or entry["family"] in PREVIOUS_GENERATION:
             continue
         if entry["family"].endswith("-flex") and s.environment not in NON_PRODUCTION:
@@ -175,7 +179,7 @@ def oracle(s: Server) -> Expected:
             best = candidate
     if best is None:
         return Expected(None, None, None, low)
-    storage = Decimal(math.ceil(d(s.storage_gb))) * Decimal(RAW["storage_gp3_gb_month"])
+    storage = Decimal(math.ceil(d(s.storage_gb))) * Decimal(raw["storage_gp3_gb_month"])
     line = (best[0] * HOURS + storage).quantize(CENT, rounding=ROUND_HALF_UP)
     return Expected(best[1], best[0], line, low)
 
@@ -602,3 +606,100 @@ class TestComplexEstate:
         assert tco.low_confidence is True
         flagged = sum(1 for r in report.results if r.confidence is Confidence.LOW)
         assert flagged > 0
+
+
+# ---------------------------------------------------------------------------
+# Other Regions
+
+SNAPSHOTS = SNAPSHOT.parent
+ALL_REGIONS = sorted(path.stem for path in SNAPSHOTS.glob("*.json"))
+
+
+def regional(region: str) -> tuple[dict[str, Any], SnapshotPricingProvider]:
+    path = SNAPSHOTS / f"{region}.json"
+    raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    moment = datetime.fromisoformat(raw["generated_at"])
+    return raw, load_snapshot(path, now=moment + timedelta(days=1))
+
+
+class TestOtherRegions:
+    # The largest catalogue, two with old types, and two small ones without many families.
+    @pytest.mark.parametrize(
+        "region", ["us-east-1", "eu-central-1", "sa-east-1", "ap-southeast-6", "me-south-1"]
+    )
+    def test_the_complex_estate_matches_the_oracle_on_that_regions_prices(
+        self, region: str, estate: list[Server]
+    ) -> None:
+        raw, provider = regional(region)
+        assert raw["region"] == provider.region == region
+        report = size_servers(estate, provider)
+        for s, result in zip(estate, report.results, strict=True):
+            expected = oracle(s, raw)
+            assert result.instance_type == expected.name, s
+            assert result.on_demand_hourly == expected.hourly, s
+        lines = [e.line for e in (oracle(s, raw) for s in estate) if e.line is not None]
+        tco = compute_tco("250000", report)
+        assert tco.aws_on_demand_monthly == sum(lines, Decimal(0))
+        assert tco.aws_on_demand_monthly != compute_tco(
+            "250000", size_servers(estate, regional("ap-south-1")[1])
+        ).aws_on_demand_monthly  # fmt: skip
+
+    def test_a_region_without_the_family_gets_its_own_cheapest_type(self) -> None:
+        """Mumbai's answer must not leak into a Region that does not sell that type."""
+        mumbai = regional("ap-south-1")[1]
+        moved = 0
+        for region in ("ap-southeast-6", "me-south-1", "sa-west-1"):
+            raw, provider = regional(region)
+            sold = {entry["name"] for entry in raw["instance_types"]}
+            families = {entry["family"] for entry in raw["instance_types"]}
+            for vcpu, memory_gb in ((2, 4), (2, 8), (4, 16), (4, 32), (8, 16), (16, 64), (32, 256)):
+                s = vm(vcpu, memory_gb)
+                here = size_server(s, provider)
+                assert here.instance_type == oracle(s, raw).name
+                assert here.instance_type in sold
+                there = size_server(s, mumbai).instance_type or ""
+                moved += there.split(".")[0] not in families
+        assert moved > 0  # the case this test is about really occurs
+
+    def test_a_server_too_large_for_a_region_is_no_fit_there(self) -> None:
+        s = vm(200, 4096)
+        assert size_server(s, regional("ap-south-1")[1]).status is SizingStatus.SIZED
+        small = size_server(s, regional("me-south-1")[1])
+        assert small.status is SizingStatus.NO_FIT
+        assert "exceeds_largest_instance" in small.notes
+
+    @pytest.mark.parametrize("region", ALL_REGIONS)
+    def test_no_region_recommends_a_previous_generation(self, region: str) -> None:
+        raw, provider = regional(region)
+        assert not RETIRED & {entry["family"] for entry in raw["instance_types"]}
+        for vcpu, memory_gb in (
+            (1, 0.5),
+            (1, 1.7),
+            (1, 3.75),
+            (2, 7.5),
+            (8, 7),
+            (4, 30.5),
+            (64, 9000),
+        ):
+            for os in (UBUNTU, WINDOWS):
+                s = vm(vcpu, memory_gb, os=os)
+                result = size_server(s, provider)
+                assert result.instance_type == oracle(s, raw).name
+                family = (result.instance_type or "").split(".")[0]
+                assert family not in PREVIOUS_GENERATION | RETIRED
+
+
+class TestHighMemoryNames:
+    """`u-6tb1.56xlarge`: the names with a hyphen before the digits (backlog T5-11)."""
+
+    def test_the_type_is_read_and_chosen_only_for_very_large_servers(
+        self, snapshot: SnapshotPricingProvider
+    ) -> None:
+        (entry,) = [t for t in RAW["instance_types"] if t["name"] == "u-6tb1.56xlarge"]
+        assert (entry["family"], entry["category"]) == ("u-6tb1", "high_memory")
+        assert (entry["vcpu"], entry["memory_gb"], entry["architecture"]) == (224, 6144, "x86_64")
+        s = vm(224, 6144)
+        assert size_server(s, snapshot).instance_type == oracle(s).name == "u-6tb1.56xlarge"
+        for vcpu, memory_gb in ((2, 8), (16, 128), (128, 1024), (128, 2048)):
+            chosen = size_server(vm(vcpu, memory_gb), snapshot).instance_type or ""
+            assert not chosen.startswith("u-")

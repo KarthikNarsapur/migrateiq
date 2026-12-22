@@ -1,7 +1,8 @@
-"""The real AWS Price List provider, backed by a build-time snapshot file.
+"""The real AWS Price List provider, backed by a build-time snapshot file for one AWS Region.
 
-The snapshot is produced by `scripts/build_price_snapshot.py`, which a human runs with AWS
-credentials. This module only reads it: no AWS calls, no network, standard library only.
+The snapshots (`price_snapshots/<region>.json`) are produced by `scripts/build_price_snapshot.py`
+from the public AWS price list, which needs no credentials. This module only reads one: no AWS
+calls, no network, standard library only.
 
 CLAUDE.md rule 13: `SnapshotPricingProvider` is the ONLY class whose `source` is "aws-price-list",
 and the only way to get an instance is `load_snapshot`, which refuses anything that is not

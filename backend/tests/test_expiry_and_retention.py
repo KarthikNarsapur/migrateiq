@@ -103,12 +103,12 @@ class TestExpiryCheck:
     def test_polling_every_five_minutes_cannot_keep_a_queued_item_alive(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: None)
+        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda _region: None)
         item = seed_queued(api_env, "tenant-a", extra={"queued_at": _ago(hours=3)})
         event = api_event(
             tenant="tenant-a",
             path={"assessment_id": item.assessment_id},
-            body={"current_monthly_cost": "1"},
+            body={"current_monthly_cost": "1", "region": "ap-south-1"},
         )
         for _ in range(3):  # each poll may re-send, and each re-send moves requeued_at only
             assessment_start.handler(event, FakeContext())
@@ -142,11 +142,11 @@ class TestExpiryCheck:
         run_worker("tenant-a", stale.assessment_id, kind="expire")
         assert run_worker("tenant-a", stale.assessment_id) == {"batchItemFailures": []}
         assert item_of(api_env, "tenant-a", stale)["status"] == "EXPIRED"
-        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda: None)
+        monkeypatch.setattr(assessment_start, "get_pricing_provider", lambda _region: None)
         event = api_event(
             tenant="tenant-a",
             path={"assessment_id": stale.assessment_id},
-            body={"current_monthly_cost": "1"},
+            body={"current_monthly_cost": "1", "region": "ap-south-1"},
         )
         body = response_body(assessment_start.handler(event, FakeContext()))
         assert body["status"] == "EXPIRED"

@@ -46,6 +46,7 @@ from migrateiq.core import inventory
 from migrateiq.core.estimate import estimate_documents
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, PricingProvider
+from migrateiq.core.regions import LEGACY_REGION
 from migrateiq.core.report import (
     CSV_CONTENT_TYPE,
     PDF_CONTENT_TYPE,
@@ -62,6 +63,7 @@ from migrateiq.services.models import (
     GUARDDUTY_TAG,
     MAX_ERROR_CODES,
     MAX_RESULT_BYTES,
+    PRICING_REGION_ATTRIBUTE,
     REJECTED_EVENT,
     REPORT_KEY_ATTRIBUTES,
     SCAN_CLEAN,
@@ -76,6 +78,7 @@ from migrateiq.services.models import (
     result_prefix,
     upload_prefix,
 )
+from migrateiq.services.pricing_source import available_regions
 from migrateiq.services.validation import size_limit
 
 _NOT_THERE = {"NoSuchKey", "NoSuchVersion", "404"}
@@ -289,7 +292,7 @@ def process_assessment(
     deadline: Deadline,
     logger: Any,
     correlation_id: str,
-    provider_factory: Callable[[], PricingProvider],
+    provider_factory: Callable[[str], PricingProvider],
 ) -> Outcome | None:
     """Run one queued assessment. None means there was nothing to do (missing or not queued)."""
     sk = assessment_sk(assessment_id)
@@ -324,9 +327,17 @@ def process_assessment(
         logger.error("assessment_failed", reason="stored_cost")
         return settle(repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_cost"}, settings)
 
+    # Queued before the Region was a choice: those were promised Mumbai prices.
+    region = item.get(PRICING_REGION_ATTRIBUTE, LEGACY_REGION)
+    if not isinstance(region, str) or region not in available_regions():
+        logger.error("assessment_failed", reason="stored_region")
+        return settle(
+            repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_region"}, settings
+        )
+
     deadline.check()
     # Rule 13 is enforced at the first use of prices: no provider means a 503 and a retry.
-    provider = provider_factory()
+    provider = provider_factory(region)
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
     except ClientError as error:

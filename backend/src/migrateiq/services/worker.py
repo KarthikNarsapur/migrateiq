@@ -33,7 +33,7 @@ def handle_message(
     deadline: Deadline,
     logger: Any,
     correlation_id: str,
-    provider_factory: Callable[[], PricingProvider],
+    provider_factory: Callable[[str], PricingProvider],
 ) -> None:
     if message.kind == KIND_PROCESS:
         process_assessment(

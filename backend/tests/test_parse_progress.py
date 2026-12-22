@@ -137,7 +137,7 @@ class TestAnExceptionFromTheCallbackIsNotSwallowed:
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> StaticProvider:
     instance = StaticProvider()
-    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda: instance)
+    monkeypatch.setattr(assessment_worker, "get_pricing_provider", lambda _region: instance)
     return instance
 
 

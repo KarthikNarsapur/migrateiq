@@ -168,7 +168,7 @@ def test_checkers_detect_what_they_should() -> None:
 
 def test_runbook_figures_are_what_the_code_computes() -> None:
     """A sizing change or a new price snapshot moves them; the runbook must move in the same PR."""
-    path = REPO / "backend" / "src" / "migrateiq" / "core" / "price_snapshot.json"
+    path = REPO / "backend" / "src" / "migrateiq" / "core" / "price_snapshots" / "ap-south-1.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     generated = datetime.fromisoformat(document["generated_at"])
     provider = parse_snapshot(document, now=generated + timedelta(days=1))
