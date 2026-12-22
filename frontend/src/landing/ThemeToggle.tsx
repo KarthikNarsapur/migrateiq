@@ -7,12 +7,18 @@ export function ThemeToggle({
   className = "lp-btn lp-btn-icon",
 }: {
   readonly theme: Theme;
-  readonly onToggle: () => void;
+  readonly onToggle: (button: Element) => void;
   readonly className?: string;
 }) {
   const dark = theme === "dark";
   return (
-    <button type="button" className={className} aria-label="Dark mode" aria-pressed={dark} onClick={onToggle}>
+    <button
+      type="button"
+      className={className}
+      aria-label="Dark mode"
+      aria-pressed={dark}
+      onClick={(event) => onToggle(event.currentTarget)}
+    >
       {dark ? <SunIcon /> : <MoonIcon />}
     </button>
   );

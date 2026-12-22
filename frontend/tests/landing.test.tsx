@@ -144,7 +144,7 @@ describe("landing page (signed out)", () => {
   it.each([
     { reduced: false, wipes: 1 },
     { reduced: true, wipes: 0 },
-  ])("switches theme with $wipes wipe(s) when reduced motion is $reduced", ({ reduced, wipes }) => {
+  ])("switches theme with $wipes wipe(s) when reduced motion is $reduced", async ({ reduced, wipes }) => {
     vi.stubGlobal("matchMedia", (media: string) => ({
       matches: media.includes("reduced-motion") && reduced,
       addEventListener: vi.fn(),
@@ -156,15 +156,25 @@ describe("landing page (signed out)", () => {
     const start = vi.fn((update: () => void) => {
       update();
       themesInWipe.push(landing.dataset.theme);
-      return { ready: Promise.reject(new Error("skipped")) };
+      return { ready: Promise.resolve() };
     });
+    const animate = vi.fn();
+    const toggle = view.querySelector("button[aria-label='Dark mode']") as HTMLButtonElement;
+    toggle.getBoundingClientRect = () => new DOMRect(window.innerWidth - 50, 10, 40, 40);
+    Object.defineProperty(document.documentElement, "animate", { value: animate, configurable: true });
     Object.defineProperty(document, "startViewTransition", { value: start, configurable: true });
     try {
-      act(() => (view.querySelector("button[aria-label='Dark mode']") as HTMLButtonElement).click());
+      await act(async () => toggle.click());
     } finally {
+      Reflect.deleteProperty(document.documentElement, "animate");
       Reflect.deleteProperty(document, "startViewTransition");
     }
     expect(start).toHaveBeenCalledTimes(wipes);
+    expect(animate).toHaveBeenCalledTimes(wipes);
+    if (!reduced) {
+      const { clipPath } = animate.mock.calls[0]?.[0] as { clipPath: string[] };
+      expect(clipPath[0]).toBe(`circle(0 at ${window.innerWidth - 30}px 30px)`); // the button's centre
+    }
     expect(themesInWipe).toEqual(reduced ? [] : ["dark"]); // rendered before the browser's snapshot
     expect(landing.dataset.theme).toBe("dark");
   });

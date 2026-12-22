@@ -24,19 +24,33 @@ function systemTheme(): Theme {
   return systemQuery()?.matches === true ? "dark" : "light";
 }
 
-/** Runs the change behind a wipe (landing.css), or at once without browser support or with reduced motion. */
-function wipe(change: () => void): void {
+/**
+ * Runs the change while the new theme grows as a circle out of `button`. Changes at once without
+ * browser support or with reduced motion.
+ */
+function wipe(button: Element, change: () => void): void {
   const still = typeof window.matchMedia === "function" && window.matchMedia(REDUCED_MOTION_QUERY).matches;
   if (still || typeof document.startViewTransition !== "function") {
     change();
     return;
   }
+  const box = button.getBoundingClientRect();
+  const x = box.left + box.width / 2;
+  const y = box.top + box.height / 2;
+  const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
   // The browser photographs the page after the callback, so React has to render inside it.
-  // `ready` rejects when a second click skips the running wipe; the theme still changes.
-  document.startViewTransition(() => flushSync(change)).ready.catch(() => undefined);
+  document.startViewTransition(() => flushSync(change)).ready.then(
+    () =>
+      // A script animation, because the CSP forbids the inline style that would pass x and y to CSS.
+      document.documentElement.animate(
+        { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: 400, easing: "ease-in-out", pseudoElement: "::view-transition-new(root)" },
+      ),
+    () => undefined, // The browser skipped the wipe; the theme still changes.
+  );
 }
 
-export function useTheme(): [Theme, () => void] {
+export function useTheme(): [Theme, (button: Element) => void] {
   const [theme, setTheme] = useState<Theme>(() => chosen ?? systemTheme());
 
   useEffect(() => {
@@ -49,8 +63,8 @@ export function useTheme(): [Theme, () => void] {
     return () => query.removeEventListener("change", onChange);
   }, []);
 
-  const toggle = (): void =>
-    wipe(() =>
+  const toggle = (button: Element): void =>
+    wipe(button, () =>
       setTheme((current) => {
         const next: Theme = current === "dark" ? "light" : "dark";
         chosen = next;
