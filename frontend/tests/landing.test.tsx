@@ -244,7 +244,7 @@ describe("landing page (signed in)", () => {
     expect(view.querySelector("section#how-it-works")).toBeNull();
     expect(buttonsNamed(view, /^Get Started/)).toHaveLength(0);
     expect(view.querySelector(".landing")).toBeNull();
-    expect(view.querySelector("input[type=file]")).not.toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("On-Prem to AWS");
   });
 });
 

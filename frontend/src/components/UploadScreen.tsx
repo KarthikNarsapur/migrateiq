@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type Dispatch, type DragEvent, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import type { AppConfig } from "../config";
 import { requestUpload, uploadFile } from "../api/assessments";
 import {
@@ -29,8 +29,8 @@ const PHASE_TEXT: Record<Phase, string> = {
 };
 
 const MIB = 1024 * 1024;
-const XLSX_LIMIT = `${MAX_XLSX_BYTES / MIB} MiB`;
-const CSV_LIMIT = `${MAX_CSV_BYTES / MIB} MiB`;
+export const XLSX_LIMIT = `${MAX_XLSX_BYTES / MIB} MiB`;
+export const CSV_LIMIT = `${MAX_CSV_BYTES / MIB} MiB`;
 /** For display: the parser's MAX_ROWS (backend core/inventory.py). A test keeps them equal. */
 export const MAX_SERVERS = 5000;
 
@@ -91,15 +91,29 @@ const STEPS: readonly Item[] = [
   },
 ];
 
+/** What is filled in but not submitted. The App holds it, so it outlives a visit to another page. */
+export interface UploadDraft {
+  readonly file: File | null;
+  readonly cost: string;
+}
+
+export const EMPTY_DRAFT: UploadDraft = { file: null, cost: "" };
+
 export function UploadScreen({
   config,
+  draft: { file, cost },
+  onDraft,
   onUploaded,
+  onFailedAway,
 }: {
   readonly config: AppConfig;
-  readonly onUploaded: (assessmentId: string, currentMonthlyCost: string) => void;
+  readonly draft: UploadDraft;
+  readonly onDraft: Dispatch<SetStateAction<UploadDraft>>;
+  /** `stillShown` is false when the user left this screen while the upload ran. */
+  readonly onUploaded: (assessmentId: string, currentMonthlyCost: string, stillShown: boolean) => void;
+  /** The upload failed after the user left this screen, which can no longer say so itself. */
+  readonly onFailedAway: (error: unknown) => void;
 }) {
-  const [file, setFile] = useState<File | null>(null);
-  const [cost, setCost] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [problem, setProblem] = useState<{ field: "file" | "cost"; text: string } | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -107,6 +121,17 @@ export function UploadScreen({
   const fileInput = useRef<HTMLInputElement>(null);
   const costInput = useRef<HTMLInputElement>(null);
   const busy = phase !== "idle";
+  const shown = useRef(false);
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+      // What is being uploaded is no draft any more: the next form starts empty.
+      if (submitting.current) onDraft(EMPTY_DRAFT);
+    };
+  }, [onDraft]);
 
   // After a refused submit, go to the field to correct (once it is enabled again).
   useEffect(() => {
@@ -115,7 +140,7 @@ export function UploadScreen({
   }, [problem, busy]);
 
   function choose(next: File | null): void {
-    setFile(next);
+    onDraft((draft) => ({ ...draft, file: next }));
     setProblem((current) => (current?.field === "file" ? null : current));
   }
 
@@ -162,10 +187,12 @@ export function UploadScreen({
       });
       return;
     }
+    submitting.current = true;
     try {
       setPhase("checking");
       const checked = await checkFile(file);
       if (!checked.ok) {
+        if (!shown.current) onFailedAway(null);
         setProblem({ field: "file", text: UPLOAD_GUARD_MESSAGES[checked.reason] });
         return;
       }
@@ -177,10 +204,12 @@ export function UploadScreen({
       });
       setPhase("uploading");
       await uploadFile(ticket, file, checked.contentType);
-      onUploaded(ticket.assessmentId, monthlyCost);
+      onUploaded(ticket.assessmentId, monthlyCost, shown.current);
     } catch (caught) {
-      setError(caught);
+      if (shown.current) setError(caught);
+      else onFailedAway(caught);
     } finally {
+      submitting.current = false;
       setPhase("idle");
     }
   }
@@ -300,7 +329,10 @@ export function UploadScreen({
                     disabled={busy}
                     aria-describedby="cost-hint cost-problem"
                     aria-invalid={costProblem !== null}
-                    onChange={(event) => setCost(event.target.value)}
+                    onChange={(event) => {
+                      const { value } = event.target;
+                      onDraft((draft) => ({ ...draft, cost: value }));
+                    }}
                   />
                 </div>
                 {costProblem !== null && (

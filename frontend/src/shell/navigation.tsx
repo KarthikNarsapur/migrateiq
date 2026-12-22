@@ -1,25 +1,71 @@
-/** The sidebar menu. Add an area by adding an item here; only areas that exist are listed. */
+/**
+ * The sidebar menu: the four migration options and the entries under each.
+ *
+ * An entry with `route: null` does not exist yet: it is shown as text with "Coming soon" and leads
+ * nowhere. To turn one on, add its route in router.ts, give the entry that route and list the route
+ * name in the option's `routes`.
+ */
 
 import type { ReactNode } from "react";
-import { MigrateIcon } from "../landing/icons";
+import { AwsToAwsIcon, AzureToAwsIcon, GcpToAwsIcon, MigrateIcon } from "../landing/icons";
 import type { Route } from "../router";
 
-export interface NavItem {
+export interface NavEntry {
+  readonly label: string;
+  /** Where the entry leads; null while it is not available. */
+  readonly route: Route | null;
+}
+
+export interface NavOption {
   readonly id: string;
   readonly label: string;
   readonly icon: ReactNode;
-  /** Where the item leads. */
-  readonly route: Route;
-  /** Every route that belongs to this area; the item is marked current on all of them. */
+  /** The option's own page; null when it has none, and the option then only opens its list. */
+  readonly overview: Route | null;
+  readonly entries: readonly NavEntry[];
+  /** Every route that belongs to this option, its overview included. */
   readonly routes: ReadonlyArray<Route["name"]>;
 }
 
-export const NAV_ITEMS: readonly NavItem[] = [
+const COMING_SOON: readonly NavEntry[] = [
+  { label: "New assessment", route: null },
+  { label: "History", route: null },
+];
+
+export const NAV_OPTIONS: readonly NavOption[] = [
   {
     id: "on-prem-to-aws",
-    label: "On-Prem to AWS Migration",
+    label: "On-Prem to AWS",
     icon: <MigrateIcon />,
-    route: { name: "upload" },
-    routes: ["upload", "assessment"],
+    overview: { name: "overview" },
+    entries: [
+      { label: "New assessment", route: { name: "upload" } },
+      { label: "History", route: null },
+    ],
+    routes: ["overview", "upload", "assessment"],
+  },
+  {
+    id: "aws-to-aws",
+    label: "AWS to AWS",
+    icon: <AwsToAwsIcon />,
+    overview: null,
+    entries: COMING_SOON,
+    routes: [],
+  },
+  {
+    id: "azure-to-aws",
+    label: "Azure to AWS",
+    icon: <AzureToAwsIcon />,
+    overview: null,
+    entries: COMING_SOON,
+    routes: [],
+  },
+  {
+    id: "gcp-to-aws",
+    label: "GCP to AWS",
+    icon: <GcpToAwsIcon />,
+    overview: null,
+    entries: COMING_SOON,
+    routes: [],
   },
 ];

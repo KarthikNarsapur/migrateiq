@@ -10,6 +10,7 @@ import { testConfig } from "./helpers";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
+const UPLOAD = "/on-prem/new";
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 
@@ -122,10 +123,10 @@ describe("Delete on the assessment screen", () => {
 
     act(() => button(view, "Delete assessment").click());
     act(() => button(view, "Yes, delete").click());
-    await settle(() => window.location.pathname === "/");
+    await settle(() => window.location.pathname === UPLOAD);
 
     expect(deleteCalls(fetchMock)).toHaveLength(1);
-    expect(window.location.pathname).toBe("/");
+    expect(window.location.pathname).toBe(UPLOAD);
     await settle(() => view.querySelector("input[type=file]") !== null);
     expect(view.querySelector("input[type=file]")).not.toBeNull();
   });

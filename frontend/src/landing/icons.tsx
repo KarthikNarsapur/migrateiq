@@ -225,6 +225,38 @@ export function MigrateIcon(props: IconProps) {
   );
 }
 
+const CLOUD = "M7 18.5a4.25 4.25 0 0 1-.5-8.47 5.75 5.75 0 0 1 11.1-1.2A4.9 4.9 0 0 1 17 18.5z";
+
+/** A cloud with arrows both ways: from one AWS account or Region to another. */
+export function AwsToAwsIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d={CLOUD} />
+      <path d="M8.75 12h6M13 10.25 14.75 12M15.25 15h-6M11 16.75 9.25 15" />
+    </Icon>
+  );
+}
+
+/** A cloud with the letter A. Our own drawing, not a vendor's logo. */
+export function AzureToAwsIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d={CLOUD} />
+      <path d="m9.5 16 2.5-6 2.5 6M10.4 14.1h3.2" />
+    </Icon>
+  );
+}
+
+/** A cloud with the letter G. Our own drawing, not a vendor's logo. */
+export function GcpToAwsIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d={CLOUD} />
+      <path d="M14.3 11.2a3 3 0 1 0 .7 2.1h-2.4" />
+    </Icon>
+  );
+}
+
 export function MenuIcon(props: IconProps) {
   return (
     <Icon {...props}>

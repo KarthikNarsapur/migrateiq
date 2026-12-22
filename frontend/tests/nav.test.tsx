@@ -1,0 +1,314 @@
+/** The four migration options in the menu, the overview page and the paths behind them. */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/App";
+import { clearSession, setSession } from "../src/auth/tokenStore";
+import { CSV_COLUMNS, CSV_ENVIRONMENTS } from "../src/components/OverviewScreen";
+import { parseRoute, pathFor, type Route } from "../src/router";
+import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
+const UPLOAD = "/on-prem/new";
+const OPTIONS = ["On-Prem to AWS", "AWS to AWS", "Azure to AWS", "GCP to AWS"];
+const LATER = OPTIONS.slice(1);
+let root: Root | null = null;
+let container: HTMLElement | null = null;
+let fetchMock: ReturnType<typeof vi.spyOn>;
+
+function render(path = "/"): HTMLElement {
+  setSession({ idToken: "a.b.c", expiresAt: Date.now() / 1000 + 1800, email: null });
+  window.history.replaceState(null, "", path);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  act(() => root?.render(<App config={testConfig()} signInError={null} />));
+  return container;
+}
+
+function small(): void {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width"),
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
+}
+
+function get<T extends HTMLElement>(view: HTMLElement, selector: string): T {
+  const found = view.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector}`);
+  return found;
+}
+
+const groups = (view: HTMLElement) => [...view.querySelectorAll<HTMLElement>("nav[aria-label=Main] > ul > li")];
+function group(view: HTMLElement, label: string): HTMLElement {
+  const found = groups(view)[OPTIONS.indexOf(label)];
+  if (!found) throw new Error(`no option ${label}`);
+  return found;
+}
+const toggle = (view: HTMLElement, label: string) => get<HTMLButtonElement>(group(view, label), "button[aria-expanded]");
+const entries = (view: HTMLElement, label: string) => get(group(view, label), "ul");
+const expanded = (view: HTMLElement) =>
+  OPTIONS.filter((label) => {
+    const open = toggle(view, label).getAttribute("aria-expanded") === "true";
+    expect(entries(view, label).hidden, label).toBe(!open);
+    return open;
+  });
+const current = (view: HTMLElement) =>
+  [...view.querySelectorAll("nav[aria-label=Main] [aria-current]")].map((el) => [
+    el.textContent,
+    el.getAttribute("aria-current"),
+  ]);
+const link = (view: HTMLElement, href: string) => get<HTMLAnchorElement>(view, `nav[aria-label=Main] a[href="${href}"]`);
+const h1 = (view: HTMLElement) => get(view, "h1").textContent;
+
+beforeEach(() => {
+  fetchMock = vi.spyOn(window, "fetch").mockReturnValue(new Promise(() => undefined));
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  clearSession();
+  window.history.replaceState(null, "", "/");
+});
+
+describe("routes", () => {
+  it.each<[string, Route]>([
+    ["/", { name: "overview" }],
+    [UPLOAD, { name: "upload" }],
+    [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],
+  ])("%s goes both ways", (path, route) => {
+    expect(parseRoute(path)).toEqual(route);
+    expect(pathFor(route)).toBe(path);
+  });
+
+  it.each(["/x", "/on-prem", "/on-prem/history", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
+    "unknown path %s shows the overview and calls nothing",
+    (path) => {
+      expect(parseRoute(path)).toEqual({ name: "overview" });
+      if (!path.startsWith("//")) expect(h1(render(path))).toBe("On-Prem to AWS");
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("New assessment on an assessment opens the upload screen", () => {
+    const view = render(`/assessments/${ID}`);
+    act(() => [...view.querySelectorAll<HTMLElement>("main button")].find((b) => b.textContent === "New assessment")?.click());
+    expect(window.location.pathname).toBe(UPLOAD);
+    expect(view.querySelector("input[type=file]")).not.toBeNull();
+  });
+});
+
+describe("menu", () => {
+  it("has exactly the four options in order, each with New assessment and History", () => {
+    const view = render();
+    expect(groups(view)).toHaveLength(4);
+    groups(view).forEach((item, index) => {
+      expect(get(item, ".app-nav-link").textContent).toBe(OPTIONS[index]);
+      const names = [...get(item, "ul").children].map((li) => li.textContent);
+      expect(names).toEqual(
+        index === 0 ? ["New assessment", "History Coming soon"] : ["New assessment Coming soon", "History Coming soon"],
+      );
+    });
+  });
+
+  it("uses disclosures: named buttons tied to their lists, no menu roles", () => {
+    const view = render();
+    for (const label of OPTIONS) {
+      const button = toggle(view, label);
+      expect(button.tagName).toBe("BUTTON");
+      expect(button.getAttribute("aria-label") ?? button.textContent).toContain(label);
+      expect(document.getElementById(button.getAttribute("aria-controls") ?? "")).toBe(entries(view, label));
+    }
+    expect(view.querySelector("[role=menu], [role=menuitem]")).toBeNull();
+  });
+
+  it.each(["/", UPLOAD, `/assessments/${ID}`])("opens only the option that holds %s", (path) => {
+    expect(expanded(render(path))).toEqual(["On-Prem to AWS"]);
+  });
+
+  it.each(OPTIONS)("opens and closes %s from its focusable button, without leaving the page", (label) => {
+    const view = render(UPLOAD);
+    const button = toggle(view, label);
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    const before = button.getAttribute("aria-expanded");
+    // Enter and Space on a native button arrive as a click.
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).not.toBe(before);
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe(before);
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+    expect(document.activeElement).toBe(button);
+    expect(window.location.pathname).toBe(UPLOAD);
+  });
+
+  it("shows unavailable entries as text that leads nowhere", () => {
+    const view = render(UPLOAD);
+    for (const label of LATER) {
+      act(() => toggle(view, label).click());
+      expect(group(view, label).querySelector("a")).toBeNull();
+    }
+    const soon = [...view.querySelectorAll<HTMLElement>(".app-nav-soon")];
+    expect(soon).toHaveLength(7);
+    for (const entry of soon) {
+      expect(entry.closest("a, button, [tabindex]")).toBeNull();
+      expect(entry.textContent).toContain("Coming soon");
+      act(() => entry.click());
+    }
+    expect(window.location.pathname).toBe(UPLOAD);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("On-Prem to AWS opens the overview and its list", () => {
+    const view = render(UPLOAD);
+    act(() => toggle(view, "On-Prem to AWS").click());
+    expect(expanded(view)).toEqual([]);
+    act(() => link(view, "/").click());
+    expect(window.location.pathname).toBe("/");
+    expect(h1(view)).toBe("On-Prem to AWS");
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+    // Again, on the page itself: the list opens, no second history entry.
+    act(() => toggle(view, "On-Prem to AWS").click());
+    const length = window.history.length;
+    act(() => link(view, "/").click());
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+    expect(window.history.length).toBe(length);
+  });
+
+  it("marks the current page, or the option when no visible entry is the page", () => {
+    const view = render();
+    expect(current(view)).toEqual([["On-Prem to AWS", "page"]]);
+    act(() => link(view, UPLOAD).click());
+    expect(view.querySelector("input[type=file]")).not.toBeNull();
+    expect(current(view)).toEqual([["New assessment", "page"]]);
+    act(() => toggle(view, "On-Prem to AWS").click());
+    expect(current(view)[0]).toEqual(["On-Prem to AWS", "true"]);
+  });
+
+  it("marks the option on an assessment", () => {
+    expect(current(render(`/assessments/${ID}`))).toEqual([["On-Prem to AWS", "true"]]);
+  });
+
+  it("narrowed to icons, keeps the names and widens to open an option", () => {
+    const view = render();
+    const menu = get<HTMLButtonElement>(view, "button[aria-controls=app-sidebar]");
+    act(() => menu.click());
+    expect(view.querySelectorAll("nav[aria-label=Main] ul ul:not([hidden])")).toHaveLength(0);
+    expect(groups(view).map((item) => get(item, ".app-nav-link").textContent)).toEqual(OPTIONS);
+    act(() => toggle(view, "GCP to AWS").click());
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    expect(expanded(view)).toEqual(["On-Prem to AWS", "GCP to AWS"]);
+  });
+});
+
+describe("menu and history", () => {
+  it("On-Prem to AWS, narrowed to icons, opens the overview and widens the menu", () => {
+    const view = render(UPLOAD);
+    const menu = get<HTMLButtonElement>(view, "button[aria-controls=app-sidebar]");
+    act(() => menu.click());
+    act(() => link(view, "/").click());
+    expect(window.location.pathname).toBe("/");
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+  });
+
+  it("follows Back and Forward with the marker and the open list", async () => {
+    const view = render();
+    const go = (step: () => void) =>
+      act(async () => {
+        const arrived = new Promise((done) => window.addEventListener("popstate", done, { once: true }));
+        step();
+        await arrived;
+      });
+    act(() => link(view, UPLOAD).click());
+    act(() => toggle(view, "On-Prem to AWS").click());
+    expect(expanded(view)).toEqual([]);
+    await go(() => window.history.back());
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+    expect(current(view)).toEqual([["On-Prem to AWS", "page"]]);
+    act(() => toggle(view, "On-Prem to AWS").click());
+    await go(() => window.history.forward());
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+    expect(current(view)).toEqual([["New assessment", "page"]]);
+  });
+});
+
+describe("menu on small screens", () => {
+  function open(): HTMLElement {
+    small();
+    const view = render();
+    act(() => get<HTMLButtonElement>(view, "button[aria-controls=app-sidebar]").click());
+    return view;
+  }
+  const isOpen = (view: HTMLElement) => get(view, "#app-sidebar").getAttribute("role") === "dialog";
+
+  it("stays open while options are opened and closed", () => {
+    const view = open();
+    act(() => toggle(view, "Azure to AWS").click());
+    expect(expanded(view)).toEqual(["On-Prem to AWS", "Azure to AWS"]);
+    act(() => get(entries(view, "Azure to AWS"), ".app-nav-soon").click());
+    expect(isOpen(view)).toBe(true);
+  });
+
+  it("closes when New assessment opens the upload screen", () => {
+    const view = open();
+    act(() => link(view, UPLOAD).click());
+    expect(isOpen(view)).toBe(false);
+    expect(window.location.pathname).toBe(UPLOAD);
+    expect(document.activeElement).toBe(get(view, "main"));
+  });
+});
+
+describe("overview", () => {
+  it("leads to the upload screen", () => {
+    const view = render();
+    const start = [...view.querySelectorAll<HTMLElement>("main button")];
+    expect(start.map((b) => b.textContent)).toEqual(["Start a new assessment"]);
+    act(() => start[0]?.click());
+    expect(window.location.pathname).toBe(UPLOAD);
+    expect(view.querySelector("input[type=file]")).not.toBeNull();
+    expect(document.activeElement).toBe(get(view, "main"));
+  });
+
+  it("says what to supply, the steps, what comes out and what it does not do", () => {
+    const main = get(render(), "main");
+    expect([...main.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
+      "From inventory to plan",
+      "What you supply",
+      "What you get",
+    ]);
+    expect(main.querySelectorAll(".overview-steps li")).toHaveLength(4);
+    for (const text of [
+      ".xlsx, up to 10 MiB",
+      "up to 5 MiB",
+      "Up to 5,000 servers",
+      "does not connect to your servers or to vCenter",
+      "does not schedule or carry out the move",
+    ]) {
+      expect(main.textContent).toContain(text);
+    }
+  });
+
+  it("shows no amounts, and only the region of the price snapshot", () => {
+    const view = render();
+    expect(get(view, "main").textContent).not.toMatch(/[$₹%]|USD\s*\d/);
+    expect(regionsNamed(view)).toEqual([priceSnapshotRegion()]);
+  });
+
+  it("lists the parser's own CSV columns", () => {
+    const parser = readFileSync(resolve(import.meta.dirname, "../../backend/src/migrateiq/core/inventory.py"), "utf8");
+    const block = /^CSV_COLUMNS = \(([^)]*)\)/m.exec(parser)?.[1] ?? "";
+    expect([...block.matchAll(/"(\w+)"/g)].map((m) => m[1])).toEqual([...CSV_COLUMNS]);
+    const environments = /^_ENVIRONMENTS = \{([^}]*)\}/m.exec(parser)?.[1] ?? "";
+    expect([...environments.matchAll(/"([^"]+)":/g)].map((m) => m[1])).toEqual([...CSV_ENVIRONMENTS]);
+    const copy = get(render(), "main").textContent;
+    expect(copy).toContain(CSV_ENVIRONMENTS.join(", "));
+    expect(copy).toContain("vInfo tab saved as CSV is accepted");
+  });
+});
