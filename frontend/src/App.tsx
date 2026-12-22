@@ -62,7 +62,7 @@ function SignedInApp({
   readonly email: string | null;
 }) {
   const [tracker] = useState(() => new AssessmentTracker(config));
-  const { assessments, notices } = useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
+  const { assessments, notices, failedUploads } = useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
   useEffect(() => tracker.connect(), [tracker]);
   const [draft, setDraft] = useState<UploadDraft>(EMPTY_DRAFT);
 
@@ -103,7 +103,12 @@ function SignedInApp({
       ) : option?.plannedSource !== undefined ? (
         <PlannedScreen label={option.label} source={option.plannedSource} />
       ) : route.name === "history" ? (
-        <HistoryScreen tracker={tracker} assessments={assessments} onNew={() => navigate({ name: "upload" })} />
+        <HistoryScreen
+          tracker={tracker}
+          assessments={assessments}
+          failedUploads={failedUploads}
+          onNew={() => navigate({ name: "upload" })}
+        />
       ) : route.name === "overview" ? (
         <OverviewScreen assessments={assessments} onStart={() => navigate({ name: "upload" })} />
       ) : (

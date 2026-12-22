@@ -12,7 +12,9 @@
  *
  * Request volume: the assessment on the page keeps the poller's own pace (3 s, later 10 s). The
  * others wait that long times the number of live pollers, so together they ask about as often as one
- * would. While the tab is hidden, nobody polls more often than every 30 s.
+ * would. While the tab is hidden, nobody polls more often than every 30 s. What stopped without an end
+ * (no network, the time bound) goes on when the browser is online again or the tab is shown again:
+ * one after the other, and each at most every 30 s.
  */
 
 import type { AppConfig } from "../config";
@@ -36,7 +38,12 @@ import type { UploadContentType } from "../upload/guard";
 export type OptionId = "on-prem-to-aws" | "aws-to-aws" | "azure-to-aws" | "gcp-to-aws";
 
 export const HIDDEN_INTERVAL_MS = 30_000;
-/** The backend expires an assessment that was not started 60 minutes after the upload form. */
+/** The least time between two times that the same assessment is taken up again by itself. */
+export const RESUME_INTERVAL_MS = 30_000;
+/**
+ * The backend expires an assessment that was not started 60 minutes after the upload form. A test
+ * keeps this equal to pending_max_age_minutes in infra/envs/dev/main.tf.
+ */
 export const PENDING_MAX_AGE_MS = 60 * 60_000;
 /** Up to 60 minutes until the start, and up to 60 in the queue: older ones have ended. */
 export const QUEUED_MAX_AGE_MS = 2 * PENDING_MAX_AGE_MS;
@@ -66,10 +73,13 @@ export interface TrackedAssessment {
   readonly error: unknown;
 }
 
+/** `needs_cost`: it was running, and the service put it back. */
+type NewsKind = "complete" | "incomplete" | "slow" | "unknown" | "needs_cost";
+
 export type TrackerNotice =
   | {
       readonly key: number;
-      readonly kind: "complete" | "incomplete" | "slow" | "unknown";
+      readonly kind: NewsKind;
       readonly assessmentId: string;
       readonly fileName: string | null;
     }
@@ -79,6 +89,8 @@ export interface TrackerSnapshot {
   /** Newest first. */
   readonly assessments: readonly TrackedAssessment[];
   readonly notices: readonly TrackerNotice[];
+  /** The assessments whose upload failed in this session: there is nothing to start. */
+  readonly failedUploads: ReadonlySet<string>;
 }
 
 export interface Submission {
@@ -104,9 +116,13 @@ interface Entry {
   /** Work out the current wait again, because the pace changed. */
   repace: (() => void) | null;
   expiry: ReturnType<typeof setTimeout> | null;
+  /** When it was last taken up again by itself. */
+  resumedAt: number;
+  /** The user was told that it is slow or could not be checked, and nothing was heard since. */
+  told: boolean;
 }
 
-const EMPTY: TrackerSnapshot = { assessments: [], notices: [] };
+const EMPTY: TrackerSnapshot = { assessments: [], notices: [], failedUploads: new Set() };
 
 export class AssessmentTracker {
   private entries: Entry[] = [];
@@ -115,8 +131,14 @@ export class AssessmentTracker {
   /** The assessments whose page is shown. A count: a page can be mounted before the last one is gone. */
   private readonly watching = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
+  private failedUploads: ReadonlySet<string> = new Set();
   private nextKey = 0;
+  /** How many are being polled, as last published. */
+  private polling = 0;
+  private resumeTimer: ReturnType<typeof setTimeout> | null = null;
   private session = new AbortController();
+  /** The session has ended. What a page still had under way must not go out as the next user. */
+  private closed = false;
   /** The session's first list, asked for once; and whether it is still on its way. */
   private first: { readonly answer: Promise<History>; pending: boolean } | null = null;
 
@@ -131,24 +153,35 @@ export class AssessmentTracker {
 
   /** Tie the tracker to the session and the tab, and take up what already runs. Returns the end. */
   readonly connect = (): (() => void) => {
-    const repace = (): void => this.entries.forEach((entry) => entry.repace?.());
+    this.closed = false;
+    const onVisibility = (): void => {
+      this.repace();
+      if (document.visibilityState === "visible") this.resumeStopped();
+    };
+    const onOnline = (): void => this.resumeStopped();
     const stopListening = onSessionChange(() => this.reset());
-    document.addEventListener("visibilitychange", repace);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
     // Quietly: without the list, everything but the memory of earlier assessments works.
     this.firstHistory().catch(() => undefined);
     return () => {
       stopListening();
-      document.removeEventListener("visibilitychange", repace);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
       this.reset();
     };
   };
 
   private reset(): void {
+    this.closed = true;
     this.session.abort();
     this.session = new AbortController();
     for (const entry of this.entries) this.drop(entry);
     this.entries = [];
     this.notices = [];
+    this.failedUploads = new Set();
+    if (this.resumeTimer !== null) clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
     this.watching.clear();
     this.first = null;
     this.publish();
@@ -160,6 +193,7 @@ export class AssessmentTracker {
     onEntry: (key: number) => void,
     onTicket: () => void,
   ): Promise<string> {
+    if (this.closed) return Promise.reject(new DOMException("Aborted", "AbortError"));
     const { option, fileName, contentType, file } = submission;
     const entry = this.add({ option, fileName, running: true, tracked: true, phase: "uploading" });
     entry.cost = submission.currentMonthlyCost;
@@ -193,6 +227,8 @@ export class AssessmentTracker {
       if (!signal.aborted) {
         entry.live = null;
         entry.cost = null;
+        const { assessmentId } = entry.view;
+        if (assessmentId !== null) this.failedUploads = new Set([...this.failedUploads, assessmentId]);
         if (this.shown(entry)) {
           // Its page is open: from here on it is one that was not started.
           this.set(entry, { running: false, tracked: false });
@@ -216,6 +252,7 @@ export class AssessmentTracker {
     const entry = this.find(assessmentId) ?? this.add({ option, assessmentId });
     this.watching.set(assessmentId, (this.watching.get(assessmentId) ?? 0) + 1);
     this.withdraw(assessmentId);
+    entry.told = false;
     entry.repace?.();
     this.poll(entry);
     this.publish();
@@ -264,6 +301,32 @@ export class AssessmentTracker {
     if (entry !== undefined) this.poll(entry);
   }
 
+  /**
+   * Take up again what stopped without an end, if it can go on without the user. One that is not due
+   * yet follows when it is, so that no event is lost and none can cause a storm.
+   */
+  private resumeStopped(): void {
+    if (this.resumeTimer !== null) clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
+    const now = Date.now();
+    let resumed = 0;
+    let next = Infinity;
+    for (const entry of this.entries) {
+      const { phase, tracked, state } = entry.view;
+      if (!tracked || (phase !== "failed" && phase !== "timed_out")) continue;
+      if (entry.cost === null && state?.status !== "QUEUED") continue;
+      const left = entry.resumedAt + RESUME_INTERVAL_MS - now;
+      if (left > 0) {
+        next = Math.min(next, left);
+        continue;
+      }
+      entry.resumedAt = now;
+      this.poll(entry, resumed * FAST_INTERVAL_MS);
+      resumed += 1;
+    }
+    if (next < Infinity) this.resumeTimer = setTimeout(() => this.resumeStopped(), next);
+  }
+
   /** The assessment was deleted. */
   forget(assessmentId: string): void {
     const entry = this.find(assessmentId);
@@ -305,6 +368,7 @@ export class AssessmentTracker {
     const now = Date.now();
     const taken = { PENDING: 0, QUEUED: 0 };
     const added: Entry[] = [];
+    let resumed = 0;
     for (const row of rows) {
       const { assessmentId, fileName, status } = row;
       const known = this.find(assessmentId);
@@ -318,16 +382,19 @@ export class AssessmentTracker {
       }
       const left = (status === "PENDING" ? PENDING_MAX_AGE_MS : QUEUED_MAX_AGE_MS) - (now - Date.parse(row.createdAt));
       if (left <= 0 || taken[status] >= MAX_RESTORED) continue;
+      // The service cannot tell that the file never arrived.
+      if (status === "PENDING" && this.failedUploads.has(assessmentId)) continue;
       if (known !== undefined) {
         // Its page was opened by a link before the list arrived.
         if (!known.view.tracked && known.view.final === null) {
           this.set(known, { tracked: true });
           if (status === "PENDING") this.expireIn(known, left);
         }
-        if (status === "QUEUED" && known.view.phase === "needs_cost") {
-          // Started elsewhere.
+        if (status === "QUEUED" && known.live === null && known.view.final === null) {
+          // Started elsewhere, or the polling had stopped. The first answer takes old news back.
           this.set(known, { state: { status } });
-          this.poll(known);
+          this.poll(known, resumed * FAST_INTERVAL_MS);
+          resumed += 1;
         }
         continue;
       }
@@ -392,6 +459,7 @@ export class AssessmentTracker {
   private answered(entry: Entry, state: AssessmentState): void {
     // The poller stops right after this one: it asks for the cost.
     if (state.status === "PENDING" && entry.cost === null) return;
+    this.heard(entry);
     const known = entry.view.state;
     const waiting = state.status === "PENDING" || state.status === "QUEUED";
     if (known?.status === state.status && waiting) return;
@@ -409,6 +477,7 @@ export class AssessmentTracker {
     } else if (outcome.kind === "needs_cost") {
       this.set(entry, { phase: "needs_cost", running: false, state: { status: "PENDING" } });
       if (entry.view.tracked && entry.expiry === null) this.expireIn(entry, PENDING_MAX_AGE_MS);
+      if (wasRunning) this.tell(entry, "needs_cost");
     } else {
       this.set(entry, { phase: "timed_out", running: false });
       this.tell(entry, "slow");
@@ -426,6 +495,10 @@ export class AssessmentTracker {
     // One that is gone stays only until its page, which says so, is closed.
     this.set(entry, { phase: "failed", running: false, error, ...(gone && { tracked: false }) });
     if (wasRunning && !gone) this.tell(entry, "unknown");
+  }
+
+  private repace(): void {
+    this.entries.forEach((entry) => entry.repace?.());
   }
 
   /** The wait between two polls, worked out again whenever the page, the tab or the number changes. */
@@ -460,20 +533,30 @@ export class AssessmentTracker {
   }
 
   private pace(entry: Entry, ms: number): number {
-    const polling = this.entries.filter((other) => other.view.phase === "polling").length;
-    const own = this.shown(entry) ? ms : ms * Math.max(1, polling);
+    const own = this.shown(entry) ? ms : ms * Math.max(1, this.polling);
     return document.visibilityState === "hidden" ? Math.max(own, HIDDEN_INTERVAL_MS) : own;
   }
 
   /** News for a user who is on another page. */
-  private tell(entry: Entry, kind: "complete" | "incomplete" | "slow" | "unknown"): void {
+  private tell(entry: Entry, kind: NewsKind): void {
     const { assessmentId, fileName } = entry.view;
     if (this.shown(entry) || assessmentId === null) return;
+    const stopped = kind === "slow" || kind === "unknown";
+    if (stopped && entry.told) return; // taken up again by itself, in vain: no news
+    entry.told = stopped;
     this.withdraw(assessmentId);
     this.notify({ kind, assessmentId, fileName });
   }
 
-  /** Its page is open, or there is something newer to say. */
+  /** The service has said how it is: what was told before no longer holds. */
+  private heard(entry: Entry): void {
+    if (!entry.told) return;
+    entry.told = false;
+    if (entry.view.assessmentId !== null) this.withdraw(entry.view.assessmentId);
+    this.publish();
+  }
+
+  /** Its page is open, it is gone, or there is something newer to say. */
   private withdraw(assessmentId: string): void {
     this.notices = this.notices.filter((n) => n.kind === "upload_failed" || n.assessmentId !== assessmentId);
   }
@@ -500,7 +583,16 @@ export class AssessmentTracker {
       error: null,
       ...fields,
     };
-    const entry: Entry = { view, cost: null, live: null, before: view, repace: null, expiry: null };
+    const entry: Entry = {
+      view,
+      cost: null,
+      live: null,
+      before: view,
+      repace: null,
+      expiry: null,
+      resumedAt: -Infinity,
+      told: false,
+    };
     this.entries = [entry, ...this.entries];
     return entry;
   }
@@ -518,12 +610,19 @@ export class AssessmentTracker {
 
   private remove(entry: Entry): void {
     this.drop(entry);
+    if (entry.view.assessmentId !== null) this.withdraw(entry.view.assessmentId);
     this.entries = this.entries.filter((other) => other !== entry);
     this.publish();
   }
 
   private publish(): void {
-    this.snapshot = { assessments: this.entries.map((entry) => entry.view), notices: this.notices };
+    const { notices, failedUploads } = this;
+    this.snapshot = { assessments: this.entries.map((entry) => entry.view), notices, failedUploads };
+    const polling = this.entries.filter((entry) => entry.view.phase === "polling").length;
+    if (polling !== this.polling) {
+      this.polling = polling;
+      this.repace();
+    }
     for (const listener of this.listeners) listener();
   }
 }

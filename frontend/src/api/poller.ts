@@ -5,7 +5,8 @@
  * because the tag was missing), so the start call is repeated; it is idempotent on the server.
  * QUEUED means the worker has it, so the assessment is read until it settles. A 503, a 429 or a
  * network failure is retried a few times, after the Retry-After if there is one, then reported.
- * Polling backs off and stops after a bound. After an abort nothing is reported any more, not even
+ * Polling backs off and stops after a bound, which starts again when the scan is done and the
+ * assessment is queued. After an abort nothing is reported any more, not even
  * an answer that still arrives.
  */
 
@@ -17,6 +18,9 @@ export const FAST_INTERVAL_MS = 3_000;
 export const SLOW_INTERVAL_MS = 10_000;
 export const FAST_PHASE_MS = 60_000;
 export const MAX_POLL_MS = 20 * 60_000;
+/** One round counts for at most this much of the bound: a longer one means that the computer slept. */
+export const MAX_COUNTED_ROUND_MS = 60_000;
+/** Tries, the first one included. */
 export const MAX_CONSECUTIVE_UNAVAILABLE = 5;
 
 export type PollOutcome =
@@ -78,12 +82,17 @@ export async function pollAssessment(
   signal?: AbortSignal,
   deps: PollDeps = defaultDeps,
 ): Promise<PollOutcome> {
-  const began = deps.now();
+  let elapsed = 0;
+  let counted = deps.now();
+  let requeued = false;
   let last: AssessmentState | null = null;
   let unavailable = 0;
 
   for (;;) {
     checkAborted(signal);
+    const now = deps.now();
+    elapsed += Math.min(Math.max(now - counted, 0), MAX_COUNTED_ROUND_MS);
+    counted = now;
     const lastStatus: AssessmentState["status"] | null = last === null ? null : last.status;
     const startWith: string | null =
       lastStatus === null || lastStatus === "PENDING" ? currentMonthlyCost : null;
@@ -94,6 +103,11 @@ export async function pollAssessment(
           : await deps.get(config, assessmentId, signal);
       checkAborted(signal);
       unavailable = 0;
+      if (lastStatus === "PENDING" && state.status === "QUEUED" && !requeued) {
+        // The scan had its time; now the queue gets its own. Once: the worker can put it back.
+        requeued = true;
+        elapsed = 0;
+      }
       last = state;
       onState(state);
       if (isFinal(state)) {
@@ -117,7 +131,6 @@ export async function pollAssessment(
       continue;
     }
 
-    const elapsed = deps.now() - began;
     if (elapsed >= MAX_POLL_MS) return { kind: "timed_out" };
     await deps.sleep(elapsed < FAST_PHASE_MS ? FAST_INTERVAL_MS : SLOW_INTERVAL_MS, signal, "poll");
   }

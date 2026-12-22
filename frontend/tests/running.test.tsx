@@ -2,12 +2,15 @@
  * Assessments that go on while the user is elsewhere: the tracker (src/tracker), the Running label,
  * the panel and the finish notice, against a small fake of the backend and fake timers.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { clearSession, getSession, setSession } from "../src/auth/tokenStore";
 import { navigate, type Route } from "../src/router";
+import { PENDING_MAX_AGE_MS } from "../src/tracker/tracker";
 import { fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,6 +35,7 @@ let rows: unknown[];
 let listStatus: number;
 let created: number;
 let holdUpload: boolean;
+let offline: boolean;
 let uploads: Array<(status: number) => void>;
 let retryAfter: string;
 /** When set, API answers wait here until released, deaf to abort. */
@@ -47,6 +51,10 @@ function reply(assessmentId: string): Response {
 
 function backend(input: unknown, init?: RequestInit): Promise<Response> {
   const url = String(input);
+  if (offline) {
+    log.push("offline");
+    return Promise.reject(new TypeError("Failed to fetch"));
+  }
   if (url.startsWith(config.uploadOrigin)) {
     if (!holdUpload) return Promise.resolve(new Response(null, { status: 204 }));
     return new Promise((done) => uploads.push((status) => done(new Response(null, { status }))));
@@ -92,6 +100,7 @@ beforeEach(() => {
   listStatus = 200;
   created = 0;
   holdUpload = false;
+  offline = false;
   uploads = [];
   retryAfter = "7";
   held = null;
@@ -325,6 +334,27 @@ describe("one poller per assessment", () => {
     expect(calls("POST /1/start")).toBe(2);
   });
 
+  it("the pace follows the number of them at once", async () => {
+    await open();
+    for (const n of [1, 2, 3, 4]) {
+      server.set(id(n), "QUEUED");
+      await submit(`f${n}.csv`);
+      await go({ name: "upload" });
+    }
+    await pass(13_000); // all asked at 12 s: four of them, so not again before 24 s
+    expect(calls("GET /1")).toBe(1);
+    for (const n of [2, 3, 4]) {
+      server.set(id(n), "FAILED");
+      await show(n);
+      await pass(2_000);
+    }
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    // Alone when the last one ended, at 17 s: asked then, and again 3 s later.
+    log = [];
+    await pass(1_500);
+    expect(calls("GET /1")).toBe(1);
+  });
+
   it("hidden tab: slows down, and catches up when it is shown again", async () => {
     await open();
     await submit();
@@ -401,7 +431,7 @@ describe("how it ends", () => {
     await submit("second.csv");
     await go({ name: "upload" });
     server.set(id(1), 503);
-    await pass(3_000);
+    await pass(6_000);
     log = [];
     await pass(6_900);
     expect(calls("POST /1/start")).toBe(0);
@@ -489,6 +519,236 @@ describe("how it ends", () => {
   });
 });
 
+/** Offline until the poller gives up: five tries, 5 s apart. */
+async function outage(): Promise<void> {
+  offline = true;
+  await pass(30_000);
+  offline = false;
+  log = [];
+}
+const online = () => act(() => void window.dispatchEvent(new Event("online")));
+
+describe("a computer that slept, and a network that was away", () => {
+  it("a long sleep during the scan does not use up the time bound", async () => {
+    await open();
+    await submit();
+    await go({ name: "overview" });
+    vi.setSystemTime(Date.now() + 25 * 60_000);
+    server.set(id(1), "QUEUED");
+    await pass(3_000);
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    expect(news()).toBe("");
+    await pass(19 * 60_000);
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    server.set(id(1), "COMPLETED");
+    await pass(10_000);
+    expect(news()).toContain("Assessment complete");
+  });
+
+  it.each<[string, () => void]>([
+    ["online", online],
+    ["the tab is shown again", () => visibility("visible")],
+  ])("goes on when %s, with the cost it has, and takes the old news back", async (_, event) => {
+    await open();
+    await submit();
+    await go({ name: "overview" });
+    await outage();
+    expect(news()).toContain("could not be checked");
+    expect(runningIn()).toEqual([]);
+    event();
+    await pass();
+    expect(log).toEqual(["POST /1/start"]);
+    expect(bodies.at(-1)).toEqual({ current_monthly_cost: "12500.50" });
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    expect(news()).toBe("");
+  });
+
+  it("goes on after the time bound too, when the tab is shown again", async () => {
+    server.set(id(1), "QUEUED");
+    await open();
+    await submit();
+    await go({ name: "overview" });
+    await pass(21 * 60_000);
+    expect(news()).toContain("longer than expected");
+    visibility("visible");
+    await pass();
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    expect(news()).toBe("");
+  });
+
+  it("makes no storm: one after the other, and a failing one at most every 30 s, told once", async () => {
+    await open();
+    for (const n of [1, 2, 3]) {
+      server.set(id(n), "QUEUED");
+      await submit(`f${n}.csv`);
+      await go({ name: "upload" });
+    }
+    await pass(30_000);
+    await outage();
+    await outage();
+    for (const n of [1, 2, 3]) server.set(id(n), 500);
+    for (let i = 0; i < 5; i += 1) {
+      online();
+      visibility("visible");
+    }
+    await pass();
+    expect(log).toHaveLength(1);
+    await pass(6_000);
+    expect(log).toHaveLength(3);
+    act(() => get("button[aria-label=Dismiss]").click());
+    const told = news();
+    for (let i = 0; i < 5; i += 1) {
+      online();
+      await pass(1_000);
+    }
+    expect(log).toHaveLength(3);
+    await pass(40_000);
+    expect(log).toHaveLength(6);
+    expect(news()).toBe(told);
+  });
+
+  it("a fresh list that says it is queued brings it back", async () => {
+    await open();
+    await submit();
+    await go({ name: "overview" });
+    await outage();
+    server.set(id(1), "QUEUED");
+    rows = [row(1, "QUEUED", 60_000, "estate.csv")];
+    await go({ name: "history" });
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    expect(news()).toBe("");
+    await pass(10_000);
+    expect(log.length).toBeGreaterThan(1);
+  });
+
+  it("does not ask about one that waits for its cost, even if its page could not be loaded", async () => {
+    rows = [row(8, "PENDING", 60_000)];
+    server.set(id(8), 500);
+    await open();
+    await show(8);
+    await go({ name: "overview" });
+    log = [];
+    online();
+    await pass(60_000);
+    expect(log).toEqual([]);
+  });
+
+  it("does not take up again what is gone or was never started", async () => {
+    rows = [row(8, "PENDING", 60_000)];
+    server.set(id(1), 404);
+    await open();
+    await submit();
+    log = [];
+    online();
+    await pass(HOUR / 2);
+    expect(log).toEqual([]);
+  });
+});
+
+describe("an upload that failed", () => {
+  it("is not offered as one to start, and the history says what happened", async () => {
+    holdUpload = true;
+    await open();
+    await submit();
+    uploads[0]?.(403);
+    await pass();
+    expect(main()).toContain("could not be uploaded");
+    rows = [row(1, "PENDING", 0, "estate.csv")];
+    await go({ name: "history" });
+    expect(get(".history-status").textContent).toBe("Upload did not finish. Upload the file again.");
+    await show(1);
+    await go({ name: "upload" });
+    expect(panel()).toBe("");
+    // With its page open while a list arrives, neither.
+    await go({ name: "history" });
+    await show(1);
+    await go({ name: "overview" });
+    expect(panel()).toBe("");
+  });
+
+  it("is believed when the service says that it runs after all", async () => {
+    holdUpload = true;
+    await open();
+    await submit();
+    uploads[0]?.(403);
+    await pass();
+    server.set(id(1), "QUEUED");
+    rows = [row(1, "QUEUED", 0, "estate.csv")];
+    await go({ name: "history" });
+    expect(get(".history-status").textContent).toBe("In progress");
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+  });
+});
+
+it("one that the service puts back asks for its cost again", async () => {
+  rows = [row(7, "QUEUED", 60_000)];
+  server.set(id(7), "PENDING");
+  await open();
+  await pass(3_000);
+  expect(runningIn()).toEqual([]);
+  expect(news()).toMatch(/needs its monthly cost again.*old-7\.csv/);
+  expect(panel()).toContain("Not started");
+  await pass(HOUR); // expired: nothing is left to open
+  expect(panel()).toBe("");
+  expect(news()).toBe("");
+});
+
+it("drops one that was not started at the age at which the backend does", () => {
+  const dev = readFileSync(resolve(import.meta.dirname, "../../infra/envs/dev/main.tf"), "utf8");
+  const minutes = [...dev.matchAll(/^\s*pending_max_age_minutes\s*=\s*(\d+)\s*$/gm)].map((m) => Number(m[1]));
+  expect(minutes).toEqual([PENDING_MAX_AGE_MS / 60_000]);
+});
+
+describe("the focus on something that goes away", () => {
+  it("Open in the panel: to the main region", async () => {
+    server.set(id(1), "QUEUED");
+    await open();
+    await submit();
+    await go({ name: "upload" });
+    get(".running-panel a").focus();
+    server.set(id(1), "COMPLETED");
+    await pass(3_000);
+    expect(panel()).toBe("");
+    expect(document.activeElement).toBe(get("main"));
+  });
+
+  it("Open in the panel, which moves to the other list: stays with it", async () => {
+    server.set(id(1), "QUEUED");
+    await open();
+    await submit();
+    await go({ name: "upload" });
+    get(".running-panel a").focus();
+    server.set(id(1), 500);
+    await pass(3_000);
+    expect(panel()).toContain("could not be checked");
+    expect(document.activeElement).toBe(get(".running-panel a"));
+  });
+
+  it("a notice that is taken back: to the main region", async () => {
+    await open();
+    await submit();
+    await go({ name: "overview" });
+    await outage();
+    get(".app-notices a").focus();
+    online();
+    await pass();
+    expect(news()).toBe("");
+    expect(document.activeElement).toBe(get("main"));
+  });
+
+  it("elsewhere: is left alone", async () => {
+    server.set(id(1), "QUEUED");
+    await open();
+    await submit();
+    await go({ name: "upload" });
+    get(".running-panel a").focus();
+    get("#cost").focus();
+    server.set(id(1), "COMPLETED");
+    await pass(3_000);
+    expect(document.activeElement).toBe(get("#cost"));
+  });
+});
+
 describe("the end of the session", () => {
   it("401 in the background: back to sign-in, and nothing more is asked", async () => {
     await open();
@@ -544,6 +804,23 @@ describe("the end of the session", () => {
     await pass(HOUR);
     expect(log).toEqual([]);
     expect(panel()).toBe("");
+  });
+
+  it("a file still being checked when the session ends is never sent, least of all for the next user", async () => {
+    await open();
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    const files = [new File(["a,b\n"], "secret.csv", { type: "text/csv" })];
+    Object.defineProperty(event, "dataTransfer", { value: { files, types: ["Files"] } });
+    act(() => void get(".dropzone").dispatchEvent(event));
+    const cost = get<HTMLInputElement>("#cost");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "5");
+    act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
+    log = [];
+    press("Upload and assess");
+    act(() => signIn("d.e.f"));
+    await pass(10_000);
+    expect(log).toEqual(["GET "]);
+    expect(news()).toBe("");
   });
 
   it("another user directly after the first finds an empty form", async () => {

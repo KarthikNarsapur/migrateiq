@@ -26,9 +26,12 @@ const STATUS: Record<AssessmentState["status"], StatusView> = {
   EXPIRED: { text: "Expired before it finished", tone: "error", icon: ALERT },
 };
 
+/** The service lists it as not started: only this session knows that its file did not get there. */
+const UPLOAD_FAILED: StatusView = { text: "Upload did not finish. Upload the file again.", tone: "error", icon: ALERT };
+
 /** The tracker follows an assessment that the list, loaded once, may show in an earlier state. */
-function statusOf(row: HistoryRow, tracked: TrackedAssessment | undefined): StatusView {
-  const listed = STATUS[row.status];
+function statusOf(row: HistoryRow, tracked: TrackedAssessment | undefined, uploadFailed: boolean): StatusView {
+  const listed = uploadFailed && row.status === "PENDING" ? UPLOAD_FAILED : STATUS[row.status];
   if (tracked === undefined || (row.status !== "PENDING" && row.status !== "QUEUED")) return listed;
   if (tracked.final !== null) return STATUS[tracked.final];
   if (tracked.phase === "uploading") return { ...STATUS.QUEUED, text: "Uploading the file" };
@@ -50,8 +53,16 @@ function CellLabel({ children }: { readonly children: string }) {
   );
 }
 
-function Row({ row, tracked }: { readonly row: HistoryRow; readonly tracked: TrackedAssessment | undefined }) {
-  const status = statusOf(row, tracked);
+function Row({
+  row,
+  tracked,
+  uploadFailed,
+}: {
+  readonly row: HistoryRow;
+  readonly tracked: TrackedAssessment | undefined;
+  readonly uploadFailed: boolean;
+}) {
+  const status = statusOf(row, tracked, uploadFailed);
   // Two uploads can have the same file name.
   const createdId = `created-${row.assessmentId}`;
   return (
@@ -94,10 +105,12 @@ function Row({ row, tracked }: { readonly row: HistoryRow; readonly tracked: Tra
 export function HistoryScreen({
   tracker,
   assessments,
+  failedUploads,
   onNew,
 }: {
   readonly tracker: AssessmentTracker;
   readonly assessments: readonly TrackedAssessment[];
+  readonly failedUploads: ReadonlySet<string>;
   readonly onNew: () => void;
 }) {
   const [history, setHistory] = useState<History | null>(null);
@@ -230,6 +243,7 @@ export function HistoryScreen({
                   key={row.assessmentId}
                   row={row}
                   tracked={assessments.find((a) => a.assessmentId === row.assessmentId)}
+                  uploadFailed={failedUploads.has(row.assessmentId)}
                 />
               ))}
             </tbody>

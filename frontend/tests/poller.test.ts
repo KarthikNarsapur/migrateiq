@@ -122,6 +122,32 @@ describe("pollAssessment", () => {
     expect(clock.t).toBeGreaterThanOrEqual(MAX_POLL_MS);
   });
 
+  it("does not count a sleep of the computer, and gives the queue its own time", async () => {
+    const clock = { t: 0 };
+    let sleeps = 0;
+    const queue: AssessmentState[] = [{ status: "PENDING" }, { status: "PENDING" }, { status: "QUEUED" }];
+    const d = {
+      ...deps(queue, [], clock),
+      get: vi.fn(async (): Promise<AssessmentState> => ({ status: "QUEUED" })),
+      sleep: async (ms: number) => {
+        sleeps += 1;
+        clock.t += sleeps === 1 || sleeps === 5 ? 25 * 60_000 : ms;
+      },
+    };
+    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    // Two sleeps, and nearly the whole bound awake after the start.
+    expect(clock.t).toBeGreaterThan(2 * 25 * 60_000 + MAX_POLL_MS - 3 * 60_000);
+  });
+
+  it("restarts the bound for the queue once only", async () => {
+    const clock = { t: 0 };
+    let n = 0;
+    const answer = async (): Promise<AssessmentState> => ({ status: (n += 1) % 2 === 0 ? "QUEUED" : "PENDING" });
+    const d = { ...deps([], [], clock), start: vi.fn(answer), get: vi.fn(answer) };
+    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    expect(clock.t).toBeLessThan(MAX_POLL_MS + 60_000);
+  });
+
   it("stops when aborted", async () => {
     const controller = new AbortController();
     controller.abort();

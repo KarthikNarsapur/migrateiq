@@ -1,5 +1,6 @@
 /** What runs, and what waits for the user, at the top of the pages that start an assessment. */
 
+import { useEffect, useRef } from "react";
 import { AlertIcon, ClockIcon } from "../landing/icons";
 import { RouteLink } from "../shell/RouteLink";
 import { runningText, waitingText } from "../tracker/progress";
@@ -45,9 +46,26 @@ export function RunningPanel({
     { id: "running", title: "Running now", items: mine.filter((a) => a.running) },
     { id: "waiting", title: "Waiting for you", items: mine.filter((a) => !a.running) },
   ].filter(({ items }) => items.length > 0);
+  // The link with the focus. React reports no blur for an element that it takes away itself.
+  const panel = useRef<HTMLDivElement>(null);
+  const focused = useRef<string | null>(null);
+  // It moved to the other list, as a new element. If it is gone, the shell takes care of the focus.
+  useEffect(() => {
+    if (focused.current === null || document.activeElement !== document.body) return;
+    const links = [...(panel.current?.querySelectorAll("a") ?? [])];
+    links.find((link) => link.getAttribute("href") === focused.current)?.focus();
+  });
   if (groups.length === 0) return null;
   return (
-    <div className="lp-card running-panel">
+    <div
+      ref={panel}
+      className="lp-card running-panel"
+      onFocus={(event) => (focused.current = event.target.getAttribute("href"))}
+      onBlur={(event) => {
+        // Still the active element: only the window lost the focus.
+        if (document.activeElement !== event.target) focused.current = null;
+      }}
+    >
       {groups.map(({ id, title, items }) => (
         <section key={id} aria-labelledby={`${id}-heading`}>
           <h2 id={`${id}-heading`}>{title}</h2>

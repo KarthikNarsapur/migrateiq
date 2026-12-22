@@ -104,6 +104,16 @@ export function AppShell({ route, email, onSignOut, running, notices, onNoticeDo
     main.current?.focus({ preventScroll: true });
   }, [path]);
 
+  // What had the focus in the page went away by itself, such as the link to an assessment that has
+  // just ended: go on from the main region, not from the top of the document. Runs after the pages'
+  // own effects, which may know better. React reports no blur for an element that it takes away.
+  const focused = useRef<Element | null>(null);
+  useEffect(() => {
+    if (focused.current === null || focused.current.isConnected) return;
+    focused.current = null;
+    if (document.activeElement === document.body) main.current?.focus({ preventScroll: true });
+  });
+
   // A file dropped anywhere but the drop zone would make the browser open it: the app would be
   // left, and the session, which is in memory only, lost. Dragged text still drops as usual.
   useEffect(() => {
@@ -176,7 +186,17 @@ export function AppShell({ route, email, onSignOut, running, notices, onNoticeDo
           {compact && account}
         </div>
 
-        <main id="main" ref={main} tabIndex={-1} inert={open}>
+        <main
+          id="main"
+          ref={main}
+          tabIndex={-1}
+          inert={open}
+          onFocus={(event) => (focused.current = event.target)}
+          onBlur={(event) => {
+            // Still the active element: only the window lost the focus.
+            if (document.activeElement !== event.target) focused.current = null;
+          }}
+        >
           <ShellNotices
             notices={shownNotices}
             onOpen={(event, assessmentId) => {

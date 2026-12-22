@@ -18,11 +18,12 @@ const TEXT: Record<AssessmentNotice["kind"], string> = {
   complete: "Assessment complete",
   incomplete: "Assessment did not complete",
   slow: "Assessment is taking longer than expected",
+  needs_cost: "Assessment needs its monthly cost again",
   unknown: "The progress of an assessment could not be checked",
 };
 
 function icon(kind: TrackerNotice["kind"]) {
-  return kind === "complete" ? <CheckIcon /> : kind === "slow" ? <ClockIcon /> : <AlertIcon />;
+  return kind === "complete" ? <CheckIcon /> : kind === "slow" || kind === "needs_cost" ? <ClockIcon /> : <AlertIcon />;
 }
 
 export function ShellNotices({
