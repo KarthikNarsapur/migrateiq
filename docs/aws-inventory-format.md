@@ -32,7 +32,8 @@ Over a limit, the collector stops with a clear message. It never cuts a list sil
 
 `region` (code), `unread` (list of the parts that could not be read there: any of `servers`, `disks`, `cpu`,
 `memory`, `databases`, `buckets`, `commitments`; empty when all were read). A Region appears once, and every
-enabled Region appears. A `region` in the lists below must be one of these, except for buckets.
+enabled Region appears. Savings Plans belong to the whole account: if they cannot be read, every Region lists
+`commitments`. A `region` in the lists below must be one of these, except for buckets.
 
 ## `servers[]` (EC2 instances that are not terminated)
 
@@ -87,7 +88,7 @@ missing from `servers`).
 
 `kind` (`savings_plan`, `reserved_server`, `reserved_database`), `region` (or null), `description` (Savings
 Plan type, or instance type or database class), `product` (platform or engine, or null), `count` (integer or null),
-`hourly_commitment` (decimal string or null), `payment` (text), `ends_at` (time or null). Active ones only.
+`hourly_commitment` (decimal string for a Savings Plan, null for the reserved kinds), `payment` (text), `ends_at` (time or null). Active ones only.
 
 ## `cost`
 
@@ -98,11 +99,13 @@ Plan type, or instance type or database class), `product` (platform or engine, o
 | `currency` | `USD`, or null unless `available` |
 | `lines` | List, at most 20,000 |
 | `adjustments` | List, at most 50 |
+| `servers_by_payment` | List, at most 5,000 |
 
 - A **line** is `region` (as Cost Explorer gives it, such as `ap-south-1`, `global`, `NoRegion`), `service`,
   `usage_type`, `amortized` (decimal string), `net_amortized` (decimal string or null) and `usage` (decimal string).
-  Lines cover usage and commitment fees, **not** credits, refunds or taxes.
-- An **adjustment** is `type` (the Cost Explorer record type, such as `Credit`) and `amount` (decimal string).
+  Lines cover usage and commitment fees, **not** credits, refunds, taxes or separate discount records.
+- An **adjustment** is `type` (the Cost Explorer record type, such as `Credit`) and `amount` (decimal string): every record
+  type that is not in the lines. Discounts listed here are already inside `net_amortized`, so never subtract them again.
 - `servers_by_payment`: list, at most 5,000, of `region`, `usage_type`, `operation`, `purchase` (the Cost
   Explorer purchase type), `amortized`, `usage`. EC2 instance hours only. These are parts of the lines, not extra cost.
 
@@ -110,4 +113,5 @@ Plan type, or instance type or database class), `product` (platform or engine, o
 
 No account IDs, ARNs, IP addresses, user names, environment variables, user data or tags other than `Name`.
 The collector replaces its own account ID, and any other 12-digit number that stands alone, with `ACCOUNT` in
-every text. The reader does not trust that: it does the same again.
+every text field, never in number or decimal fields. Two bucket names can become equal that way, so the reader does
+not require unique bucket names. The reader does not trust the redaction: it does the same again.
