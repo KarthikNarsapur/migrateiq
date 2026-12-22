@@ -285,9 +285,9 @@ describe("menu on small screens", () => {
 
 describe("the options that are not available yet", () => {
   const PLANNED = [
-    ["AWS to AWS", "/aws-to-aws", "an existing AWS environment"],
-    ["Azure to AWS", "/azure-to-aws", "Microsoft Azure"],
-    ["GCP to AWS", "/gcp-to-aws", "Google Cloud"],
+    ["AWS to AWS", "/aws-to-aws", "existing AWS"],
+    ["Azure to AWS", "/azure-to-aws", "existing Azure"],
+    ["GCP to AWS", "/gcp-to-aws", "existing Google Cloud"],
   ] as const;
 
   it.each(PLANNED)("%s: its name opens its own page and list, and only it is current", (label, path, source) => {
@@ -296,11 +296,11 @@ describe("the options that are not available yet", () => {
     expect(window.location.pathname).toBe(path);
     expect(h1(view)).toBe(label);
     const main = get(view, "main");
-    for (const text of ["Coming soon", `moving from ${source} to AWS`, "No assessment can be started here"]) {
+    for (const text of ["Coming soon", `will turn an inventory of your ${source} servers into an AWS migration plan`, "No assessment can be started here"]) {
       expect(main.textContent).toContain(text);
     }
-    expect(main.textContent).not.toContain("From inventory to plan");
     expect(main.querySelector("button, input, form")).toBeNull();
+    expect([...main.querySelectorAll(".app-content a")].map((a) => a.getAttribute("href"))).toEqual(["/"]);
     expect(current(view)).toEqual([[label, "page"]]);
     expect(expanded(view)).toContain(label);
     expect(document.activeElement).toBe(main);
@@ -308,6 +308,40 @@ describe("the options that are not available yet", () => {
     act(() => get<HTMLAnchorElement>(main, 'a[href="/"]').click());
     expect(h1(view)).toBe("On-Prem to AWS");
     expect(current(view)).toEqual([["On-Prem to AWS", "page"]]);
+  });
+
+  it.each(PLANNED)("%s: has the on-prem steps and outcomes, as plans only", (_label, path) => {
+    const overview = render();
+    const titles = (view: HTMLElement) => [...view.querySelectorAll(".overview-steps h3")].map((h) => h.textContent);
+    const outcomes = (view: HTMLElement) =>
+      [...view.querySelectorAll("[aria-labelledby=get-heading] .side-list h3")].map((h) => h.textContent);
+    const onPrem = [titles(overview), outcomes(overview)];
+    expect(onPrem.map((list) => list.length)).toEqual([4, 4]);
+    act(() => link(overview, path).click());
+    const main = get(overview, "main");
+    expect([titles(overview), outcomes(overview)]).toEqual(onPrem);
+    expect([...main.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
+      "Not available yet",
+      "From inventory to plan",
+      "What you will supply",
+      "What you will get",
+    ]);
+    for (const step of main.querySelectorAll(".overview-steps p")) expect(step.textContent).toContain(" will ");
+    expect(main.textContent).toContain("The inventory format, and the tool that exports it, are not decided yet.");
+  });
+
+  it.each(PLANNED)("%s: claims nothing that is only true of on-prem, or not decided", (label, path, source) => {
+    const main = get(render(path), "main");
+    const copy = main.textContent ?? "";
+    expect(copy).not.toMatch(/RVTools|vCenter|VMware|vInfo|\.xlsx|CSV|PDF|MiB|5,000|Mumbai|utilisation|History|20\d\d/i);
+    expect(regionsNamed(main)).toEqual([]);
+    for (const column of CSV_COLUMNS.filter((name) => name.includes("_"))) expect(copy).not.toContain(column);
+    for (const [other, , theirs] of PLANNED) {
+      if (other === label) continue;
+      expect(copy).not.toContain(other);
+      expect(copy).not.toContain(`your ${theirs} servers`);
+    }
+    expect(copy).toContain(`your ${source} servers`);
   });
 
   it.each(PLANNED)("%s: opened by its address, only its own list is open", (label, path) => {

@@ -467,6 +467,17 @@ describe("starting one that was not started", () => {
     expect(document.activeElement).toBe(get(view, ".status-card"));
   });
 
+  it("does so too when the window went to the background with the focus in the form", async () => {
+    const view = await openPending();
+    const field = get(view, "#resume-cost");
+    // Another window comes to the front: the field gets a blur but stays the active element.
+    act(() => void field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(document.activeElement).toBe(field);
+    act(() => get<HTMLFormElement>(view, ".resume-form").requestSubmit());
+    await wait();
+    expect(document.activeElement).toBe(get(view, ".status-card"));
+  });
+
   it("leaves the focus alone when it is not in the cost form", async () => {
     const view = await openPending();
     button(view, "New assessment").focus();

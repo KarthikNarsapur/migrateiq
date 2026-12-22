@@ -77,8 +77,10 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   `route` is `null` is plain text marked "Coming soon". To turn one on, add its route to
   `router.ts`, set it on the entry and add its name to the option's `routes`.
 - Each option's name is a link that opens its page and its list; the chevron beside it only opens
-  and closes the list. AWS, Azure and GCP to AWS share `components/PlannedScreen.tsx`, which must not
-  describe inputs, steps or results: none are decided.
+  and closes the list. AWS, Azure and GCP to AWS share `components/PlannedScreen.tsx`: the
+  overview's steps and outcomes in planned wording (`planned` beside each text in
+  `OverviewScreen.tsx`), and that the option is not available. The inventory format and export tool
+  are not decided, so it must not name any.
 - "On-Prem to AWS" itself opens the overview (`components/OverviewScreen.tsx`) and its list. Its copy
   must stay true of the backend: tests tie the limits, CSV columns and region to the backend's.
 - What a user leaves behind is kept in memory by `SignedInApp` (`src/App.tsx`), which exists only
