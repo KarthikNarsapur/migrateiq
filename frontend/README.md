@@ -13,7 +13,7 @@ npm run build    # tsc + vite build -> dist/
 
 ## Screens and API contract
 
-Sign in -> upload -> start -> status polling -> results -> report download. The contract is the
+Sign in -> overview -> upload -> start -> status polling -> results -> report download. The contract is the
 backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 
 | Step | Call | Notes |
@@ -29,6 +29,16 @@ generic messages with the correlation ID only (rule 7). The API exposes `X-Corre
 `Retry-After` to the browser (`Access-Control-Expose-Headers`, in the Lambda responses and the
 API Gateway error responses). React escapes all text; there is no
 `dangerouslySetInnerHTML`, `innerHTML` or inline style (ESLint and a static test enforce this).
+
+| Path | Screen |
+|------|--------|
+| `/` | Overview of On-Prem to AWS (signed in) or the landing page (signed out) |
+| `/on-prem/new` | Upload an inventory; also where a deletion leads |
+| `/assessments/<uuid>` | One assessment: status, then results |
+| `/auth/callback` | Sign-in redirect, handled before the app renders |
+
+Any other path shows the overview (`src/router.ts`). Sign-in returns to `/` or an assessment only
+(`RETURN_PATH` in `src/auth/oauth.ts`), so signing in from `/on-prem/new` ends on the overview.
 
 ## Landing page
 
@@ -58,9 +68,14 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 
 `src/shell/AppShell.tsx` frames every signed-in screen: top bar, sidebar menu and main region.
 
-- The menu is the typed list in `src/shell/navigation.tsx`. The first item, "On-Prem to AWS
-  Migration", covers the start page (`/`) and the assessment pages. Add an area by adding an item;
-  list only areas that exist.
+- The menu (`src/shell/MainNav.tsx`) shows the four options in `src/shell/navigation.tsx`: On-Prem,
+  AWS, Azure and GCP to AWS, each a disclosure with "New assessment" and "History". An entry whose
+  `route` is `null` is plain text marked "Coming soon". To turn one on, add its route to
+  `router.ts`, set it on the entry and add its name to the option's `routes`.
+- "On-Prem to AWS" itself opens the overview (`components/OverviewScreen.tsx`) and its list. Its copy
+  must stay true of the backend: tests tie the limits, CSV columns and region to the backend's.
+- The option that holds the current page starts open. Narrowed to icons, the lists are closed and
+  choosing an option widens the sidebar.
 - From 60rem the sidebar is always shown and the menu button narrows it to icons. Below that it is
   a modal drawer (focus moves in and back, the rest is `inert`, Escape, the scrim and navigation
   close it). Both states are in memory only.
@@ -69,14 +84,14 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   the frame and `components/screens.css` the screens. `App.tsx` imports the four files in cascade
   order; do not import them elsewhere in another order.
 - A dropped file only becomes the chosen file; submitting runs the same `upload/guard.ts` checks as
-  for a picked one. The start page takes its size limits from `guard.ts`, and a test keeps the
+  for a picked one. The upload screen takes its size limits from `guard.ts`, and a test keeps the
   server limit equal to the parser's `MAX_ROWS`.
 - The shell stops a file dropped outside the drop zone from opening in the tab, which would end the
   in-memory session.
 - Amounts and counts get thousands separators from the digits of the API's decimal strings
   (`components/format.ts`), never through a floating-point number.
-- There is no list-assessments API, so the app shows no history: an assessment is reachable only by
-  its URL.
+- There is no list-assessments API, so History is "Coming soon": an assessment is reachable
+  only by its URL.
 
 ## Sign-in (CLAUDE.md rule 1)
 

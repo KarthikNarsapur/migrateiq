@@ -61,6 +61,14 @@
 .app-nav {
   position: sticky;
   top: calc(var(--mq-topbar-height) + var(--mq-space-4));
+  /* Every list open on a short screen: the menu scrolls by itself. */
+  max-height: calc(100vh - var(--mq-topbar-height) - 2 * var(--mq-space-4));
+  overflow-y: auto;
+}
+
+/* Inside the row: a scrolling menu would cut an outer ring. */
+.app-nav :focus-visible {
+  outline-offset: calc(-1 * var(--mq-focus-width));
 }
 
 .app-nav ul {
@@ -68,7 +76,32 @@
   gap: var(--mq-space-1);
 }
 
-.app-nav-link {
+.app-nav ul[hidden] {
+  display: none;
+}
+
+.app-nav .app-nav-entries {
+  margin-top: var(--mq-space-1);
+}
+
+.app-nav-row {
+  display: flex;
+}
+
+.app-nav-row > .app-nav-link {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-nav button {
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.app-nav .app-nav-link,
+.app-nav-toggle {
   position: relative;
   display: flex;
   align-items: center;
@@ -80,20 +113,72 @@
   font-size: var(--mq-font-size-sm);
   font-weight: var(--mq-font-weight-medium);
   line-height: var(--mq-line-height-snug);
+  text-align: left;
   text-decoration: none;
   transition: background-color var(--mq-duration-fast) var(--mq-easing);
 }
 
-.app-nav-link:hover {
+.app-nav button.app-nav-link {
+  width: 100%;
+}
+
+.app-nav .app-nav-toggle {
+  flex: none;
+  justify-content: center;
+  width: var(--mq-touch-target);
+  padding: 0;
+}
+
+.app-nav-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-nav-chevron {
+  color: var(--mq-color-text-muted);
+  transition: transform var(--mq-duration-fast) var(--mq-easing);
+}
+
+[aria-expanded="true"] > .app-nav-chevron {
+  transform: rotate(180deg);
+}
+
+/* Entries line up with the option's name: its padding, the icon and the gap. */
+.app-nav-entries .app-nav-link {
+  padding-left: calc(2 * var(--mq-space-3) + 1.375rem);
+  font-weight: var(--mq-font-weight-regular);
+}
+
+.app-nav-entries .app-nav-link[aria-current] {
+  font-weight: var(--mq-font-weight-medium);
+}
+
+/* Not available yet: plain text, said in words, with no hover or pointer. */
+.app-nav .app-nav-soon {
+  flex-wrap: wrap;
+  gap: var(--mq-space-1) var(--mq-space-2);
+  justify-content: space-between;
+  color: var(--mq-color-text-muted);
+}
+
+.app-nav-badge {
+  padding: 0.125rem var(--mq-space-2);
+  border: var(--mq-border-width) solid var(--mq-color-border);
+  border-radius: var(--mq-radius-pill);
+  font-size: var(--mq-font-size-xs);
+  white-space: nowrap;
+}
+
+.app-nav :is(a, button):hover {
   background: var(--mq-color-surface-alt);
 }
 
-.app-nav-link[aria-current="page"] {
+.app-nav a[aria-current] {
   background: var(--mq-color-primary-soft);
   color: var(--mq-color-link);
 }
 
-.app-nav-link[aria-current="page"]::before {
+.app-nav a[aria-current]::before {
   content: "";
   position: absolute;
   inset: var(--mq-space-2) auto var(--mq-space-2) 0;
@@ -172,7 +257,7 @@
     position: fixed;
     inset: 0 auto 0 0;
     z-index: 60;
-    width: min(20rem, 88vw);
+    width: min(20rem, 92vw);
     overflow-y: auto;
     padding: var(--mq-space-2) var(--mq-space-3) var(--mq-space-4);
     border-right: 0;
@@ -189,6 +274,8 @@
 
   .app-nav {
     position: static;
+    max-height: none;
+    overflow: visible;
   }
 
   .app-drawer-head {

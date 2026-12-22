@@ -120,6 +120,56 @@
   font-size: var(--mq-font-size-lg);
 }
 
+.start-hero .lp-btn {
+  margin-top: var(--mq-space-5);
+}
+
+.app-shell .btn-on-band {
+  background: var(--mq-color-on-band);
+  border-color: var(--mq-color-on-band);
+  color: var(--mq-brand-navy);
+  box-shadow: var(--mq-shadow-button);
+}
+
+.app-shell .start-hero :focus-visible {
+  outline-color: var(--mq-color-focus-on-dark);
+}
+
+/* Overview */
+.overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-5);
+}
+
+@media (min-width: 72rem) {
+  .overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.overview-csv,
+.overview-scope {
+  margin-top: var(--mq-space-5);
+  padding-top: var(--mq-space-5);
+  border-top: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.column-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mq-space-2);
+  margin-block: var(--mq-space-3) var(--mq-space-4);
+}
+
+.column-list code {
+  display: block;
+  padding: 0.125rem var(--mq-space-2);
+  border: var(--mq-border-width) solid var(--mq-color-border);
+  border-radius: var(--mq-radius-sm);
+  background: var(--mq-color-surface-alt);
+}
+
 .start-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -430,6 +480,23 @@
 @media (min-width: 64rem) {
   .start-steps ol {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* The overview has four steps, not three. */
+@media (min-width: 48rem) {
+  .overview-steps ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 80rem) {
+  .overview-steps ol {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .overview-steps li {
+    flex-direction: column;
   }
 }
 

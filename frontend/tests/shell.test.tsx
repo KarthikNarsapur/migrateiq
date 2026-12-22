@@ -1,4 +1,4 @@
-/** The signed-in frame (src/shell) and the start page: menu, drawer, sign out, drop zone. */
+/** The signed-in frame (src/shell) and the upload screen: drawer, sign out, drop zone. Menu: nav.test.tsx. */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "react";
@@ -15,12 +15,12 @@ import { signOut } from "../src/auth/oauth";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { MAX_SERVERS } from "../src/components/UploadScreen";
 import { resetThemeChoice } from "../src/landing/theme";
-import { NAV_ITEMS } from "../src/shell/navigation";
 import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
+const UPLOAD = "/on-prem/new";
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 
@@ -79,37 +79,28 @@ afterEach(() => {
 });
 
 describe("sidebar menu", () => {
-  it("has On-Prem to AWS Migration as its first and only item", () => {
-    const view = render();
-    const links = [...view.querySelectorAll("nav[aria-label=Main] a")];
-    expect(links.map((a) => a.textContent)).toEqual(["On-Prem to AWS Migration"]);
-    expect(NAV_ITEMS[0]?.label).toBe("On-Prem to AWS Migration");
-    expect(links[0]?.getAttribute("href")).toBe("/");
-  });
-
-  it.each(["/", `/assessments/${ID}`])("marks the item current on %s, with one h1 and one main", (path) => {
+  it.each(["/", UPLOAD, `/assessments/${ID}`])("frames %s with one h1 and one main", (path) => {
     vi.spyOn(window, "fetch").mockReturnValue(new Promise(() => undefined));
     const view = render({ path });
-    expect(firstItem(view).getAttribute("aria-current")).toBe("page");
     expect(view.querySelectorAll("h1")).toHaveLength(1);
     expect(view.querySelectorAll("main")).toHaveLength(1);
     expect(get(view, "a.skip-link").getAttribute("href")).toBe("#main");
     expect(view.querySelector("main#main")).not.toBeNull();
   });
 
-  it("goes back to the start page from an assessment and moves the focus to the main region", () => {
+  it("goes to the overview from an assessment and moves the focus to the main region", () => {
     vi.spyOn(window, "fetch").mockReturnValue(new Promise(() => undefined));
     const view = render({ path: `/assessments/${ID}` });
     act(() => firstItem(view).click());
     expect(window.location.pathname).toBe("/");
-    expect(view.querySelector("input[type=file]")).not.toBeNull();
+    expect(get(view, "h1").textContent).toBe("On-Prem to AWS");
     expect(document.activeElement).toBe(get(view, "main"));
   });
 
   it("is absent when signed out, and goes away with the session", () => {
     const view = render({ signedIn: false });
     expect(view.querySelector("#app-sidebar")).toBeNull();
-    expect(view.textContent).not.toContain("On-Prem to AWS Migration");
+    expect(view.textContent).not.toContain("On-Prem to AWS");
     act(() => setSession({ idToken: "a.b.c", expiresAt: Date.now() / 1000 + 1800, email: null }));
     expect(view.querySelector("#app-sidebar")).not.toBeNull();
     act(() => clearSession());
@@ -121,7 +112,7 @@ describe("sidebar menu", () => {
     expect(menuButton(view).getAttribute("aria-expanded")).toBe("true");
     act(() => menuButton(view).click());
     expect(menuButton(view).getAttribute("aria-expanded")).toBe("false");
-    expect(firstItem(view).textContent).toBe("On-Prem to AWS Migration");
+    expect(firstItem(view).textContent).toBe("On-Prem to AWS");
     expect(sidebar(view).hasAttribute("inert")).toBe(false);
     expect(sidebar(view).getAttribute("role")).toBeNull();
   });
@@ -136,7 +127,7 @@ function drag(name: "dragover" | "drop", types: string[], target: Element): bool
 }
 
 describe("a file dropped outside the drop zone", () => {
-  it.each(["/", `/assessments/${ID}`])("cannot navigate away from %s, and text still drops", (path) => {
+  it.each(["/", UPLOAD, `/assessments/${ID}`])("cannot navigate away from %s, and text still drops", (path) => {
     vi.spyOn(window, "fetch").mockReturnValue(new Promise(() => undefined));
     render({ path });
     for (const name of ["dragover", "drop"] as const) {
@@ -282,7 +273,7 @@ describe("drawer on small screens", () => {
   });
 });
 
-describe("start page", () => {
+describe("upload screen", () => {
   function drop(view: HTMLElement, files: File[]): void {
     const event = new Event("drop", { bubbles: true, cancelable: true });
     Object.defineProperty(event, "dataTransfer", { value: { files, types: ["Files"] } });
@@ -304,7 +295,7 @@ describe("start page", () => {
   }
 
   it("shows a dropped file, and removes it", () => {
-    const view = render();
+    const view = render({ path: UPLOAD });
     drop(view, [new File(["a,b\n"], "estate.csv", { type: "text/csv" })]);
     expect(get(view, ".chosen-file").textContent).toContain("estate.csv");
     expect(get(view, ".chosen-file").textContent).toContain("4 bytes");
@@ -315,7 +306,7 @@ describe("start page", () => {
 
   it("checks a dropped file with the same guard as a picked one, before any request", async () => {
     const fetchMock = vi.spyOn(window, "fetch");
-    const view = render();
+    const view = render({ path: UPLOAD });
     // The name says .xlsx, the content is not a zip archive: only checkFile's byte check sees it.
     drop(view, [new File(["not a zip"], "estate.xlsx")]);
     setCost(view, "12500");
@@ -326,14 +317,14 @@ describe("start page", () => {
   });
 
   it("refuses several files at once", () => {
-    const view = render();
+    const view = render({ path: UPLOAD });
     drop(view, [new File(["a"], "a.csv"), new File(["b"], "b.csv")]);
     expect(get(view, "[role=alert]").textContent).toContain("one file at a time");
     expect(view.querySelector(".chosen-file")).toBeNull();
   });
 
   it("highlights the drop zone for files only", () => {
-    const view = render();
+    const view = render({ path: UPLOAD });
     act(() => void drag("dragover", ["text/plain"], get(view, ".dropzone")));
     expect(view.querySelector(".dropzone-over")).toBeNull();
     act(() => void drag("dragover", ["Files"], get(view, ".dropzone")));
@@ -341,17 +332,17 @@ describe("start page", () => {
   });
 
   it("names only the region of the backend price snapshot", () => {
-    expect(regionsNamed(render())).toEqual([priceSnapshotRegion()]);
+    expect(regionsNamed(render({ path: UPLOAD }))).toEqual([priceSnapshotRegion()]);
   });
 
   it("does not promise an instance type for every server", () => {
-    const view = render();
+    const view = render({ path: UPLOAD });
     expect(view.textContent).toContain("matched to an EC2 instance type where one fits");
     expect(view.textContent).toContain("Servers that cannot be sized are listed");
   });
 
   it("puts a refused cost next to its field, with the focus on it", async () => {
-    const view = render();
+    const view = render({ path: UPLOAD });
     drop(view, [new File(["a,b\n"], "estate.csv", { type: "text/csv" })]);
     setCost(view, "12,500");
     await submit(view);
@@ -367,6 +358,6 @@ describe("start page", () => {
       "utf8",
     );
     expect(Number(/^MAX_ROWS = (\d+)$/m.exec(parser)?.[1])).toBe(MAX_SERVERS);
-    expect(render().textContent).toContain("Up to 5,000 servers");
+    expect(render({ path: UPLOAD }).textContent).toContain("Up to 5,000 servers");
   });
 });

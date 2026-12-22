@@ -29,8 +29,8 @@ const PHASE_TEXT: Record<Phase, string> = {
 };
 
 const MIB = 1024 * 1024;
-const XLSX_LIMIT = `${MAX_XLSX_BYTES / MIB} MiB`;
-const CSV_LIMIT = `${MAX_CSV_BYTES / MIB} MiB`;
+export const XLSX_LIMIT = `${MAX_XLSX_BYTES / MIB} MiB`;
+export const CSV_LIMIT = `${MAX_CSV_BYTES / MIB} MiB`;
 /** For display: the parser's MAX_ROWS (backend core/inventory.py). A test keeps them equal. */
 export const MAX_SERVERS = 5000;
 

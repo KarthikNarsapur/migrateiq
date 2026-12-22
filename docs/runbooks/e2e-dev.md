@@ -203,7 +203,7 @@ the page.
    Record it (`docs/self-signup.md`, "Code entry error seen on the classic pages").
 4. Sign in. Cognito asks you to set up an authenticator app: scan the QR code with your app, enter
    the 6-digit code. **Do not screenshot the QR code or the secret.**
-5. You return to `<app-url>`, signed in, on the upload screen.
+5. You return to `<app-url>`, signed in, on the On-Prem to AWS overview.
 6. Sign out, then sign in again: this time Cognito asks for the password and then a TOTP code.
    Enter a wrong code once: it is refused. Then enter the right code.
 7. Repeat steps 2 to 5 for `<test-user-b>` (a different email address) in a **different** private
@@ -270,7 +270,7 @@ environment`). An RVTools `.xlsx` export with made-up data can be used as well; 
 
 Actions:
 
-1. On the upload screen choose the sample file and enter a current monthly cost of `5000.00`.
+1. Choose "Start a new assessment", then on the upload screen choose the sample file and enter a current monthly cost of `5000.00`.
 2. Submit. The app requests the upload form, posts the file to S3, then calls start and polls.
 3. Note the assessment ID from the address bar (`<app-url>/assessments/<assessment-a-id>`).
 4. Repeat 1 to 3 with the same file and a monthly cost of `1.00` (a deliberately low figure: it

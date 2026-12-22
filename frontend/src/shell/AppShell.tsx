@@ -7,14 +7,14 @@
  * back. All of this state is in memory only.
  */
 
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BrandLogo } from "../landing/BrandLogo";
 import { CloseIcon, MenuIcon, SignOutIcon } from "../landing/icons";
 import { useTheme } from "../landing/theme";
 import { ThemeToggle } from "../landing/ThemeToggle";
-import { navigate, pathFor, type Route } from "../router";
+import { pathFor, type Route } from "../router";
 import { carriesFiles } from "./fileDrag";
-import { NAV_ITEMS, type NavItem } from "./navigation";
+import { MainNav } from "./MainNav";
 import { useCompact } from "./useCompact";
 import "../landing/fonts";
 
@@ -108,14 +108,6 @@ export function AppShell({ route, email, onSignOut, children }: AppShellProps) {
     };
   }, []);
 
-  function follow(event: MouseEvent<HTMLAnchorElement>, item: NavItem): void {
-    // Leave new-tab and new-window clicks to the browser.
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    setDrawer(false);
-    if (pathFor(item.route) !== path) navigate(item.route);
-  }
-
   const account = <Account email={email} onSignOut={onSignOut} />;
   return (
     <div className="app-shell" data-theme={theme} data-drawer={open ? "open" : "closed"}>
@@ -163,24 +155,12 @@ export function AppShell({ route, email, onSignOut, children }: AppShellProps) {
               </button>
             </div>
           )}
-          <nav aria-label="Main" className="app-nav">
-            <ul>
-              {NAV_ITEMS.map((item) => (
-                <li key={item.id}>
-                  <a
-                    href={pathFor(item.route)}
-                    className="app-nav-link"
-                    aria-current={item.routes.includes(route.name) ? "page" : undefined}
-                    title={rail ? item.label : undefined}
-                    onClick={(event) => follow(event, item)}
-                  >
-                    {item.icon}
-                    <span className={rail ? "visually-hidden" : undefined}>{item.label}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </nav>
+          <MainNav
+            route={route}
+            rail={rail}
+            onWiden={() => setCollapsed(false)}
+            onFollow={() => setDrawer(false)}
+          />
           {compact && account}
         </div>
 
