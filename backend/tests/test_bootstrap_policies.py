@@ -525,6 +525,41 @@ def test_user_pool_domain_actions_are_tag_scoped_and_describe_is_read_only() -> 
     assert plan.actions == ["cognito-idp:DescribeUserPoolDomain"]
 
 
+def _assert_dev_pool_tags(s: Statement) -> None:
+    """The statement matches only pools that carry this project's tag and Environment=dev."""
+    raw = re.sub(r"\s+", " ", s.raw)
+    for key, value in (("Project", "[var.project_prefix]"), ("Environment", '["dev"]')):
+        condition = f'test = "StringEquals" variable = "aws:ResourceTag/{key}" values = {value}'
+        assert condition in raw, f"{s.document}/{s.sid}: no exact {key} tag condition"
+
+
+def test_login_branding_actions_are_scoped_to_tagged_pools_and_plan_only_reads() -> None:
+    reads = {
+        "cognito-idp:DescribeManagedLoginBranding",
+        "cognito-idp:DescribeManagedLoginBrandingByClient",
+    }
+    writes = {
+        "cognito-idp:CreateManagedLoginBranding",
+        "cognito-idp:DeleteManagedLoginBranding",
+        "cognito-idp:UpdateManagedLoginBranding",
+    }
+    granted: dict[str, set[str]] = {}
+    for s in _allows():
+        branding = {a for a in s.actions if "ManagedLoginBranding" in a}
+        if not branding:
+            continue
+        granted.setdefault(s.document, set()).update(branding)
+        assert all(":userpool/" in r for r in s.resources), f"{s.document}/{s.sid}"
+        _assert_dev_pool_tags(s)
+    assert granted == {"apply_auth": reads | writes, "plan_dev_read": reads}
+    # The provider lists the pool's clients whenever it reads a style.
+    listing = [s for s in _allows() if "cognito-idp:ListUserPoolClients" in s.actions]
+    assert {s.document for s in listing} == {"apply_auth", "plan_dev_read"}
+    for s in listing:
+        assert all(":userpool/" in r for r in s.resources)
+        _assert_dev_pool_tags(s)
+
+
 def test_uploads_bucket_cors_is_write_scoped_to_that_one_bucket() -> None:
     st = _by_sid("apply_deploy")["ManageUploadsBucketCors"]
     assert st.actions == ["s3:PutBucketCORS"]
