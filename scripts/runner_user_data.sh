@@ -9,7 +9,14 @@ DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y \
   curl git jq tar unzip xxd
 snap install aws-cli --classic
 
-# No sudo rights: a job cannot change this script's files or the idle stop.
+# An automatic system update must not restart the runner in the middle of a job.
+install -d -m 0755 /etc/needrestart/conf.d
+cat > /etc/needrestart/conf.d/actions_runner.conf <<'NEEDRESTART'
+$nrconf{override_rc}{qr(^actions\.runner\..+\.service$)} = 0;
+NEEDRESTART
+
+# No sudo rights: a job cannot change this script's files. It can still change the runner's own
+# folder, so the cleaning below is hygiene and no protection against a malicious package.
 useradd --create-home --shell /bin/bash runner
 install -d -m 0755 /opt/migrateiq
 install -d -o runner -g runner -m 0700 /home/runner/actions-runner
@@ -21,7 +28,9 @@ cat > /opt/migrateiq/clean.sh <<'CLEAN'
 set -uo pipefail
 work=/home/runner/actions-runner/_work
 rm -rf "$work/_tool" /home/runner/.cache /home/runner/.npm /home/runner/.local \
-  /home/runner/.config /home/runner/.aws /home/runner/.terraform.d /home/runner/.semgrep
+  /home/runner/.config /home/runner/.aws /home/runner/.terraform.d /home/runner/.semgrep \
+  /home/runner/snap
+find /tmp -mindepth 1 -maxdepth 1 -user runner -exec rm -rf {} +
 if [ -d "$work/migrateiq/migrateiq" ]; then
   find "$work/migrateiq/migrateiq" -mindepth 1 -delete
 fi

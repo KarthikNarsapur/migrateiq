@@ -26,7 +26,7 @@ name: deploy-dev
 #                checkout. Verifies both hashes first.
 # The variables RUNNER_BUILD and RUNNER_DEPLOY can move the jobs to our own servers
 # (docs/self-hosted-runners.md). They must name two different servers: only the
-# deploy job, which runs nothing third-party, may use the RUNNER_DEPLOY one.
+# deploy job, which installs no npm or pip packages, may use the RUNNER_DEPLOY one.
 # Where the app is hosted is the repository variable WEB_HOSTING:
 # cloudflare-pages (the default) or cloudfront (after AWS verifies the
 # account). docs/web-hosting.md has the switch and the setup steps.
