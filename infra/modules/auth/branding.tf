@@ -6,7 +6,8 @@
 # settings that are not sent (CreateManagedLoginBranding, AWS SDK for Go v2 API
 # comments). Every key in it is in the document that the provider's own
 # acceptance tests apply (internal/service/cognitoidp/managed_login_branding_test.go,
-# v6.75.0). Do not add a key from memory: Cognito can reject an unknown one.
+# v6.75.0). The value "DYNAMIC" (follow the browser) is the exception: the tests
+# apply only LIGHT and DARK, so a live apply has to prove it. Do not add a key from memory: Cognito can reject an unknown one.
 # tests/test_infra_login_branding_static.py holds the list of keys and checks
 # the contrast. Colours are RRGGBBAA in lower case, without "#".
 #

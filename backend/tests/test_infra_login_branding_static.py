@@ -161,6 +161,7 @@ def test_only_known_settings_are_sent_in_both_modes() -> None:
 
 
 def test_values_are_landing_page_colours_and_never_numbers() -> None:
+    # Tied to tokens.css on purpose: a landing palette change should reach the login pages too.
     tokens = set(re.findall(r"#([0-9a-f]{6})\b", TOKENS.split(":root {", 1)[1]))
     assert SETTINGS["categories"]["global"]["colorSchemeMode"] == "DYNAMIC"
     assert SETTINGS["components"]["pageBackground"]["image"]["enabled"] is False

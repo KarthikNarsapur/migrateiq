@@ -52,13 +52,28 @@ Version 2 shows no page for a client without a style, so order matters:
 
 - **Roll out.** The bootstrap change that lets the pipeline manage login branding must be applied by a
   person first. The deploy then creates the style and, only after that succeeds, switches the domain from
-  version 1 to 2 in place. If the style is refused, the apply stops and the classic pages stay up. The
-  switch can take up to a minute; someone halfway through signing in may have to start again.
-- **Roll back.** Set `managed_login_version = 1` in `infra/modules/auth/main.tf`, change nothing else, and
-  deploy. The classic pages need no style, and the unused style does no harm. **Do not revert the whole
-  commit**: that also removes the style, and Terraform destroys it before it switches the domain, so
-  sign-in is down in between. To remove the style, do it in a later, separate deploy. Update
-  `backend/tests/test_infra_login_branding_static.py` in the same change, since it pins version 2.
+  version 1 to 2 in place. Someone halfway through signing in may have to start again.
+
+If something goes wrong, first check which version the domain is on (Cognito console, Domain), then:
+
+- **The style is refused; the domain is still on version 1.** Sign-in works on the classic pages, but the
+  failed apply also skips the frontend publish, and every later deploy fails the same way until this is
+  fixed. Correct the settings, or revert the whole commit. A revert is safe here because the domain never
+  left version 1. Setting only the version back does not help: the style would be tried again.
+- **The style exists; the domain update failed.** On version 1 the classic pages work: run the deploy
+  again, or set `managed_login_version = 1` to unblock it.
+- **The domain is on version 2 and the pages are bad.** Set `managed_login_version = 1` in
+  `infra/modules/auth/main.tf`, change nothing else, and deploy. The classic pages need no style, and the
+  unused style does no harm. **Do not revert the whole commit in this state**: that also removes the
+  style, and Terraform destroys it before it switches the domain, so sign-in is down in between. To
+  remove the style, do it in a later, separate deploy.
+- **The deploy says the style already exists.** The provider saves a new style only after reading it back,
+  so a failed read can leave one in AWS that Terraform does not know. A person deletes it in the Cognito
+  console while the domain is on version 1, or it is adopted with an `import` block
+  (`<pool id>,<style id>`).
+
+Any change of version also updates `backend/tests/test_infra_login_branding_static.py`, which pins it.
+
 - **Replacement of the web client** also replaces its style, and the pages are down while that runs.
   Switch to version 1 first.
 
@@ -71,6 +86,8 @@ version 2 yet.
   land signed in (then enrol MFA and check the ID token claim as in the acceptance steps below).
 - [ ] After the switch to version 2: sign in, sign up, reset a password and sign out, in light and dark
   mode, and check that each page loads with our colours and that sign-out returns to the landing page.
+  Include a wrong password (error message) and a keyboard focus on the main button: those parts keep
+  Cognito's own defaults or have low contrast against the button.
   Then run a second plan and check that it shows no change to the style.
 - [ ] On version 2, repeat a sign-up with an email address that has never been used, entering the code once.
   Check in the CloudTrail event history that there is a single `Confirm_POST` event (or the version 2
