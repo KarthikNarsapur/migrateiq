@@ -70,6 +70,8 @@ Rules that keep the figures honest:
 
 - Savings are measured against what the customer **really pays**, after their existing discounts, not
   against list price.
+- Credits (such as Free Tier) are shown on their own line and are **not** taken off before savings are worked
+  out. They run out, and a bill they reduce to zero would otherwise show no savings at all.
 - Savings for one resource are never counted twice. Lower usage that an existing commitment already
   paid for is not a saving, and is not shown as one.
 - MigrateIQ only recommends. It never changes anything in the customer's account.
@@ -145,7 +147,7 @@ The limit is 15 USD a month for dev. Expected change, to be measured in stage 1:
 | # | What | When | Recommended |
 |---|---|---|---|
 | 1 | This plan and its order | Now | Approve |
-| 2 | A bill export from the dev account, for testing. It stays out of the repository | Stage 1 | Create it now: AWS can take a day to deliver the first file |
+| 2 | A bill export from the dev account, for testing. It stays out of the repository | Stage 1 | Export created on 2026-12-22, first file awaited. Work starts with made-up bills |
 | 3 | The owner's extra features, if they affect AWS to AWS | Before stage 3 | Discuss now |
 | 4 | Security design of section 6 and the boundary change | Before stage 4 | Separate review |
 | 5 | A larger real bill from a pilot customer, with their permission | Stage 6 | Ask early |
