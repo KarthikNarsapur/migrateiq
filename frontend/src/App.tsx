@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 // The cascade order, set in one place: each file may override the ones before it.
 import "./landing/tokens.css";
 import "./landing/landing.css";
@@ -7,11 +7,14 @@ import "./components/screens.css";
 import type { AppConfig } from "./config";
 import { beginSignIn, beginSignUp, signOut } from "./auth/oauth";
 import { getSession, subscribe } from "./auth/tokenStore";
-import { navigate, pathFor, useRoute } from "./router";
+import { describeError } from "./messages";
+import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
-import { UploadScreen } from "./components/UploadScreen";
+import { OverviewScreen } from "./components/OverviewScreen";
+import { EMPTY_DRAFT, UploadScreen, type UploadDraft } from "./components/UploadScreen";
 import { LandingPage } from "./landing/LandingPage";
 import { AppShell } from "./shell/AppShell";
+import type { ShellNotice } from "./shell/ShellNotices";
 
 export function App({
   config,
@@ -22,8 +25,6 @@ export function App({
 }) {
   const session = useSyncExternalStore(subscribe, () => getSession());
   const route = useRoute();
-  // The cost typed on the upload screen, handed to the status screen in memory only.
-  const [handoff, setHandoff] = useState<{ id: string; cost: string } | null>(null);
   const [error, setError] = useState<unknown>(signInError);
 
   if (session === null) {
@@ -42,24 +43,75 @@ export function App({
     );
   }
 
+  return <SignedInApp config={config} route={route} email={session.email} />;
+}
+
+/** Mounted only while there is a session, so everything it remembers goes away with the session. */
+function SignedInApp({
+  config,
+  route,
+  email,
+}: {
+  readonly config: AppConfig;
+  readonly route: Route;
+  readonly email: string | null;
+}) {
+  // The costs typed on the upload screen, by assessment, for the status screen that starts it.
+  const [costs, setCosts] = useState<Readonly<Record<string, string>>>({});
+  const [draft, setDraft] = useState<UploadDraft>(EMPTY_DRAFT);
+  const [notices, setNotices] = useState<readonly ShellNotice[]>([]);
+  const nextKey = useRef(0);
+
+  function uploaded(id: string, cost: string, stillShown: boolean): void {
+    setCosts((all) => ({ ...all, [id]: cost }));
+    if (stillShown) {
+      setDraft(EMPTY_DRAFT);
+      navigate({ name: "assessment", assessmentId: id });
+    } else {
+      // The user is elsewhere. This link is the only way to the assessment.
+      const key = nextKey.current++;
+      setNotices((all) => [...all, { key, kind: "uploaded", assessmentId: id }]);
+    }
+  }
+
+  function uploadFailedAway(error: unknown): void {
+    const key = nextKey.current++;
+    setNotices((all) => [...all, { key, kind: "failed", correlationId: describeError(error).correlationId }]);
+  }
+
+  function deleted(id: string): void {
+    // Only from that assessment's own page, and not once the session has ended.
+    const shown = parseRoute(window.location.pathname);
+    if (getSession() === null || shown.name !== "assessment" || shown.assessmentId !== id) return;
+    navigate({ name: "upload" }, true);
+  }
+
   return (
-    <AppShell route={route} email={session.email} onSignOut={() => signOut(config)}>
+    <AppShell
+      route={route}
+      email={email}
+      onSignOut={() => signOut(config)}
+      notices={notices}
+      onNoticeDone={({ key }) => setNotices((all) => all.filter((notice) => notice.key !== key))}
+    >
       {route.name === "assessment" ? (
         <AssessmentScreen
           key={route.assessmentId}
           config={config}
           assessmentId={route.assessmentId}
-          initialCost={handoff?.id === route.assessmentId ? handoff.cost : null}
+          initialCost={costs[route.assessmentId] ?? null}
           onNew={() => navigate({ name: "upload" })}
-          onDeleted={() => navigate({ name: "upload" }, true)}
+          onDeleted={() => deleted(route.assessmentId)}
         />
+      ) : route.name === "overview" ? (
+        <OverviewScreen onStart={() => navigate({ name: "upload" })} />
       ) : (
         <UploadScreen
           config={config}
-          onUploaded={(id, cost) => {
-            setHandoff({ id, cost });
-            navigate({ name: "assessment", assessmentId: id });
-          }}
+          draft={draft}
+          onDraft={setDraft}
+          onUploaded={uploaded}
+          onFailedAway={uploadFailedAway}
         />
       )}
     </AppShell>

@@ -32,13 +32,13 @@ describe("App", () => {
     expect(view.querySelector("input[type=file]")).toBeNull();
   });
 
-  it("shows the upload screen when signed in and the sign-in prompt again when the session ends", () => {
+  it("shows the overview when signed in and the sign-in prompt again when the session ends", () => {
     setSession({ idToken: "a.b.c", expiresAt: Date.now() / 1000 + 1800, email: "user@example.com" });
     const view = render(<App config={testConfig()} signInError={null} />);
-    expect(view.querySelector("input[type=file]")).not.toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("On-Prem to AWS");
     expect(view.textContent).toContain("user@example.com");
     act(() => clearSession());
-    expect(view.querySelector("input[type=file]")).toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("MigrateIQ");
     expect(view.textContent).toContain("Sign in");
   });
 

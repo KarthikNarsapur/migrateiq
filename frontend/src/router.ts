@@ -1,22 +1,40 @@
-/** A minimal history router: three paths, no dependency. */
+/**
+ * A minimal history router, no dependency.
+ *
+ *   /                     the On-Prem to AWS overview, where a signed-in visitor lands
+ *   /on-prem/new          upload an inventory
+ *   /assessments/<uuid>   one assessment
+ *
+ * Any other path shows the overview: nothing from the URL is used unless it matches exactly.
+ */
 
 import { useEffect, useState } from "react";
 import { UUID } from "./api/assessments";
 
 export const CALLBACK_PATH = "/auth/callback";
 
+const UPLOAD_PATH = "/on-prem/new";
+
 export type Route =
+  | { readonly name: "overview" }
   | { readonly name: "upload" }
   | { readonly name: "assessment"; readonly assessmentId: string };
 
 export function parseRoute(pathname: string): Route {
   const match = /^\/assessments\/([^/]+)$/.exec(pathname);
   if (match?.[1] && UUID.test(match[1])) return { name: "assessment", assessmentId: match[1] };
-  return { name: "upload" };
+  return { name: pathname === UPLOAD_PATH ? "upload" : "overview" };
 }
 
 export function pathFor(route: Route): string {
-  return route.name === "assessment" ? `/assessments/${route.assessmentId}` : "/";
+  switch (route.name) {
+    case "overview":
+      return "/";
+    case "upload":
+      return UPLOAD_PATH;
+    case "assessment":
+      return `/assessments/${route.assessmentId}`;
+  }
 }
 
 export function navigate(route: Route, replace = false): void {
