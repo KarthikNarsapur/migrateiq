@@ -115,7 +115,7 @@ and in both reports (`rows_left_out`):
 - templates and SRM placeholders;
 - vSphere's own cluster VMs, by their exact generated names: `vCLS (n)` or `vCLS-<uuid>`;
 - entries whose connection state is `inaccessible`, `orphaned` or `invalid` **and** whose CPU
-  count or memory is missing or zero.
+  count or memory is missing or zero, or whose disk size is missing.
 
 Any other row without a usable size is a row error and the file is refused, so a server is never
 dropped silently. vInfo memory may be as low as 4 MiB, the smallest VM vSphere allows, because

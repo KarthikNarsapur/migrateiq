@@ -40,6 +40,7 @@ def _csv(vms: list[Vm]) -> ParseResult:
     return parse_csv(vinfo_csv(vms))
 
 
+NO_DISK = {"cpus": 2, "memory_mib": 4096, "total_disk_mib": None, "provisioned_mib": None}
 PARSERS = pytest.mark.parametrize("parse", [_xlsx, _csv], ids=["xlsx", "csv"])
 Parse = Callable[[list[Vm]], ParseResult]
 
@@ -78,10 +79,17 @@ class TestClusterVms:
 
 
 @PARSERS
+def test_an_over_long_name_is_an_error_not_a_cluster_vm(parse: Parse) -> None:
+    result = parse([Vm("vCLS (1)" + " " * 2000)])
+    assert [e.code for e in result.errors] == ["cell_too_long"]
+
+
+@PARSERS
 class TestUnreadableEntries:
     @pytest.mark.parametrize("state", ["inaccessible", "orphaned", "invalid", " Inaccessible "])
     @pytest.mark.parametrize(
-        "changes", [{}, {"cpus": None, "memory_mib": None}, {"cpus": 4}, {"memory_mib": 4096}]
+        "changes",
+        [{}, {"cpus": None, "memory_mib": None}, {"cpus": 4}, {"memory_mib": 4096}, NO_DISK],
     )
     def test_left_out_and_counted(self, parse: Parse, state: str, changes: Any) -> None:
         result = parse([Vm("app"), _dead(connection=state, **changes)])
@@ -94,6 +102,10 @@ class TestUnreadableEntries:
         result = parse([Vm("app", connection=state)])
         assert result.ok
         assert [s.name for s in result.servers] == ["app"]
+
+    def test_a_diskless_entry_is_kept(self, parse: Parse) -> None:
+        result = parse([Vm("pxe", total_disk_mib=0, connection="orphaned")])
+        assert [s.name for s in result.servers] == ["pxe"]
 
     @pytest.mark.parametrize("state", ["connected", "disconnected", "", None, "other"])
     def test_a_missing_size_is_still_an_error_otherwise(self, parse: Parse, state: Any) -> None:
@@ -177,6 +189,12 @@ class TestTheCustomerIsTold:
         reports = build_reports(document, generated_at=datetime(2026, 12, 22, tzinfo=UTC))
         assert item["value"].encode() in reports.csv
         assert b"unreadable entries" in reports.pdf
+
+    def test_a_tiny_memory_is_not_shown_as_zero(self) -> None:
+        document = _document([Vm("router", cpus=1, memory_mib=4, total_disk_mib=0)])
+        reports = build_reports(document, generated_at=datetime(2026, 12, 22, tzinfo=UTC))
+        row = next(r for r in reports.csv.decode("utf-8-sig").splitlines() if "router" in r)
+        assert '"1","0.01","0.00"' in row  # vCPU, memory, and a storage that really is zero
 
     def test_nothing_is_said_when_nothing_was_left_out(self) -> None:
         assert "rows_left_out" not in {a["id"] for a in _document([Vm("app")])["assumptions"]}

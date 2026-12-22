@@ -201,9 +201,9 @@ def rows_left_out(skipped: Mapping[SkipReason, int]) -> list[dict[str, str]]:
                 "Rows of the export that are not servers to migrate are not in the inventory: "
                 "templates, SRM placeholders (the real server is listed at the protected site), "
                 "the small vCLS machines that vSphere runs for itself, and entries that vCenter "
-                "marks inaccessible, orphaned or invalid and that have no CPU or memory size. "
-                "If an unreadable entry is a server you still need, repair it in vCenter and "
-                "export again."
+                "marks inaccessible, orphaned or invalid and that have no CPU, memory or disk "
+                "size. To see those entries, filter the Connection state column of your export. "
+                "If one is a server you still need, repair it in vCenter and export again."
             ),
             "value": ", ".join(counts),
         }

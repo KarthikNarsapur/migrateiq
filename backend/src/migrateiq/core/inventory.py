@@ -904,7 +904,8 @@ def _skip_reason(
     """Why this vInfo row is not a server to migrate, or None to read it.
 
     An unreadable entry is left out only when vCenter says so and its CPU count or memory is
-    missing or zero. With both present it is read, and without that state it is a row error.
+    missing or zero, or its disk size is missing (zero is a legal diskless VM). With all of them
+    present it is read, and without that state it is a row error.
     """
     for name, reason in _SKIP_FLAGS:
         if positions.get(name) and _is_flag_set(value_of(name)):
@@ -920,7 +921,11 @@ def _skip_reason(
     if (
         isinstance(state, str)
         and state.strip().casefold() in _UNREADABLE_STATES
-        and (_no_size(value_of("vcpu")) or _no_size(value_of("memory")))
+        and (
+            _no_size(value_of("vcpu"))
+            or _no_size(value_of("memory"))
+            or _is_blank(value_of("storage"))
+        )
     ):
         return SkipReason.UNREADABLE
     return None
