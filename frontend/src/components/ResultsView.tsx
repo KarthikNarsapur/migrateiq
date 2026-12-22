@@ -5,6 +5,7 @@ import { downloadReport, getReportLink, type ReportFormat } from "../api/reports
 import { DownloadIcon } from "../landing/icons";
 import { ErrorNotice } from "./ErrorNotice";
 import { grouped } from "./format";
+import { NOTE_TEXT, STATUS_TEXT, wordsFor } from "./serverText";
 
 const PAGE_SIZE = 100;
 
@@ -16,6 +17,12 @@ function text(value: Value): string {
 }
 
 type Value = Cell | readonly string[] | undefined;
+
+/** The codes of a server row, in the words of the reports. */
+function inWords(value: Value, words: Readonly<Record<string, string>>): Value {
+  if (typeof value === "string") return wordsFor(value, words);
+  return Array.isArray(value) ? value.map((code: string) => wordsFor(code, words)) : value;
+}
 
 function money(value: Value, currency: string): string {
   if (typeof value !== "string" && typeof value !== "number") return "—";
@@ -432,7 +439,7 @@ export function ResultsView({
                     <td className="num">{text(server.memory_gb)}</td>
                     <td className="num">{text(server.storage_gb)}</td>
                     <td className="num">{text(server.storage_in_use_gb)}</td>
-                    <td>{text(server.status)}</td>
+                    <td>{text(inWords(server.status, STATUS_TEXT))}</td>
                     <td>
                       {server.instance_type ? (
                         <span className="lp-chip">{text(server.instance_type)}</span>
@@ -445,7 +452,7 @@ export function ResultsView({
                     <td className="num">
                       {spAvailable ? money(server.one_year_sp_monthly, currency) : NOT_AVAILABLE}
                     </td>
-                    <td className="cell-notes">{text(server.notes)}</td>
+                    <td className="cell-notes">{text(inWords(server.notes, NOTE_TEXT))}</td>
                   </tr>
                 ))}
               </tbody>

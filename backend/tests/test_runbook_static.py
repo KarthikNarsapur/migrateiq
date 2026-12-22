@@ -12,9 +12,16 @@ Standard library only.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
+
+from migrateiq.core.inventory import parse_csv
+from migrateiq.core.price_snapshot import parse_snapshot
+from migrateiq.core.sizing import size_servers
+from migrateiq.core.tco import compute_tco
 
 REPO = Path(__file__).resolve().parents[2]
 RUNBOOK = REPO / "docs" / "runbooks" / "e2e-dev.md"
@@ -104,8 +111,8 @@ def test_runbook_describes_the_live_system() -> None:
         "t-<sub>",
         "custom:tenant_id",
         "Sign up",
-        "932.41",
-        "81.35",
+        "883.36",
+        "82.33",
         "Not available",
         "same tab",
         "TF_VAR_alarm_email",
@@ -157,3 +164,17 @@ def test_checkers_detect_what_they_should() -> None:
     assert _TWELVE_DIGITS.findall("epoch 1" + "0" * 12) == []
     assert contains_eicar(b"prefix " + _EICAR_NEEDLES[0] + b" suffix")
     assert not contains_eicar(b"EICAR is mentioned by name only")
+
+
+def test_runbook_figures_are_what_the_code_computes() -> None:
+    """A sizing change or a new price snapshot moves them; the runbook must move in the same PR."""
+    path = REPO / "backend" / "src" / "migrateiq" / "core" / "price_snapshot.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    generated = datetime.fromisoformat(document["generated_at"])
+    provider = parse_snapshot(document, now=generated + timedelta(days=1))
+    sample = REPO / "docs" / "runbooks" / "samples" / "clean-inventory.csv"
+    parsed = parse_csv(sample.read_bytes())
+    tco = compute_tco("5000.00", size_servers(parsed.servers, provider))
+    text = RUNBOOK.read_text(encoding="utf-8")
+    assert f"| AWS monthly cost, On-Demand | `{tco.aws_on_demand_monthly}` USD |" in text
+    assert f"| Saving, On-Demand | `{tco.saving_on_demand_pct}` % against" in text
