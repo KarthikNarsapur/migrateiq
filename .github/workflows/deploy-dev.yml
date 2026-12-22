@@ -35,6 +35,7 @@ on:
       - "backend/requirements-runtime.txt"
       - "scripts/package_lambda.py"
       - "frontend/**"
+      - "collector/**"
       - "scripts/render_pages_headers.py"
       - "scripts/validate_frontend_config.py"
       - "infra/envs/dev/**"
