@@ -21,10 +21,12 @@ not supported.
 ## What it reads
 
 - Every enabled Region: servers, disks, RDS and Aurora databases, S3 buckets, Reserved Instances and Savings Plans.
-- CloudWatch, for the last 14 days: CPU use of running servers and databases, and memory use of servers that send
+- CloudWatch, for the last 14 days: CPU use of running servers and of databases that are not stopped, and memory use of servers that send
   `mem_used_percent` with the CloudWatch agent (the agent on Windows uses another name, which is not read). Also the
   size of buckets and Aurora databases.
-- Cost Explorer, for the last full month: cost and usage by Region, service and usage type, for this account only.
+- Cost Explorer, for the last full month: cost and usage by Region, service and usage type, for this account only. Credits, refunds,
+  taxes and discounts are kept apart from the cost of the services. So is any kind of cost that the script does not
+  know; it then names it on the screen.
 
 If something cannot be read, the script says so, marks it in the file, and continues.
 
@@ -40,12 +42,12 @@ You can read the file before uploading it: `python3 -m json.tool migrateiq-aws-i
 
 ## What AWS charges
 
-At most 1.00 USD for one run, and a few cents for most accounts:
+About 1.00 USD at most for one run, and a few cents for most accounts:
 
 | Service | Price | Limit for one run |
 |---|---|---|
 | Cost Explorer | 0.01 USD per request | 50 requests, counting retries |
-| CloudWatch | 0.01 USD per 1,000 metrics | 50,000 metrics |
+| CloudWatch | 0.01 USD per 1,000 metrics | 50,000 metrics, without automatic repeats of failed requests |
 
 The script shows the number of CloudWatch metrics before it reads them. If costs need more than 50 requests, the
 file has no costs and says so. A run that is started again counts from zero.

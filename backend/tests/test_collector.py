@@ -27,6 +27,8 @@ from botocore.exceptions import ClientError, ConnectTimeoutError
 from botocore.validate import validate_parameters
 from moto import mock_aws
 
+from migrateiq.core.aws_inventory import AwsInventory, parse_aws_inventory
+
 SCRIPT = Path(__file__).resolve().parents[2] / "collector" / "migrateiq_collect.py"
 _spec = importlib.util.spec_from_file_location("migrateiq_collect", SCRIPT)
 collect = importlib.util.module_from_spec(_spec)
@@ -546,6 +548,52 @@ def test_a_full_run_follows_the_format_field_by_field(estate: SimpleNamespace) -
     ]
 
 
+def read_back(world: World) -> AwsInventory:
+    """The file as the backend reads it."""
+    found = parse_aws_inventory(world.output.read_bytes())
+    assert isinstance(found, AwsInventory), found
+    return found
+
+
+def test_the_reader_accepts_a_full_run(estate: SimpleNamespace) -> None:
+    assert estate.world.run() == 0
+    found = read_back(estate.world)
+    assert [len(found.servers), len(found.databases), len(found.buckets)] == [3, 2, 2]
+    assert found.cost.status == "available"
+    assert found.cost.warnings == ()
+
+
+def test_the_reader_accepts_an_empty_account(world: World) -> None:
+    assert world.run() == 0
+    assert read_back(world).servers == ()
+
+
+@pytest.mark.parametrize(
+    "operations",
+    [
+        ["GetCostAndUsage"],
+        ["GetMetricData", "ListMetrics"],
+        ["DescribeInstances", "DescribeSavingsPlans", "ListBuckets"],
+    ],
+)
+def test_the_reader_accepts_a_partial_run(estate: SimpleNamespace, operations: list[str]) -> None:
+    for operation in operations:
+        estate.world.fail(operation, "AccessDenied")
+    assert estate.world.run() == 0
+    found = read_back(estate.world)
+    assert found.cost.status == ("denied" if "GetCostAndUsage" in operations else "available")
+    assert any(one.unread for one in found.regions) == ("GetCostAndUsage" not in operations)
+
+
+def test_the_reader_accepts_a_resumed_run(estate: SimpleNamespace) -> None:
+    assert estate.world.run() == 0
+    whole = read_back(estate.world)
+    interrupt(estate.world)
+    assert estate.world.run() == 0
+    assert estate.world.count("DescribeInstances") == 0
+    assert read_back(estate.world).servers == whole.servers
+
+
 def test_the_checker_itself_refuses_wrong_files() -> None:
     disk = {
         "id": "vol-0123456789abcdef0", "region": "a", "type": "gp3", "size_gib": 1, "iops": None,
@@ -830,7 +878,7 @@ def test_without_a_yes_nothing_is_read(world: World, monkeypatch, capsys, answer
     assert collect.main(["--label", "Production"]) == 1
     assert world.calls == []
     assert list(world.folder.iterdir()) == []
-    assert "at most 1.00 USD" in capsys.readouterr().out
+    assert "about 1.00 USD at most" in capsys.readouterr().out
 
 
 def test_yes_starts_the_run(world: World, monkeypatch, capsys) -> None:
@@ -864,13 +912,15 @@ def test_metric_requests_stay_inside_the_aws_limits(world: World) -> None:
         assert len(ids) * hours <= 100_800
         sizes.append(len(ids))
         return {
-            "MetricDataResults": [{"Id": i, "Values": [], "StatusCode": "Complete"} for i in ids]
+            "MetricDataResults": [
+                {"Id": i, "Values": [], "Timestamps": [], "StatusCode": "Complete"} for i in ids
+            ]
         }
 
     world.stubs["GetMetricData"] = answer
     stored = []
-    metric_job(700, lambda key, _: stored.append(key)).read(collect.Aws(), "us-east-1")
-    metric_job(700, lambda key, _: stored.append(key), hours=24).read(collect.Aws(), "us-east-1")
+    metric_job(700, lambda key, *_: stored.append(key)).read(collect.Aws(), "us-east-1")
+    metric_job(700, lambda key, *_: stored.append(key), hours=24).read(collect.Aws(), "us-east-1")
     assert sizes == [300, 300, 100, 500, 200]
     assert stored == [*range(700), *range(700)]
 
@@ -878,7 +928,7 @@ def test_metric_requests_stay_inside_the_aws_limits(world: World) -> None:
 def test_metric_pages_are_joined_and_incomplete_ones_are_not_used(world: World) -> None:
     def answer(params: dict[str, Any], _region: str) -> dict[str, Any]:
         def result(name: str, value: float, status: str) -> dict[str, Any]:
-            return {"Id": name, "Values": [value], "StatusCode": status}
+            return {"Id": name, "Values": [value], "Timestamps": [NOW], "StatusCode": status}
 
         if "NextToken" not in params:
             first = [result("q0", 1.0, "PartialData"), result("q1", 9.0, "InternalError")]
@@ -888,7 +938,9 @@ def test_metric_pages_are_joined_and_incomplete_ones_are_not_used(world: World) 
     world.stubs["GetMetricData"] = answer
     stored = {}
     with pytest.raises(RuntimeError):
-        metric_job(2, stored.__setitem__).read(collect.Aws(), "us-east-1")
+        metric_job(2, lambda key, values, _: stored.update({key: values})).read(
+            collect.Aws(), "us-east-1"
+        )
     assert stored == {0: [1.0, 2.0]}
 
 
@@ -907,7 +959,7 @@ def test_the_customer_sees_the_real_number_of_metrics(estate: SimpleNamespace, c
         for operation, params in estate.world.requests
         if operation == "GetMetricData"
     )
-    assert f"CloudWatch: {sent} metrics to read, at most 0.01 USD" in capsys.readouterr().out
+    assert f"CloudWatch: {sent} metrics to read, about 0.01 USD" in capsys.readouterr().out
 
 
 # --- Buckets ----------------------------------------------------------------------------------
@@ -934,6 +986,66 @@ def test_bucket_pages_and_regions(world: World) -> None:
         "locked": None,
         "first": "us-east-1",
     }
+
+
+def test_a_storage_class_that_is_no_longer_used_is_left_out(world: World) -> None:
+    days = {"StandardIAStorage": 3, "StandardStorage": 1, "GlacierStorage": 1, "DeepArchive": 2}
+
+    def listed(params: dict[str, Any], _region: str) -> dict[str, Any]:
+        if params["Namespace"] != "AWS/S3":
+            return {"Metrics": []}
+        return {
+            "Metrics": [
+                collect.metric("AWS/S3", "BucketSizeBytes", BucketName="a", StorageType=name)
+                for name in days
+            ]
+        }
+
+    def measured(params: dict[str, Any], _region: str) -> dict[str, Any]:
+        results = []
+        for query in params["MetricDataQueries"]:
+            dimensions = query["MetricStat"]["Metric"]["Dimensions"]
+            storage = next(d["Value"] for d in dimensions if d["Name"] == "StorageType")
+            at = NOW - timedelta(days=days.get(storage, 0))
+            results.append(
+                {"Id": query["Id"], "Values": [7.0], "Timestamps": [at], "StatusCode": "Complete"}
+            )
+        return {"MetricDataResults": results}
+
+    world.stubs |= {
+        "ListBuckets": lambda *_: {"Buckets": [{"Name": "a", "BucketRegion": "us-east-1"}]},
+        "ListMetrics": listed,
+        "GetMetricData": measured,
+    }
+    assert world.run() == 0
+    (bucket,) = world.data["buckets"]
+    assert [one["class"] for one in bucket["storage"]] == ["StandardStorage", "GlacierStorage"]
+    assert bucket["objects"] == 7
+
+
+def test_databases_are_measured_unless_they_are_stopped(world: World) -> None:
+    states = ["available", "backing-up", "storage-optimization", "stopped"]
+    world.stubs["DescribeDBInstances"] = lambda *_: {
+        "DBInstances": [
+            {
+                "DBInstanceIdentifier": state,
+                "DBInstanceStatus": state,
+                "DBInstanceClass": "db.t3.medium",
+                "Engine": "mysql",
+                "EngineVersion": "8",
+            }
+            for state in states
+        ]
+    }
+    world.stubs["GetMetricData"] = lambda params, _: {
+        "MetricDataResults": [
+            {"Id": one["Id"], "Values": [5.0], "Timestamps": [NOW], "StatusCode": "Complete"}
+            for one in params["MetricDataQueries"]
+        ]
+    }
+    assert world.run() == 0
+    measured = {one["id"] for one in world.data["databases"] if one["cpu"]}
+    assert measured == {"available", "backing-up", "storage-optimization"}
 
 
 # --- Continuing a run -------------------------------------------------------------------------
@@ -997,6 +1109,30 @@ def test_a_region_with_an_unread_part_is_not_cached(estate: SimpleNamespace) -> 
     estate.world.fail("DescribeVolumes", "Throttling", "ap-south-1")
     cache = interrupt(estate.world)
     assert [one.name for one in cache.iterdir()] == ["us-east-1.json"]
+
+
+def test_buckets_that_could_not_be_listed_are_read_by_the_next_run(estate: SimpleNamespace) -> None:
+    world = estate.world
+    world.fail("ListBuckets", "SlowDown")
+    assert list(interrupt(world).iterdir()) == []
+    del world.stubs["ListBuckets"]
+    assert world.run() == 0
+    assert len(world.data["buckets"]) == 2
+    assert [one["unread"] for one in world.data["regions"]] == [[], []]
+
+
+def test_a_bucket_whose_region_was_not_known_is_read_by_the_next_run(world: World) -> None:
+    def locked(*_: Any) -> Any:
+        raise aws_error("SlowDown")
+
+    world.stubs["ListBuckets"] = lambda *_: {"Buckets": [{"Name": f"logs-{ACCOUNT}"}]}
+    world.stubs["GetBucketLocation"] = locked
+    interrupt(world)
+    world.stubs["GetBucketLocation"] = lambda *_: {}
+    assert world.run() == 0
+    assert [(one["name"], one["region"]) for one in world.data["buckets"]] == [
+        ("logs-ACCOUNT", "us-east-1")
+    ]
 
 
 def test_a_cache_folder_that_others_can_open_is_refused(world: World, capsys) -> None:
@@ -1138,6 +1274,126 @@ def test_a_short_answer_is_an_error_and_not_a_lower_total(world: World) -> None:
     world.stubs["GetCostAndUsage"] = answer
     assert world.run() == 0
     assert world.data["cost"]["status"] == "error"
+
+
+# As the API names them, and as the console does.
+LINE_TYPES = """
+Usage|DiscountedUsage|Reservation applied usage|Fee|RIFee|Recurring|Recurring reservation fee
+Upfront|Upfront reservation fee|SavingsPlanCoveredUsage|Savings Plan Covered Usage
+SavingsPlanNegation|Savings Plan Negation|SavingsPlanRecurringFee|Savings Plan Recurring Fee
+SavingsPlanUpfrontFee|Savings Plan Upfront Fee|Support|Support fee|Other
+Other out-of-cycle charges
+"""
+ADJUSTMENT_TYPES = """
+Credit|Refund|Tax|Discount|BundledDiscount|Bundled Discount|EdpDiscount
+Enterprise Discount Program Discount|SppDiscount|Solution Provider Program Discount
+PrivateRateDiscount|Private Rate Card Discount|Distributor Discount
+"""
+
+
+def names(text: str) -> list[str]:
+    return text.strip().replace("\n", "|").split("|")
+
+
+def read_cost(rows: list[dict[str, str]]) -> dict[str, Any]:
+    """The cost part alone, without boto3."""
+    answer = cost_explorer(rows)
+    aws = SimpleNamespace(
+        call=lambda _service, _operation, region, **params: answer(params, region)
+    )
+    return collect.read_cost(aws, ACCOUNT, NOW)
+
+
+@pytest.mark.parametrize("name", names(LINE_TYPES))
+def test_usage_and_commitment_records_are_lines(capsys, name: str) -> None:
+    rows = [cost_row("global", "Amazon S3", "x", "10"), cost_row("global", "Amazon S3", "y", "5")]
+    rows[1]["RECORD_TYPE"] = name
+    cost = collect.clean(read_cost(rows), ACCOUNT)
+    assert [one["amortized"] for one in cost["lines"]] == ["10", "5"]
+    assert cost["adjustments"] == []
+    assert "does not know" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", [*names(ADJUSTMENT_TYPES), f"New {ACCOUNT}\u200b fee"])
+def test_other_records_are_adjustments(capsys, name: str) -> None:
+    rows = [cost_row("global", "Amazon S3", "x", "10"), cost_row("global", "Amazon S3", "y", "5")]
+    rows[1]["RECORD_TYPE"] = name
+    cost = collect.clean(read_cost(rows), ACCOUNT)
+    assert [one["amortized"] for one in cost["lines"]] == ["10"]
+    shown = capsys.readouterr().out
+    if name.startswith("New"):  # not lost, and the customer is told
+        assert cost["adjustments"] == [{"type": "New ACCOUNT fee", "amount": "5"}]
+        assert 'does not know this kind of cost: "New ACCOUNT fee", 5 USD' in shown
+        assert ACCOUNT not in shown
+    else:
+        assert cost["adjustments"] == [{"type": name, "amount": "5"}]
+        assert "does not know" not in shown
+
+
+def test_servers_paid_with_reserved_instances_are_in_the_breakdown(world: World) -> None:
+    reserved = {"RECORD_TYPE": "DiscountedUsage", "PURCHASE_TYPE": "Standard Reserved Instances"}
+    rows = [
+        cost_row("ap-south-1", EC2, "APS3-BoxUsage:t3.medium", "100", "720", **reserved),
+        cost_row("ap-south-1", EC2, "APS3-BoxUsage:t3.large", "10", "100"),
+    ]
+    world.stubs["GetCostAndUsage"] = cost_explorer(rows)
+    assert world.run() == 0
+    cost = world.data["cost"]
+    assert [one["amortized"] for one in cost["lines"]] == ["100", "10"]
+    assert {one["purchase"]: one["usage"] for one in cost["servers_by_payment"]} == {
+        "Standard Reserved Instances": "720",
+        "On Demand Instances": "100",
+    }
+
+
+def breakdown_fails(params: dict[str, Any], region: str) -> Any:
+    if params["GroupBy"][1]["Key"] == "PURCHASE_TYPE":
+        raise aws_error("ValidationException")
+    return cost_explorer(COSTS)(params, region)
+
+
+def breakdown_is_short(params: dict[str, Any], region: str) -> Any:
+    short = [row for row in COSTS if row["USAGE_TYPE"] != "BoxUsage"]
+    rows = short if params["GroupBy"][1]["Key"] == "OPERATION" else COSTS
+    return cost_explorer(rows)(params, region)
+
+
+TWO_REGIONS = [
+    cost_row("us-east-1", EC2, "BoxUsage:t3.micro", "1"),
+    cost_row("NoRegion", EC2, "BoxUsage:t3.micro", "0"),
+    cost_row("us-east-1", "Amazon S3", "x", "50"),
+]
+
+
+@pytest.mark.parametrize(
+    ("answer", "lines"),
+    [(breakdown_fails, 6), (breakdown_is_short, 6), (cost_explorer(TWO_REGIONS), 3)],
+)
+def test_a_problem_in_the_breakdown_keeps_the_costs(
+    world: World, capsys, answer: Stub, lines: int
+) -> None:
+    world.stubs["GetCostAndUsage"] = answer
+    assert world.run() == 0
+    cost = world.data["cost"]
+    assert cost["status"] == "available"
+    assert len(cost["lines"]) == lines
+    assert cost["servers_by_payment"] == []
+    read_back(world)
+    shown = capsys.readouterr().out
+    assert "The costs are complete, but" in shown
+    assert "alice" not in shown
+
+
+@pytest.mark.parametrize("estimated", [True, False])
+def test_an_estimated_month_is_mentioned(world: World, capsys, estimated: bool) -> None:
+    def answer(params: dict[str, Any], region: str) -> Any:
+        page = cost_explorer(COSTS)(params, region)
+        page["ResultsByTime"][0]["Estimated"] = estimated
+        return page
+
+    world.stubs["GetCostAndUsage"] = answer
+    assert world.run() == 0
+    assert ("still an estimate" in capsys.readouterr().out) == estimated
 
 
 def test_a_bill_in_another_currency_is_an_error(world: World) -> None:

@@ -252,8 +252,8 @@ def metric(namespace, name, **dimensions):
 class MetricJob:
     """Metrics to read for one part of a Region. They are counted before any is requested.
 
-    `wanted` is a list of (key, metric, statistic). store(key, values) gets each complete one,
-    newest value first.
+    `wanted` is a list of (key, metric, statistic). store(key, values, times) gets each complete
+    one, newest value first.
     """
 
     def __init__(self, part, wanted, end, hours, period, store):
@@ -280,6 +280,7 @@ class MetricJob:
                 for number, (_, one, statistic) in enumerate(batch)
             ]
             values = {query["Id"]: [] for query in queries}
+            times = {query["Id"]: [] for query in queries}
             status = {}
             for page in aws.pages(
                 "cloudwatch",
@@ -293,10 +294,11 @@ class MetricJob:
             ):
                 for result in page["MetricDataResults"]:
                     values[result["Id"]].extend(result["Values"])
+                    times[result["Id"]].extend(result["Timestamps"])
                     status[result["Id"]] = result["StatusCode"]
             for number, (key, _, _) in enumerate(batch):
                 if status.get(f"q{number}") == "Complete":
-                    self.store(key, values[f"q{number}"])
+                    self.store(key, values[f"q{number}"], times[f"q{number}"])
                 else:
                     incomplete = True
         if incomplete:
@@ -311,7 +313,7 @@ def usage_job(field, metrics, now):
     """Sets item[field] to the usage of the last 14 days. `metrics` is a list of (item, metric)."""
     found = {}
 
-    def store(key, values):
+    def store(key, values, _times):
         found[key] = values
         number = key[0]
         averages = found.get((number, "Average"))
@@ -354,7 +356,7 @@ def memory_metrics(aws, region, running):
 
 
 def aurora_job(clusters, now):
-    def store(number, values):
+    def store(number, values, _times):
         if values:
             clusters[number]["storage_gib"] = round(values[0] / 1024**3, 2)
 
@@ -385,12 +387,19 @@ def bucket_job(aws, region, buckets, now):
                     "AWS/S3", "BucketSizeBytes", BucketName=name, StorageType=storage
                 )
 
-    def store(key, values):
+    newest = {}
+
+    def store(key, values, times):
         name, storage = key
         if values and storage == "AllStorageTypes":
             by_name[name]["objects"] = int(values[0])
         elif values:
-            by_name[name]["storage"].append({"class": storage, "size_bytes": int(values[0])})
+            # A class that is empty now stops reporting. Its last size must not count.
+            if name not in newest or times[0] > newest[name]:
+                newest[name] = times[0]
+                by_name[name]["storage"] = []
+            if times[0] == newest[name]:
+                by_name[name]["storage"].append({"class": storage, "size_bytes": int(values[0])})
 
     wanted = [(key, one, "Average") for key, one in metrics.items()]
     # AWS measures once a day, and the figure can arrive two days late.
@@ -596,7 +605,7 @@ def list_region(aws, region, bucket_names, now):
     ] + [
         (one, metric("AWS/RDS", "CPUUtilization", DBInstanceIdentifier=one["id"]))
         for one in instances
-        if one["status"] == "available"
+        if one["status"] != "stopped"
     ]
     jobs = [
         usage_job("cpu", cpu, now),
@@ -685,18 +694,23 @@ def read_inventory(aws, account, cache, now):
 
         listing = {}
         for region in names:
+            buckets = [name for name, where in located if where == region]
             saved = cache.load(region)
-            if saved:
+            # Read it again if buckets were found that the earlier run did not know of.
+            if saved and (
+                "buckets" in everywhere
+                or sorted(clean(buckets, account, "name"))
+                == sorted(one["name"] for one in saved["buckets"])
+            ):
                 say(f"  {region}: already read, not read again")
                 for key, items in saved.items():
                     result[key] += items
             else:
-                buckets = [name for name, where in located if where == region]
                 listing[region] = pool.submit(list_region, aws, region, buckets, now)
         listed = {region: future.result() for region, future in listing.items()}
 
         metrics = sum(len(job.wanted) for _, _, jobs in listed.values() for job in jobs)
-        say(f"CloudWatch: {metrics:,} metrics to read, at most {usd(metrics * METRIC_USD)} USD")
+        say(f"CloudWatch: {metrics:,} metrics to read, about {usd(metrics * METRIC_USD)} USD")
         if metrics > MAX_METRICS:
             say(f"  Only {MAX_METRICS:,} are read. Regions with missing figures are listed below.")
 
@@ -706,7 +720,7 @@ def read_inventory(aws, account, cache, now):
         }
         for done in as_completed(reading):
             data = clean(done.result(), account)
-            if not data["regions"][0]["unread"]:
+            if not data["regions"][0]["unread"] and "buckets" not in everywhere:
                 cache.save(reading[done], data)
             for key, items in data.items():
                 result[key] += items
@@ -739,9 +753,38 @@ def read_inventory(aws, account, cache, now):
 EC2_SERVICE = "Amazon Elastic Compute Cloud - Compute"
 # Usage types counted in instance hours, such as APS3-BoxUsage:t3.medium.
 INSTANCE_HOURS = re.compile(r"(^|-)(BoxUsage|SpotUsage|DedicatedUsage|HostBoxUsage|SchedUsage)\b")
-# Record types that are not usage or commitment fees.
-ADJUSTMENT = re.compile(r"credit|refund|tax|discount", re.IGNORECASE)
+# Record types that are usage or commitment fees, in lower case without spaces. AWS has two names
+# for some: DiscountedUsage is "Reservation applied usage" in the console.
+LINE_TYPES = {
+    "usage",
+    "discountedusage",
+    "reservationappliedusage",
+    "fee",
+    "rifee",
+    "recurring",
+    "recurringreservationfee",
+    "upfront",
+    "upfrontreservationfee",
+    "savingsplancoveredusage",
+    "savingsplannegation",
+    "savingsplanrecurringfee",
+    "savingsplanupfrontfee",
+    "support",
+    "supportfee",
+    "other",
+    "otherout-of-cyclecharges",
+}
+ADJUSTMENT_TYPES = {"credit", "refund", "tax"}  # and every type that ends in "discount"
 NO_REGION = "NoRegion"  # Cost Explorer's group name for costs without a Region
+
+
+def is_line(record_type):
+    return record_type.lower().replace(" ", "") in LINE_TYPES
+
+
+def is_known_adjustment(record_type):
+    name = record_type.lower().replace(" ", "")
+    return name in ADJUSTMENT_TYPES or name.endswith("discount")
 
 
 def one_of(dimension, values):
@@ -757,6 +800,7 @@ class CostReader:
         self.month = start.strftime("%Y-%m")
         self.period = {"Start": start.isoformat(), "End": end.isoformat()}
         self.requests = 0
+        self.estimated = False
 
     def request(self, **params):
         """One page. Every attempt counts, because AWS may charge for each."""
@@ -789,6 +833,7 @@ class CostReader:
         while True:
             page = self.request(**params)
             for result in page["ResultsByTime"]:
+                self.estimated = self.estimated or result.get("Estimated", False)
                 for group in result["Groups"]:
                     metrics = group["Metrics"]
                     if metrics["AmortizedCost"]["Unit"] != "USD":
@@ -813,8 +858,14 @@ class CostReader:
             raise CostProblem("no_data", "there are no costs for last month")
         adjustments = {}
         for _, record_type, amortized, _, _ in totals:
-            if ADJUSTMENT.search(record_type):
+            if not is_line(record_type):
                 adjustments[record_type] = adjustments.get(record_type, 0) + amortized
+        for name, amount in adjustments.items():
+            if not is_known_adjustment(name):
+                # Kept apart under its own name, so that it is neither lost nor taken for usage.
+                shown = clean(name, self.account)
+                say(f'  This version does not know this kind of cost: "{shown}", {amount} USD.')
+                say("  It is listed as an adjustment and is not in the cost of any service.")
         charges = [row for row in totals if row[1] not in adjustments]
         no_adjustments = [{"Not": one_of("RECORD_TYPE", adjustments)}] if adjustments else []
 
@@ -849,8 +900,19 @@ class CostReader:
                 {"type": name, "amount": decimal_text(amount)}
                 for name, amount in sorted(adjustments.items())
             ],
-            "servers_by_payment": self.servers_by_payment(lines, no_adjustments),
+            "servers_by_payment": self.breakdown(lines, no_adjustments),
         }
+
+    def breakdown(self, lines, no_adjustments):
+        """An extra. Without it the costs are still complete, so a problem does not lose them."""
+        try:
+            return self.servers_by_payment(lines, no_adjustments)
+        except Stop:
+            raise
+        except Exception as error:
+            say("  The costs are complete, but not the part on how servers were paid for:")
+            say(f"  {cost_problem(error).reason}")
+            return []
 
     def servers_by_payment(self, lines, no_adjustments):
         """Instance hours by operating system and by how they were paid for."""
@@ -861,7 +923,9 @@ class CostReader:
         if not regions:
             return []
         if any(len(found) > 1 for found in regions.values()):
-            raise CostProblem("error", "a usage type belongs to more than one Region")
+            raise CostProblem(
+                "error", "Cost Explorer lists the same server hours in more than one Region"
+            )
 
         conditions = [one_of("SERVICE", [EC2_SERVICE]), *no_adjustments]
         by_purchase = self.groups("USAGE_TYPE", "PURCHASE_TYPE", *conditions)
@@ -907,7 +971,11 @@ def cost_problem(error):
 
 def read_cost(aws, account, now):
     try:
-        return CostReader(aws, account, now).read()
+        reader = CostReader(aws, account, now)
+        cost = reader.read()
+        if reader.estimated:
+            say("  AWS says that last month's costs are still an estimate. They can change.")
+        return cost
     except Stop:
         raise
     except Exception as error:
@@ -1015,7 +1083,8 @@ def usd(amount):
 def confirm(ask):
     cost, metrics = MAX_COST_REQUESTS * COST_REQUEST_USD, MAX_METRICS * METRIC_USD
     say("This only reads. Nothing in your AWS account is changed.")
-    say(f"AWS charges for some of the reads: at most {usd(cost + metrics)} USD for one run,")
+    # Not "at most": boto3 repeats failed CloudWatch requests, and those are not counted.
+    say(f"AWS charges for some of the reads: about {usd(cost + metrics)} USD at most for one run,")
     say(f"which is {usd(cost)} for Cost Explorer and {usd(metrics)} for CloudWatch.")
     if not ask:
         return
