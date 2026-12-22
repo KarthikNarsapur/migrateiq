@@ -1,14 +1,12 @@
 /** What runs, and what waits for the user, at the top of the pages that start an assessment. */
 
 import { AlertIcon, ClockIcon } from "../landing/icons";
-import { navigate, pathFor, type Route } from "../router";
-import { isPlainClick } from "../shell/plainClick";
+import { RouteLink } from "../shell/RouteLink";
 import { runningText, waitingText } from "../tracker/progress";
 import type { OptionId, TrackedAssessment } from "../tracker/tracker";
 
 function Item({ assessment }: { readonly assessment: TrackedAssessment }) {
   const { assessmentId, fileName, phase, running } = assessment;
-  const route: Route | null = assessmentId === null ? null : { name: "assessment", assessmentId };
   const name = <bdi>{fileName ?? "Assessment"}</bdi>;
   return (
     <li>
@@ -23,18 +21,10 @@ function Item({ assessment }: { readonly assessment: TrackedAssessment }) {
         <p className="running-name">{name}</p>
         <p>{running ? runningText(assessment) : waitingText(assessment)}</p>
       </div>
-      {route !== null && (
-        <a
-          className="lp-btn btn-secondary"
-          href={pathFor(route)}
-          onClick={(event) => {
-            if (!isPlainClick(event)) return;
-            event.preventDefault();
-            navigate(route);
-          }}
-        >
+      {assessmentId !== null && (
+        <RouteLink to={{ name: "assessment", assessmentId }} className="lp-btn btn-secondary">
           Open<span className="visually-hidden"> {name}</span>
-        </a>
+        </RouteLink>
       )}
     </li>
   );

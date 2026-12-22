@@ -57,6 +57,8 @@ export function AssessmentScreen({
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const openDelete = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
+  const statusCard = useRef<HTMLDivElement>(null);
+  const inCostForm = useRef(false);
 
   // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident;
   // when it closes, the focus goes back to the button that opened it.
@@ -96,6 +98,14 @@ export function AssessmentScreen({
   const needsCost = phase === "needs_cost";
   const running = assessment?.running === true;
   const busy = running || phase === "polling" || phase === "idle" || (phase === "settled" && state === null);
+
+  // The cost form went away with the focus in it: go on where its result is shown.
+  useEffect(() => {
+    if (needsCost || !inCostForm.current) return;
+    inCostForm.current = false;
+    statusCard.current?.focus();
+  }, [needsCost]);
+
   const statusTone =
     settled === null ? "neutral" : settled.status === "COMPLETED" ? "success" : "error";
   const statusText =
@@ -168,7 +178,7 @@ export function AssessmentScreen({
       )}
 
       {(phase !== "failed" || state !== null) && (
-        <div className={`lp-card status-card status-${statusTone}`}>
+        <div ref={statusCard} tabIndex={-1} className={`lp-card status-card status-${statusTone}`}>
           <div className="status-line">
             {busy && <span className="spinner" aria-hidden="true" />}
             {statusTone === "success" && <CheckIcon />}
@@ -205,7 +215,13 @@ export function AssessmentScreen({
       )}
 
       {needsCost && (
-        <form className="lp-card resume-form" onSubmit={submitCost} noValidate>
+        <form
+          className="lp-card resume-form"
+          onSubmit={submitCost}
+          onFocus={() => (inCostForm.current = true)}
+          onBlur={() => (inCostForm.current = false)}
+          noValidate
+        >
           <p>
             Enter the current monthly cost to start this assessment. If its file did not finish
             uploading, start a new assessment instead.

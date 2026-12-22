@@ -112,7 +112,7 @@ interface Call {
 /** The list calls, answered by hand and deaf to abort, so that a late answer really arrives. */
 let calls: Call[] = [];
 let others: Array<[string, string]> = [];
-let one: () => Response = () => jsonResponse(200, { status: "PENDING" });
+let one: () => Response | Promise<Response> = () => jsonResponse(200, { status: "PENDING" });
 let finishUpload: () => void = () => undefined;
 
 beforeEach(() => {
@@ -141,6 +141,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   container?.remove();
   clearSession();
@@ -178,7 +179,22 @@ const files = (view: HTMLElement) => [...view.querySelectorAll("tbody th")].map(
 const summary = (view: HTMLElement) => get(view, ".history-summary [role=status]").textContent;
 
 describe("the history page", () => {
-  it("loads once when opened, says so, and does not poll", async () => {
+  it("does not poll", async () => {
+    // Before the page is there, or a timer that it sets would be a real one.
+    vi.useFakeTimers();
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const view = render();
+    await pass(10);
+    calls[0]?.answer(jsonResponse(200, body([item(1)])));
+    await pass(10);
+    expect(files(view)).toEqual(["estate-1.csv"]);
+    // Less than the session lasts: without one no call would be made either.
+    await pass(1_200_000);
+    expect(view.querySelector(".app-shell")).not.toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("loads once when opened, and says so", async () => {
     const view = render();
     expect(get(view, "h1").textContent).toBe("History");
     expect(main(view)).toContain("last 7 days");
@@ -187,9 +203,6 @@ describe("the history page", () => {
     await answer(0, body([item(1), item(2)]));
     expect(summary(view)).toBe("Showing 2 assessments, newest first.");
     expect(files(view)).toEqual(["estate-1.csv", "estate-2.csv"]);
-    vi.useFakeTimers();
-    act(() => void vi.advanceTimersByTime(3_600_000));
-    vi.useRealTimers();
     expect(calls).toHaveLength(1);
   });
 
@@ -266,6 +279,17 @@ describe("the history page", () => {
     expect(view.querySelector("main img, main script")).toBeNull();
   });
 
+  it("tells two uploads of the same file apart by their date", async () => {
+    const view = render();
+    const file_name = "estate.csv";
+    await answer(0, body([item(1, { file_name }), item(2, { file_name, created_at: "2026-12-20T09:15:00Z" })]));
+    const dates = [...view.querySelectorAll("tbody a")].map(
+      (link) => document.getElementById(link.getAttribute("aria-describedby") ?? "")?.textContent,
+    );
+    expect(dates[0]).toContain("22 Dec 2026");
+    expect(dates[1]).toContain("20 Dec 2026");
+  });
+
   it("empty: offers a new assessment", async () => {
     const view = render();
     await answer(0, body([]));
@@ -279,6 +303,7 @@ describe("the history page", () => {
     const view = render();
     await answer(0, body([item(1)], { truncated: true }));
     expect(main(view)).toContain("may be missing, newer ones included");
+    expect(summary(view)).toBe("Showing 1 assessment. This list may be incomplete.");
     press(view, "Refresh");
     await answer(1, body([], { truncated: true }));
     expect(main(view)).toContain("This list may be incomplete");
@@ -290,7 +315,8 @@ describe("the history page", () => {
     const view = render();
     await answer(0, body([item(1), item(2, { status: "SECRET" })]));
     expect(files(view)).toEqual(["estate-1.csv"]);
-    expect(main(view)).toContain("1 assessment could not be shown");
+    expect(main(view)).toContain("because the details received were not valid");
+    expect(summary(view)).toBe("Showing 1 assessment. 1 assessment could not be shown.");
     expect(main(view)).not.toContain("SECRET");
   });
 
@@ -395,7 +421,7 @@ describe("stale answers", () => {
 });
 
 describe("an assessment opened from the history while its file is still uploading", () => {
-  it("starts with the typed cost once the upload finishes, without a notice", async () => {
+  it("says so, asks nothing about it, and starts with the typed cost once the upload finishes", async () => {
     const view = render("/on-prem/new");
     const drop = new Event("drop", { bubbles: true, cancelable: true });
     const dropped = [new File(["a,b\n"], "estate.csv", { type: "text/csv" })];
@@ -413,11 +439,40 @@ describe("an assessment opened from the history while its file is still uploadin
     await wait();
     expect(main(view)).toContain("Uploading the file");
     expect(view.querySelector("#resume-cost")).toBeNull();
+    expect(others).toEqual([]);
     finishUpload();
     await wait();
-    expect(others.at(-1)).toEqual(["POST", `${LIST}/${id(1)}/start`]);
-    expect(view.querySelector("#resume-cost")).toBeNull();
+    expect(others).toEqual([["POST", `${LIST}/${id(1)}/start`]]);
     expect(main(view)).toContain("Assessing the inventory");
     expect(get(view, ".app-notices").textContent).toBe("");
+  });
+});
+
+describe("starting one that was not started", () => {
+  async function openPending(): Promise<HTMLElement> {
+    const view = render(`/assessments/${id(1)}`);
+    await wait();
+    const cost = get<HTMLInputElement>(view, "#resume-cost");
+    cost.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "12500");
+    act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
+    return view;
+  }
+
+  it("takes the focus from the cost form to the status", async () => {
+    const view = await openPending();
+    press(view, "Start");
+    await wait();
+    expect(view.querySelector("#resume-cost")).toBeNull();
+    expect(document.activeElement).toBe(get(view, ".status-card"));
+  });
+
+  it("leaves the focus alone when it is not in the cost form", async () => {
+    const view = await openPending();
+    button(view, "New assessment").focus();
+    act(() => get<HTMLFormElement>(view, ".resume-form").requestSubmit());
+    await wait();
+    expect(view.querySelector("#resume-cost")).toBeNull();
+    expect(document.activeElement).toBe(button(view, "New assessment"));
   });
 });

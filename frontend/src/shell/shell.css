@@ -165,10 +165,6 @@ html:has(.app-notices > .notice) {
   transition: background-color var(--mq-duration-fast) var(--mq-easing);
 }
 
-.app-nav button.app-nav-link {
-  width: 100%;
-}
-
 .app-nav .app-nav-toggle {
   flex: none;
   justify-content: center;

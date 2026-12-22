@@ -177,8 +177,10 @@ describe("the owner's scenario", () => {
     expect(main()).toContain("Waiting for the malware scan to finish");
     expect(calls("POST /1/start")).toBe(1);
 
-    // To another page while the scan is pending.
-    await go({ name: "overview" });
+    // To the AWS to AWS page while the scan is pending.
+    act(() => get('nav[aria-label=Main] a[href="/aws-to-aws"]').click());
+    await pass();
+    expect(get("h1").textContent).toBe("AWS to AWS");
     expect(runningIn()).toEqual(["On-Prem to AWS"]);
     await pass(3_000);
     expect(calls("POST /1/start")).toBe(2);
@@ -201,7 +203,7 @@ describe("the owner's scenario", () => {
     expect(panel()).not.toContain("12500");
 
     server.set(id(1), "COMPLETED");
-    await go({ name: "history" });
+    await go({ name: "aws-to-aws" });
     const focused = document.activeElement;
     await pass(3_000);
     expect(news()).toContain("Assessment complete");
@@ -640,6 +642,20 @@ describe("after a refresh or a new sign-in", () => {
     expect(log).toEqual(["GET "]);
     expect(get("tbody").textContent).toContain("old-7.csv");
     expect(runningIn()).toEqual(["On-Prem to AWS"]);
+  });
+
+  it("a later list takes up what was started or has ended elsewhere", async () => {
+    rows = [row(7, "PENDING", 60_000), row(8, "PENDING", 60_000)];
+    await open("/on-prem/history");
+    rows = [row(7, "QUEUED", 60_000), row(8, "FAILED", 60_000)];
+    server.set(id(7), "QUEUED");
+    press("Refresh");
+    await pass();
+    expect(runningIn()).toEqual(["On-Prem to AWS"]);
+    await go({ name: "upload" });
+    expect(panel()).toContain("old-7.csv");
+    expect(panel()).not.toContain("old-8.csv");
+    expect(news()).toBe("");
   });
 
   it("the list knows nothing better than the tracker", async () => {

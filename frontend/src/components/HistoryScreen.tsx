@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { HISTORY_DAYS, type AssessmentState, type History, type HistoryRow } from "../api/assessments";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ClockIcon, GaugeIcon, RefreshIcon } from "../landing/icons";
-import { navigate, pathFor, type Route } from "../router";
-import { isPlainClick } from "../shell/plainClick";
+import { RouteLink } from "../shell/RouteLink";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { ErrorNotice } from "./ErrorNotice";
 import { grouped } from "./format";
@@ -42,12 +41,6 @@ const LOCAL_TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeS
 
 const counted = (n: number): string => `${n} ${n === 1 ? "assessment" : "assessments"}`;
 
-function open(event: MouseEvent<HTMLAnchorElement>, route: Route): void {
-  if (!isPlainClick(event)) return;
-  event.preventDefault();
-  navigate(route);
-}
-
 /** The visible label of a stacked row. Screen readers already get it from the column header. */
 function CellLabel({ children }: { readonly children: string }) {
   return (
@@ -59,17 +52,18 @@ function CellLabel({ children }: { readonly children: string }) {
 
 function Row({ row, tracked }: { readonly row: HistoryRow; readonly tracked: TrackedAssessment | undefined }) {
   const status = statusOf(row, tracked);
-  const route: Route = { name: "assessment", assessmentId: row.assessmentId };
+  // Two uploads can have the same file name.
+  const createdId = `created-${row.assessmentId}`;
   return (
     <tr role="row">
       <th role="rowheader" scope="row" className="history-file">
-        <a href={pathFor(route)} onClick={(event) => open(event, route)}>
+        <RouteLink to={{ name: "assessment", assessmentId: row.assessmentId }} aria-describedby={createdId}>
           <bdi>{row.fileName}</bdi>
-        </a>
+        </RouteLink>
       </th>
       <td role="cell">
         <CellLabel>Created</CellLabel>
-        <time dateTime={row.createdAt}>{LOCAL_TIME.format(new Date(row.createdAt))}</time>
+        <time id={createdId} dateTime={row.createdAt}>{LOCAL_TIME.format(new Date(row.createdAt))}</time>
       </td>
       <td role="cell">
         <CellLabel>Status</CellLabel>
@@ -140,13 +134,18 @@ export function HistoryScreen({
 
   const rows = history?.rows ?? [];
   const incomplete = history !== null && (history.truncated || history.skipped > 0);
+  // Said with the count, so that the warnings below are announced too.
+  const warnings = [
+    history?.truncated === true ? " This list may be incomplete." : "",
+    history !== null && history.skipped > 0 ? ` ${counted(history.skipped)} could not be shown.` : "",
+  ].join("");
   const summary = loading
     ? "Loading your assessments…"
     : error !== null || history === null
       ? ""
       : rows.length > 0
-        ? `Showing ${counted(rows.length)}${rows.length > 1 ? ", newest first" : ""}.`
-        : "No assessments to show.";
+        ? `Showing ${counted(rows.length)}${rows.length > 1 ? ", newest first" : ""}.${warnings}`
+        : `No assessments to show.${warnings}`;
   return (
     <div className="screen">
       <header className="page-head history-head">
@@ -193,7 +192,7 @@ export function HistoryScreen({
       {history?.truncated === true && (
         <Notice>
           <p>
-            This list may be incomplete. Some assessments from the last {HISTORY_DAYS} days may be
+            Some assessments from the last {HISTORY_DAYS} days may be
             missing, newer ones included.
           </p>
         </Notice>

@@ -83,13 +83,16 @@ describe("routes", () => {
     ["/", { name: "overview" }],
     [UPLOAD, { name: "upload" }],
     [HISTORY, { name: "history" }],
+    ["/aws-to-aws", { name: "aws-to-aws" }],
+    ["/azure-to-aws", { name: "azure-to-aws" }],
+    ["/gcp-to-aws", { name: "gcp-to-aws" }],
     [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],
   ])("%s goes both ways", (path, route) => {
     expect(parseRoute(path)).toEqual(route);
     expect(pathFor(route)).toBe(path);
   });
 
-  it.each(["/x", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
+  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
     "unknown path %s shows the overview and asks for nothing of its own",
     (path) => {
       expect(parseRoute(path)).toEqual({ name: "overview" });
@@ -154,7 +157,7 @@ describe("menu", () => {
     const view = render(UPLOAD);
     for (const label of LATER) {
       act(() => toggle(view, label).click());
-      expect(group(view, label).querySelector("a")).toBeNull();
+      expect(entries(view, label).querySelector("a, button")).toBeNull();
     }
     const soon = [...view.querySelectorAll<HTMLElement>(".app-nav-soon")];
     expect(soon).toHaveLength(6);
@@ -214,11 +217,19 @@ describe("menu", () => {
     act(() => menu.click());
     expect(view.querySelectorAll("nav[aria-label=Main] ul ul:not([hidden])")).toHaveLength(0);
     expect(groups(view).map((item) => get(item, ".app-nav-link").textContent)).toEqual(OPTIONS);
-    act(() => toggle(view, "GCP to AWS").click());
+    act(() => link(view, "/gcp-to-aws").click());
+    expect(window.location.pathname).toBe("/gcp-to-aws");
     expect(menu.getAttribute("aria-expanded")).toBe("true");
     expect(expanded(view)).toEqual(["On-Prem to AWS", "GCP to AWS"]);
   });
 });
+
+const go = (step: () => void) =>
+  act(async () => {
+    const arrived = new Promise((done) => window.addEventListener("popstate", done, { once: true }));
+    step();
+    await arrived;
+  });
 
 describe("menu and history", () => {
   it("On-Prem to AWS, narrowed to icons, opens the overview and widens the menu", () => {
@@ -233,12 +244,6 @@ describe("menu and history", () => {
 
   it("follows Back and Forward with the marker and the open list", async () => {
     const view = render();
-    const go = (step: () => void) =>
-      act(async () => {
-        const arrived = new Promise((done) => window.addEventListener("popstate", done, { once: true }));
-        step();
-        await arrived;
-      });
     act(() => link(view, UPLOAD).click());
     act(() => toggle(view, "On-Prem to AWS").click());
     expect(expanded(view)).toEqual([]);
@@ -274,6 +279,75 @@ describe("menu on small screens", () => {
     act(() => link(view, UPLOAD).click());
     expect(isOpen(view)).toBe(false);
     expect(window.location.pathname).toBe(UPLOAD);
+    expect(document.activeElement).toBe(get(view, "main"));
+  });
+});
+
+describe("the options that are not available yet", () => {
+  const PLANNED = [
+    ["AWS to AWS", "/aws-to-aws", "an existing AWS environment"],
+    ["Azure to AWS", "/azure-to-aws", "Microsoft Azure"],
+    ["GCP to AWS", "/gcp-to-aws", "Google Cloud"],
+  ] as const;
+
+  it.each(PLANNED)("%s: its name opens its own page and list, and only it is current", (label, path, source) => {
+    const view = render();
+    act(() => link(view, path).click());
+    expect(window.location.pathname).toBe(path);
+    expect(h1(view)).toBe(label);
+    const main = get(view, "main");
+    for (const text of ["Coming soon", `moving from ${source} to AWS`, "No assessment can be started here"]) {
+      expect(main.textContent).toContain(text);
+    }
+    expect(main.textContent).not.toContain("From inventory to plan");
+    expect(main.querySelector("button, input, form")).toBeNull();
+    expect(current(view)).toEqual([[label, "page"]]);
+    expect(expanded(view)).toContain(label);
+    expect(document.activeElement).toBe(main);
+    expect(pageRequests(fetchMock.mock.calls)).toEqual([]);
+    act(() => get<HTMLAnchorElement>(main, 'a[href="/"]').click());
+    expect(h1(view)).toBe("On-Prem to AWS");
+    expect(current(view)).toEqual([["On-Prem to AWS", "page"]]);
+  });
+
+  it.each(PLANNED)("%s: opened by its address, only its own list is open", (label, path) => {
+    const view = render(path);
+    expect(h1(view)).toBe(label);
+    expect(expanded(view)).toEqual([label]);
+    expect(current(view)).toEqual([[label, "page"]]);
+  });
+
+  it.each(PLANNED)("%s: the name and the chevron are separate, native keyboard stops", (label, path) => {
+    const view = render(UPLOAD);
+    const stops = [...group(view, label).querySelectorAll<HTMLElement>(".app-nav-row > *")];
+    expect(stops.map((stop) => [stop.tagName, stop.getAttribute("href")])).toEqual([["A", path], ["BUTTON", null]]);
+    for (const stop of stops) {
+      stop.focus();
+      expect(document.activeElement).toBe(stop);
+    }
+  });
+
+  it("Back and Forward show the right option", async () => {
+    const view = render();
+    act(() => link(view, "/aws-to-aws").click());
+    act(() => link(view, "/azure-to-aws").click());
+    expect(h1(view)).toBe("Azure to AWS");
+    await go(() => window.history.back());
+    expect(h1(view)).toBe("AWS to AWS");
+    expect(current(view)).toEqual([["AWS to AWS", "page"]]);
+    await go(() => window.history.back());
+    expect(h1(view)).toBe("On-Prem to AWS");
+    await go(() => window.history.forward());
+    expect(current(view)).toEqual([["AWS to AWS", "page"]]);
+  });
+
+  it.each(PLANNED)("%s: on a small screen the menu closes and the page gets the focus", (label, path) => {
+    small();
+    const view = render();
+    act(() => get<HTMLButtonElement>(view, "button[aria-controls=app-sidebar]").click());
+    act(() => link(view, path).click());
+    expect(get(view, "#app-sidebar").getAttribute("role")).toBeNull();
+    expect(h1(view)).toBe(label);
     expect(document.activeElement).toBe(get(view, "main"));
   });
 });
