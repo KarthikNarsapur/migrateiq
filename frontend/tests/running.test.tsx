@@ -527,7 +527,6 @@ describe("the end of the session", () => {
   });
 
   it("what was under way for the last user does not go on for the next one", async () => {
-    rows = [row(7, "QUEUED", 60_000)];
     server.set(id(7), "QUEUED");
     held = [];
     await open(); // the list is on its way
@@ -536,11 +535,11 @@ describe("the end of the session", () => {
     await submit(); // an assessment waits for its next poll
     expect(late).toHaveLength(1);
     await go({ name: "upload" });
-    rows = [];
     act(() => clearSession());
     act(() => signIn("d.e.f"));
     await pass();
     log = [];
+    rows = [row(7, "QUEUED", 60_000)]; // what the late list says
     late.forEach((release) => release());
     await pass(HOUR);
     expect(log).toEqual([]);
