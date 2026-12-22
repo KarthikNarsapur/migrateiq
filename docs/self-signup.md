@@ -79,8 +79,9 @@ Any change of version also updates `backend/tests/test_infra_login_branding_stat
 
 ## Verify before public launch
 
-Sign-up has been run against the dev pool on the classic pages (version 1). Nothing has been verified on
-version 2 yet.
+Sign-up has been run against the dev pool on the classic pages (version 1). On version 2 the
+owner has seen the sign-in and authenticator pages load and signed in (2026-12-22); the checks below are
+still open.
 
 - [ ] In dev, run one sign-up end to end: click Signup, create the account, confirm the email code and
   land signed in (then enrol MFA and check the ID token claim as in the acceptance steps below).

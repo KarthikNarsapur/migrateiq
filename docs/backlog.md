@@ -1,6 +1,6 @@
 # MigrateIQ backlog (status: todo / doing / done / blocked-human)
 
-Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-17 by the orchestrator.
+Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-22 by the orchestrator.
 
 ## T1 (application)
 | Item | Status | PR |
@@ -24,13 +24,13 @@ Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-17 by the orch
 | T2-5 Web hosting (CloudFront, OAC, WAF, headers) | done; CloudFront blocked by AWS account verification, dev served from Cloudflare Pages instead (see T3-1) | #23 |
 | T2-6 Alarms (encrypted SNS topic, 5XX, 429, WAF, DLQ, Lambda, tenant isolation) | done | #25 |
 | T2-7 Lifecycle rules and DynamoDB TTL fix | done | #29 |
-| T2-8 End-to-end runbook | doing | - |
+| T2-8 End-to-end runbook | written; first live run partial (`docs/ftr/evidence/e2e-dev-2026-12-21.md`), open checks are H6 | #47 |
 
 ## Human only
 - H1 done: PR #27 merged and `infra/bootstrap/apply.sh` run (latest apply after #49, second plan no changes).
-- H2 Run the price snapshot script and commit the snapshot.
+- H2 done for the 2026-12-18 snapshot (#40). It is refused from 2027-01-22: refresh it by 2027-01-15.
 - H3 Supply a sanitised RVTools export.
-- H4 Confirm the SNS alarm email subscription.
+- H4 done 2026-12-21.
 - H5 CloudThat decisions: retention (30 days default), upload expiry (7 days), quotas, company accounts.
 - H6 Execute the end-to-end runbook against dev (T2-8) and supply FTR evidence that lives outside the repository (root MFA, CloudTrail, contacts, incident response).
 - H7 Approve or decline a one-off cleanup of dev items written under the old `ttl` attribute name (deletes data).
@@ -50,7 +50,21 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T4-1 | Alarms: rejections, object version, price snapshot expiring and refused (G-LOG-6, G-PRC-3 code) | done, deployed | #48 |
 | T4-2 | Bootstrap: boundary `DeleteAssessmentObjects`, `kms:DeleteAlias` on tagged dev keys | done, applied | #49 |
 | T4-3 | Cost: unused CloudFront WAF, web key and web bucket gated on `enable_cloudfront` and destroyed on dev (about 10 USD a month) | done, deployed | #50, #51, #52 |
-| T4-4 | Customer deletion of one assessment (`DELETE /assessments/{id}`, G-DATA-6 part) | done, deployed; not yet exercised live | #53 |
+| T4-4 | Customer deletion of one assessment (`DELETE /assessments/{id}`, G-DATA-6 part) | done, deployed; the owner has deleted an assessment on dev | #53, #55 |
 | T4-5 | Logs CMK (G-ENC-2) | declined (cost, owner) | - |
-| T4-6 | Accuracy on complex inventories: cheapest-fit sizing, licence gaps flagged, complex RVTools parsing, approved defaults as explained assumptions, per-service monthly summary | done (needs real-file proof, T4-7) | #57, #61, estimate-defaults PR |
+| T4-6 | Accuracy on complex inventories: cheapest-fit sizing, licence gaps flagged, complex RVTools parsing, approved defaults as explained assumptions, per-service monthly summary | done (needs real-file proof, T4-7) | #57, #61, #62 |
 | T4-7 | Real sanitised RVTools export to prove accuracy (A5) | blocked-human (H3) | - |
+
+## Added 2026-12-22
+| ID | Item | Status | PR |
+|---|---|---|---|
+| T5-1 | Public landing page; direct Cognito sign-up from it | done, live | #59, #60 |
+| T5-2 | Signed-in app shell, sidebar with four migration options, On-Prem overview | done, live | #64, #66 |
+| T5-3 | Styled Cognito sign-in and sign-up pages (managed login version 2) | done, live; checklist in `docs/self-signup.md` open (T5-7) | #63, #65 |
+| T5-4 | History of the last 7 days (`GET /assessments` and its page) | done, deployed; not yet confirmed with real data | #67, #68 |
+| T5-5 | A page for each migration option; AWS, Azure and GCP marked "Coming soon" | done, live | #68 |
+| T5-6 | Running assessments remembered across pages | doing | - |
+| T5-7 | Owner's test round: History, a sign-up with a never-used email on the new pages, the rest of the login checklist, real RVTools export (T4-7) | blocked-human | - |
+| T5-8 | Security testing of the pilot on dev: plan approved by the owner before anything runs | todo, after T5-7 | - |
+
+Phase-1 starts after T5-7 and T5-8, on the gate above. First decision it needs: which inventory tool to support for AWS, Azure and GCP.
