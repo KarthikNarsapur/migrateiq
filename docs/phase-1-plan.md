@@ -1,6 +1,6 @@
 # Phase-1 plan: AWS to AWS
 
-Status: **draft for the owner's approval, 2026-12-22. Nothing here is built.** `CLAUDE.md` wins over
+Status: **approved by the owner on 2026-12-22. Stage 1 is in progress.** Section 6 still needs its own approval. `CLAUDE.md` wins over
 anything in this file.
 
 ## 1. What the owner decided
@@ -190,7 +190,7 @@ The limit is 15 USD a month for dev. Expected change, to be measured in stage 1:
 
 | # | What | When | Recommended |
 |---|---|---|---|
-| 1 | This plan and its order | Now | Approve |
+| 1 | This plan and its order | Approved 2026-12-22 | - |
 | 2 | Run the script once in the dev account and send the file. It stays out of the repository | Stage 1, once built | Yes. No 24-hour wait. The Data Exports file already on its way is used to check the result |
 | 3 | The owner's extra features, if they affect AWS to AWS | Before stage 3 | Discuss now |
 | 4 | Security design of section 6 and the boundary change | Before stage 4 | Separate review |
