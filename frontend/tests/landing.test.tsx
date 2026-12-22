@@ -152,11 +152,13 @@ describe("landing page (signed out)", () => {
     }));
     const view = render(<App config={testConfig()} signInError={null} />);
     const landing = view.querySelector(".landing") as HTMLElement;
+    let finish = (): void => undefined;
+    const finished = new Promise<void>((resolve) => (finish = resolve));
     const themesInWipe: Array<string | undefined> = [];
     const start = vi.fn((update: () => void) => {
       update();
       themesInWipe.push(landing.dataset.theme);
-      return { ready: Promise.resolve() };
+      return { ready: Promise.resolve(), finished };
     });
     const animate = vi.fn();
     const toggle = view.querySelector("button[aria-label='Dark mode']") as HTMLButtonElement;
@@ -165,18 +167,28 @@ describe("landing page (signed out)", () => {
     Object.defineProperty(document, "startViewTransition", { value: start, configurable: true });
     try {
       await act(async () => toggle.click());
+      expect(landing.dataset.theme).toBe("dark");
+      // During a wipe the theme still changes, but no second transition starts (it crashes Chromium).
+      await act(async () => toggle.click());
+      expect(landing.dataset.theme).toBe("light");
+      expect(start).toHaveBeenCalledTimes(wipes);
+      await act(async () => finish());
+      await act(async () => toggle.click());
+      expect(landing.dataset.theme).toBe("dark");
     } finally {
       Reflect.deleteProperty(document.documentElement, "animate");
       Reflect.deleteProperty(document, "startViewTransition");
     }
-    expect(start).toHaveBeenCalledTimes(wipes);
-    expect(animate).toHaveBeenCalledTimes(wipes);
+    expect(start).toHaveBeenCalledTimes(wipes * 2);
+    expect(themesInWipe).toEqual(reduced ? [] : ["dark", "dark"]); // rendered before the browser's snapshot
+    expect(animate).toHaveBeenCalledTimes(wipes * 2);
     if (!reduced) {
-      const { clipPath } = animate.mock.calls[0]?.[0] as { clipPath: string[] };
-      expect(clipPath[0]).toBe(`circle(0 at ${window.innerWidth - 30}px 30px)`); // the button's centre
+      const [frames, options] = animate.mock.calls[0] as [{ clipPath: string[] }, { pseudoElement: string }];
+      const [x, y] = [window.innerWidth - 30, 30]; // the button's centre
+      const radius = Math.hypot(x, window.innerHeight - y); // to the farthest corner
+      expect(frames.clipPath).toEqual([`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`]);
+      expect(options.pseudoElement).toBe("::view-transition-new(root)");
     }
-    expect(themesInWipe).toEqual(reduced ? [] : ["dark"]); // rendered before the browser's snapshot
-    expect(landing.dataset.theme).toBe("dark");
   });
 
   it("defaults to light without matchMedia, and follows a system change before any choice", () => {
