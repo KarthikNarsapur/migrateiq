@@ -692,7 +692,10 @@ def _width(data: bytes, size: float, bold: bool) -> float:
 
 def _fit(text: str, max_width: float, size: float, bold: bool = False) -> bytes:
     """The text, or its longest prefix plus "..." that fits. One pass over the characters."""
-    data = _winansi(text)
+    return _fit_bytes(_winansi(text), max_width, size, bold)
+
+
+def _fit_bytes(data: bytes, max_width: float, size: float, bold: bool = False) -> bytes:
     if _width(data, size, bold) <= max_width:
         return data
     ellipsis = b"..."
@@ -706,23 +709,27 @@ def _fit(text: str, max_width: float, size: float, bold: bool = False) -> bytes:
 
 
 def _wrap(text: str, max_width: float, size: float, max_lines: int) -> list[bytes]:
-    """The text on up to `max_lines` lines, broken at spaces. What is left over, or a word longer
-    than a line, is cut with "..."."""
-    whole = _winansi(text)
-    if _width(whole, size, False) <= max_width:
-        return [whole]
-    words = text.split()
+    """The text on up to `max_lines` lines, broken at the last space that fits, or inside a word
+    longer than a line. What is left over is cut with "...". Each character is measured at most
+    twice per line, however the text is spaced."""
+    data = _winansi(text)
+    if _width(data, size, False) <= max_width:
+        return [data]
+    rest = b" ".join(data.split())
     lines: list[bytes] = []
-    while words and len(lines) < max_lines - 1:
-        count = 1
-        while count < len(words) and (
-            _width(_winansi(" ".join(words[: count + 1])), size, False) <= max_width
-        ):
-            count += 1
-        lines.append(_fit(" ".join(words[:count]), max_width, size))
-        words = words[count:]
-    if words:
-        lines.append(_fit(" ".join(words), max_width, size))
+    while len(lines) < max_lines - 1 and _width(rest, size, False) > max_width:
+        used = 0.0
+        end = 0
+        while end < len(rest):
+            used += _width(rest[end : end + 1], size, False)
+            if used > max_width:
+                break
+            end += 1
+        space = rest.rfind(b" ", 0, end + 1)
+        end = space if space > 0 else max(end, 1)
+        lines.append(rest[:end])
+        rest = rest[end:].lstrip(b" ")
+    lines.append(_fit_bytes(rest, max_width, size))
     return lines
 
 
@@ -749,8 +756,8 @@ class _Column:
 
 
 _TABLE = (
-    _Column("Server", 99),
-    _Column("Operating system", 92, lines=2),
+    _Column("Server", 99, lines=2),
+    _Column("Operating system", 92, lines=3),
     _Column("vCPU", 28, True),
     _Column("Mem GiB", 40, True),
     _Column("Instance", 70),
@@ -890,7 +897,7 @@ def _table_row(
 
 def _sizing_table(pages: _Pages, servers: Sequence[_Server]) -> None:
     size = 7.5
-    pages.ensure(3 * (size + 5))
+    pages.ensure(4 * (size + 5))  # the header and the tallest first row
     _table_header(pages, size)
     for server in servers:
         _table_row(
@@ -930,10 +937,12 @@ def _unsized(pages: _Pages, servers: Sequence[_Server]) -> None:
         reason = "; ".join(_note_text(c) for c in reasons) or STATUS_TEXT.get(
             server.status, server.status
         )
-        pages.ensure(size + 4)
+        lines = _wrap(reason, _CONTENT_WIDTH - 186, size, 2)
+        pages.ensure(len(lines) * (size + 4))
         pages.text(MARGIN, _fit(server.name, 180, size), size)
-        pages.text(MARGIN + 186, _fit(reason, _CONTENT_WIDTH - 186, size), size)
-        pages.advance(size + 4)
+        for index, data in enumerate(lines):
+            pages.text(MARGIN + 186, data, size, down=index * (size + 4))
+        pages.advance(len(lines) * (size + 4))
 
 
 def _layout(report: _Report) -> list[list[str]]:

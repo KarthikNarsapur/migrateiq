@@ -447,7 +447,8 @@ class TestPdfInjection:
         name = "W" * 200
         data = build_pdf(document([server_doc(name)]), generated_at=GENERATED_AT)
         shown = [t for t in pdf_text(data) if t.startswith("WW")]
-        assert shown and all(t.endswith("...") and len(t) < 30 for t in shown)
+        assert len(shown) == 2 and all(len(t) < 30 for t in shown)  # two lines, the last one cut
+        assert shown[1].endswith("...")
 
     def test_title_in_the_info_dictionary_is_escaped(self) -> None:
         data = build_pdf(document(), generated_at=GENERATED_AT)
@@ -738,3 +739,30 @@ class TestNothingIsCutOff:
             body = [h for h in heights if h != 40]
             assert min(body) >= 64 - 5
             assert stream.count(b"(Microsoft Windows") == stream.count(b"(srv-")
+            assert stream.count(b"(\\(64-bit\\)") == stream.count(b"(srv-")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Microsoft Windows Server 2016 or later (64-bit)",
+            "Microsoft Windows Server 2019 Datacenter (64-bit)",
+            "Red Hat Enterprise Linux 8 (64-bit)",
+            "SUSE Linux Enterprise 15 (64-bit)",
+        ],
+    )
+    def test_common_operating_systems_are_whole(self, name: str) -> None:
+        runs = pdf_text(build_pdf(document([server_doc(os=name)]), generated_at=GENERATED_AT))
+        assert name in " ".join(runs)
+        assert not any(run.endswith("...") for run in runs)
+
+    def test_names_that_differ_late_can_be_told_apart(self) -> None:
+        names = [f"prod-app-server-mumbai-{n:02d}.corp" for n in (1, 2)]
+        servers = [server_doc(name) for name in names]
+        text = "".join(pdf_text(build_pdf(document(servers), generated_at=GENERATED_AT)))
+        assert all(name in text for name in names)
+
+    def test_wrapping_does_not_depend_on_the_spacing(self) -> None:
+        servers = [server_doc("i " * 128, os="i " * 128) for _ in range(MAX_REPORT_SERVERS)]
+        start = time.perf_counter()
+        build_reports(document(servers), generated_at=GENERATED_AT)
+        assert time.perf_counter() - start < 15  # 240 s is the worker's budget
