@@ -198,7 +198,9 @@ the page.
    `<test-user-a>` and a new password (the pool's policy applies: length, upper, lower, number,
    symbol).
 3. Cognito emails a confirmation code to that address. Enter it. (If it does not arrive, check spam
-   and the 50 a day default-sender cap in `docs/self-signup.md`.)
+   and the 50 a day default-sender cap in `docs/self-signup.md`.) If the page shows "User cannot be
+   confirmed. Current status is CONFIRMED", the account works: go back to the site and choose Login.
+   Record it (`docs/self-signup.md`, "Code entry error seen on the classic pages").
 4. Sign in. Cognito asks you to set up an authenticator app: scan the QR code with your app, enter
    the 6-digit code. **Do not screenshot the QR code or the secret.**
 5. You return to `<app-url>`, signed in, on the upload screen.
