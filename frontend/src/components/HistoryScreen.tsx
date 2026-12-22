@@ -49,17 +49,19 @@ function CellLabel({ children }: { readonly children: string }) {
 
 function Row({ row }: { readonly row: HistoryRow }) {
   const status = STATUS[row.status];
+  // Two uploads can have the same file name.
+  const createdId = `created-${row.assessmentId}`;
   const route: Route = { name: "assessment", assessmentId: row.assessmentId };
   return (
     <tr role="row">
       <th role="rowheader" scope="row" className="history-file">
-        <a href={pathFor(route)} onClick={(event) => open(event, route)}>
+        <a href={pathFor(route)} aria-describedby={createdId} onClick={(event) => open(event, route)}>
           <bdi>{row.fileName}</bdi>
         </a>
       </th>
       <td role="cell">
         <CellLabel>Created</CellLabel>
-        <time dateTime={row.createdAt}>{LOCAL_TIME.format(new Date(row.createdAt))}</time>
+        <time id={createdId} dateTime={row.createdAt}>{LOCAL_TIME.format(new Date(row.createdAt))}</time>
       </td>
       <td role="cell">
         <CellLabel>Status</CellLabel>
@@ -121,13 +123,18 @@ export function HistoryScreen({ config, onNew }: { readonly config: AppConfig; r
 
   const rows = history?.rows ?? [];
   const incomplete = history !== null && (history.truncated || history.skipped > 0);
+  // Said with the count, so that the warnings below are announced too.
+  const warnings = [
+    history?.truncated === true ? " This list may be incomplete." : "",
+    history !== null && history.skipped > 0 ? ` ${counted(history.skipped)} could not be shown.` : "",
+  ].join("");
   const summary = loading
     ? "Loading your assessments…"
     : error !== null || history === null
       ? ""
       : rows.length > 0
-        ? `Showing ${counted(rows.length)}${rows.length > 1 ? ", newest first" : ""}.`
-        : "No assessments to show.";
+        ? `Showing ${counted(rows.length)}${rows.length > 1 ? ", newest first" : ""}.${warnings}`
+        : `No assessments to show.${warnings}`;
   return (
     <div className="screen">
       <header className="page-head history-head">
@@ -174,7 +181,7 @@ export function HistoryScreen({ config, onNew }: { readonly config: AppConfig; r
       {history?.truncated === true && (
         <Notice>
           <p>
-            This list may be incomplete. Some assessments from the last {HISTORY_DAYS} days may be
+            Some assessments from the last {HISTORY_DAYS} days may be
             missing, newer ones included.
           </p>
         </Notice>

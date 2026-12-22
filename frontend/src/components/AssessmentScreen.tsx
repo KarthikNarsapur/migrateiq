@@ -71,6 +71,15 @@ export function AssessmentScreen({
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const openDelete = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
+  const statusCard = useRef<HTMLDivElement>(null);
+  const inCostForm = useRef(false);
+  // Another cost starts another poll (below): what the last one ended with no longer holds.
+  const [polledCost, setPolledCost] = useState(cost);
+  if (polledCost !== cost) {
+    setPolledCost(cost);
+    setOutcome(null);
+    setError(null);
+  }
 
   // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident;
   // when it closes, the focus goes back to the button that opened it.
@@ -86,11 +95,15 @@ export function AssessmentScreen({
 
   useEffect(() => {
     const controller = new AbortController();
-    pollAssessment(config, assessmentId, cost, setState, controller.signal)
-      .then(setOutcome)
-      .catch((caught: unknown) => {
-        if (!controller.signal.aborted) setError(caught);
-      });
+    // A request that was under way when its poll was replaced can still be answered.
+    const ifCurrent =
+      <T,>(set: (value: T) => void) =>
+      (value: T): void => {
+        if (!controller.signal.aborted) set(value);
+      };
+    pollAssessment(config, assessmentId, cost, ifCurrent(setState), controller.signal)
+      .then(ifCurrent(setOutcome))
+      .catch(ifCurrent(setError));
     return () => controller.abort();
   }, [config, assessmentId, cost, attempt]);
 
@@ -123,9 +136,16 @@ export function AssessmentScreen({
   }
 
   const settled = outcome?.kind === "settled" ? outcome.state : null;
-  const needsCost = outcome?.kind === "needs_cost" && cost === null;
-  const running =
-    error === null && (outcome === null || (outcome.kind === "needs_cost" && !needsCost));
+  const needsCost = outcome?.kind === "needs_cost";
+  const running = settled === null && outcome === null && error === null;
+
+  // The cost form went away with the focus in it: go on where its result is shown.
+  useEffect(() => {
+    if (needsCost || !inCostForm.current) return;
+    inCostForm.current = false;
+    statusCard.current?.focus();
+  }, [needsCost]);
+
   const statusTone =
     settled === null ? "neutral" : settled.status === "COMPLETED" ? "success" : "error";
   return (
@@ -190,7 +210,7 @@ export function AssessmentScreen({
       )}
 
       {(state !== null || error === null) && (
-        <div className={`lp-card status-card status-${statusTone}`}>
+        <div ref={statusCard} tabIndex={-1} className={`lp-card status-card status-${statusTone}`}>
           <div className="status-line">
             {running && <span className="spinner" aria-hidden="true" />}
             {statusTone === "success" && <CheckIcon />}
@@ -223,7 +243,13 @@ export function AssessmentScreen({
       )}
 
       {needsCost && (
-        <form className="lp-card resume-form" onSubmit={submitCost} noValidate>
+        <form
+          className="lp-card resume-form"
+          onSubmit={submitCost}
+          onFocus={() => (inCostForm.current = true)}
+          onBlur={() => (inCostForm.current = false)}
+          noValidate
+        >
           <p>
             Enter the current monthly cost to start this assessment. If its file did not finish
             uploading, start a new assessment instead.
