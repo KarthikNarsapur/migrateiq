@@ -11,7 +11,7 @@ The three existing calls are used, with the same sign-in, tenant rules, malware 
 | `POST /assessments/{id}/start` | For an `application/json` upload the body is exactly `{}`. For the others `current_monthly_cost` and `region` stay required. The wrong body for the file type is a 400 |
 | `GET /assessments/{id}` | When completed, the body below |
 | `GET /assessments` | Every row also has `kind`: `servers` or `aws_account` |
-| `POST` of a report link | An AWS account assessment has no reports yet: 404, as for any missing report |
+| `GET /assessments/{id}/report/{format}` | An AWS account assessment has no reports yet: 404 `not_found`, whatever its status, as for an unknown assessment |
 
 ## Completed body
 
@@ -58,7 +58,22 @@ instead.** Sums are made on exact values and rounded once.
 
 ## Storage
 
-The uploaded file is deleted once the assessment has ended (completed or invalid). The result is kept like any other
-(30 days, delete button).
+The worker deletes the uploaded file once the assessment has ended (completed or invalid). The result is kept like
+any other (30 days, delete button).
+
+**When the bytes are really gone.** The bucket is versioned, and the permissions boundary does not allow deleting a
+version. The delete therefore hides the file at once behind a delete marker, and the bucket lifecycle removes the
+bytes: they expire at the first midnight UTC that is at least 1 day later, so 1 to 2 days after the assessment ended.
+S3 does this in the background and can take longer. Until then the bytes stay encrypted, and only someone who may
+read old versions in the bucket can reach them.
+
+These files are not deleted by the worker. They expire about 7 days after the upload, and the bytes go 1 to 2 days after that:
+
+- the assessment ended in another way (rejected, failed or expired), or was never started;
+- the delete failed. That is logged as `upload_delete_failed` and does not change the assessment;
+- the same upload form was used again after the assessment ended. A form is valid for 5 minutes.
+
+The delete button also removes them, with the same 1 to 2 days for the bytes.
+
 The cost source is the customer's own bill (`aws-cost-explorer`), so no price list is involved, and the rules on
 price sources for server list assessments stay exactly as they are.

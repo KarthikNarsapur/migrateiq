@@ -7,10 +7,18 @@ IDs or key ARNs in code) and 8 (queue encrypted with a customer managed key).
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+from typing import Any
 
-from migrateiq.services.validation import _START_FIELDS, _UPLOAD_FIELDS
+from migrateiq.services.models import EXTENSIONS
+from migrateiq.services.validation import (
+    _START_FIELDS,
+    _UPLOAD_FIELDS,
+    size_limit,
+    validate_start_request,
+)
 
 INFRA = Path(__file__).resolve().parents[2] / "infra"
 API = INFRA / "modules" / "api"
@@ -291,17 +299,35 @@ def test_request_validation_models_reject_unknown_fields() -> None:
         assert "required" in body, name
 
 
-def test_request_models_accept_exactly_the_fields_the_backend_requires() -> None:
-    """The gateway refuses a body before the Lambda sees it, so a field added to one side only
-    breaks every call."""
-    models = dict(_resources("aws_api_gateway_model"))
-    for name, fields in (("upload_request", _UPLOAD_FIELDS), ("start_request", _START_FIELDS)):
-        body = models[name]
-        required = re.search(r"required\s*=\s*\[([^\]]*)\]", body)
-        assert required, name
-        assert set(re.findall(r'"([^"]+)"', required.group(1))) == fields, name
-        (properties,) = re.findall(r"^    properties = \{\n(.*?)^    \}", body, re.M | re.S)
-        assert set(re.findall(r"^      (\w+)\s*=\s*\{", properties, re.M)) == fields, name
+def _model_schema(name: str) -> dict[str, Any]:
+    """The schema of one gateway model. Its HCL is literal, so it turns into JSON line by line."""
+    body = dict(_resources("aws_api_gateway_model"))[name]
+    literal = body.split("jsonencode(", 1)[1].rsplit("})", 1)[0] + "}"
+    literal = re.sub(r'^(\s*)"?([$\w]+)"?\s*=\s*', r'\1"\2": ', literal, flags=re.M)
+    literal = re.sub(r"(?<=[^\s{\[,])\n", ",\n", literal)
+    return json.loads(re.sub(r",(\s*[}\]])", r"\1", literal))
+
+
+def test_request_models_accept_exactly_what_the_backend_requires() -> None:
+    """The gateway refuses a body before the Lambda sees it, so a difference breaks every call."""
+    upload = _model_schema("upload_request")
+    assert upload["type"] == "object" and upload["additionalProperties"] is False
+    assert set(upload["required"]) == set(upload["properties"]) == _UPLOAD_FIELDS
+    assert upload["properties"]["content_type"] == {"type": "string", "enum": list(EXTENSIONS)}
+    assert upload["properties"]["size"] == {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": max(map(size_limit, EXTENSIONS)),
+    }
+
+    start = _model_schema("start_request")
+    assert set(start) == {"$schema", "title", "oneOf"}
+    servers, aws_account = start["oneOf"]
+    assert servers["type"] == "object" and servers["additionalProperties"] is False
+    assert set(servers["required"]) == set(servers["properties"]) == _START_FIELDS
+    # Exactly {}, the one other body the backend accepts. It lacks the fields the first requires.
+    assert aws_account == {"type": "object", "additionalProperties": False, "properties": {}}
+    assert validate_start_request({}) is None
 
 
 def test_waf_acl_is_regional_with_managed_rules_rate_limit_and_association() -> None:
@@ -630,6 +656,11 @@ def test_worker_reads_incoming_writes_results_and_resends() -> None:
         "s3:GetObjectVersion",
     }
     assert "kms:GenerateDataKey" in _statement_actions("assessment_worker", "UseQueueKeyThroughSqs")
+    # The uploaded file only, never a result, and never a version (the boundary allows none).
+    deleting = [s for s in _statements(_document("assessment_worker")) if "s3:Delete" in s]
+    assert len(deleting) == 1
+    assert re.search(r'actions\s*=\s*\["s3:DeleteObject"\]', deleting[0])
+    assert re.search(r"resources\s*=\s*\[local\.upload_incoming_objects_arn\]", deleting[0])
 
 
 def test_queue_senders_can_use_the_queue_key() -> None:

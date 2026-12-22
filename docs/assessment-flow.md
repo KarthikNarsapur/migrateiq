@@ -42,7 +42,8 @@ signs the form first and then writes the item, so a signing failure leaves nothi
 - Conditions are exact: bucket, key, `Content-Type`, `x-amz-server-side-encryption=aws:kms`, the
   KMS key **ARN** (the bucket policy compares the ARN, not an alias), and
   `content-length-range [1, declared size]`. No `starts-with`.
-- Limits are per type: CSV 5 MiB and xlsx 10 MiB, the same constants the parser uses.
+- Limits are per type: CSV 5 MiB, xlsx 10 MiB and AWS inventory `.json` 10 MiB, the same constants the parsers use.
+  What differs for the `.json` file is in `docs/aws-assessment-api.md`.
 
 ## Inventory formats
 
@@ -208,7 +209,7 @@ transition decides which one counts.
 
 **Orphans.** An attempt that loses the race, or that crashes after the write and before the
 transition, leaves an object nothing references. Code never reads or deletes them, and the Lambda
-role has no `s3:DeleteObject`. They need a lifecycle policy. Because winners and orphans share a
+role has no `s3:DeleteObject` on `results/*`. They need a lifecycle policy. Because winners and orphans share a
 prefix, the options are:
 
 - tag the winner after the transition (needs `s3:PutObjectTagging`) and expire untagged `results/`
@@ -361,6 +362,7 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 |----------|----------|----------------|----------------|-----|
 | `upload_url` | `PutItem` | `s3:PutObject` on `incoming/*` (the signer's authority for the form) | none | `GenerateDataKey`, `Decrypt` |
 | `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. No `s3:GetObject`. (The boundary also allows `s3:GetObjectVersionTagging` there; the function does not need it.) | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
+| `assessment_worker` | `GetItem`, `UpdateItem` | `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectVersion` and `s3:DeleteObject` on `incoming/*`. The delete is only for the file of an ended AWS account assessment. | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
 | `assessment_get` | `GetItem` | none | `s3:GetObject` on `results/*` | `Decrypt` |
 | `assessment_list` | `Query` on the table (no index) | none | none | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
 | `report_url` | `GetItem` | none | `s3:GetObject` on `results/*` (signs the download, `HeadObject`) | `Decrypt` |
