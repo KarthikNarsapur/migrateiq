@@ -8,6 +8,7 @@
 # Routes (the backend contract):
 #   POST /assessments/upload-url                   -> upload_url
 #   POST /assessments/{assessment_id}/start        -> assessment_start
+#   GET  /assessments                              -> assessment_list
 #   GET  /assessments/{assessment_id}              -> assessment_get
 #   GET  /assessments/{assessment_id}/report/{report_format} -> report_url
 #   DELETE /assessments/{assessment_id}            -> assessment_delete
@@ -33,6 +34,15 @@ locals {
       resource_id     = aws_api_gateway_resource.start.id
       model           = aws_api_gateway_model.start_request.name
       path_parameters = ["assessment_id"]
+    }
+    # No parameters: the window is fixed and the tenant comes from the ID token.
+    assessment_list = {
+      function        = "assessment_list"
+      method          = "GET"
+      path            = "/assessments"
+      resource_id     = aws_api_gateway_resource.assessments.id
+      model           = null
+      path_parameters = []
     }
     assessment_get = {
       function        = "assessment_get"
@@ -62,6 +72,10 @@ locals {
 
   # Resources that answer a CORS preflight, with the methods they allow.
   cors_resources = {
+    assessments = {
+      resource_id = aws_api_gateway_resource.assessments.id
+      methods     = "GET,OPTIONS"
+    }
     upload_url = {
       resource_id = aws_api_gateway_resource.upload_url.id
       methods     = "POST,OPTIONS"

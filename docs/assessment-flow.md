@@ -11,6 +11,7 @@ open. The code is in `backend/src/migrateiq/handlers/`, `services/`, `core/` and
 | `assessment_start` | `POST /assessments/{assessment_id}/start` | Validate, check the scan tag, queue the work and return 202 (see Asynchronous processing). |
 | `assessment_worker` | SQS event source mapping | Read the scanned version, size it and store the result. |
 | `assessment_get` | `GET /assessments/{assessment_id}` | Return the status and, when allowed, the result. |
+| `assessment_list` | `GET /assessments` | Return the tenant's assessments of the last 7 days (see Listing recent assessments). |
 | `report_url` | `GET /assessments/{assessment_id}/report/{pdf\|csv}` | Return a 5 minute pre-signed GET for the PDF or CSV report (see `docs/reports.md`). |
 | `assessment_delete` | `DELETE /assessments/{assessment_id}` | Delete the assessment's item and the objects it names (see Deleting an assessment). |
 
@@ -290,6 +291,36 @@ checks as the figures, so a fixture-priced result still returns 503 with none of
 The start response never carries cost figures. A result larger than about 4.8 MB is stored as
 `INVALID` (`file:result_too_large`); a 5,000-server result is about 2 to 3 MB.
 
+## Listing recent assessments
+
+`GET /assessments` (`services/history.py`) returns the tenant's assessments created in the last
+7 days (`WINDOW_DAYS`, fixed), newest first; equal times are ordered by assessment id. It reads no
+body, path or query parameter, so nothing in the request can widen the window or name a tenant.
+
+```json
+{"window_days": 7, "truncated": false, "assessments": [
+  {"assessment_id": "<uuid>", "file_name": "servers.csv", "created_at": "2026-12-22T09:15:00Z",
+   "status": "COMPLETED", "servers_total": 42}]}
+```
+
+- **Fields.** Exactly these five, from an allowlist: no cost figures, keys, tenant or error detail.
+  `file_name` is the name the customer gave the upload; clients must render it as text.
+  `servers_total` is null unless the assessment is `COMPLETED` and the count is stored.
+- **Status.** The words the other endpoints use: `PENDING` (stored as `UPLOAD_PENDING`), `QUEUED`,
+  `COMPLETED`, `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`. `COMPLETED` does not promise a result:
+  `assessment_get` still applies rule 13 and retention and may answer 503 or 410.
+- **Left out.** Assessments created before the window (even if they finished inside it) and items
+  past their TTL. An item that cannot be read (creation time, id, file name or status) is skipped
+  and counted by reason in the `history_items_skipped` warning, without any content.
+- **Caps.** Sort keys are random UUIDs, so DynamoDB can neither order nor select by age. At most
+  10 pages of 100 items are read, and at most 200 rows returned; either cap sets `truncated` and
+  logs `history_truncated`. If only the row cap is hit, the oldest rows of the window are missing.
+  **If the page cap is hit, the unread items are arbitrary, so newer assessments may be missing
+  too.** All the tenant's unexpired items count towards the 1,000, not only those of the last
+  7 days. A tenant that reaches this needs an index by creation time (not built).
+- **Errors.** 403 without a tenant claim, 503 when the time budget runs out between pages (never a
+  silently partial list), otherwise a generic 500.
+
 ## IAM the Terraform change will need
 
 Per function, scoped to this project's resources. Boundary today allows `s3:GetObject`,
@@ -303,6 +334,7 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 | `upload_url` | `PutItem` | `s3:PutObject` on `incoming/*` (the signer's authority for the form) | none | `GenerateDataKey`, `Decrypt` |
 | `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. No `s3:GetObject`. (The boundary also allows `s3:GetObjectVersionTagging` there; the function does not need it.) | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
 | `assessment_get` | `GetItem` | none | `s3:GetObject` on `results/*` | `Decrypt` |
+| `assessment_list` | `Query` on the table (no index) | none | none | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
 | `report_url` | `GetItem` | none | `s3:GetObject` on `results/*` (signs the download, `HeadObject`) | `Decrypt` |
 | `assessment_delete` | `GetItem`, `DeleteItem` | `s3:DeleteObject` on `incoming/*` | `s3:DeleteObject` on `results/*` | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
 

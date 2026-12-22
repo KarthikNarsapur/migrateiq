@@ -1,6 +1,6 @@
 # API module (`infra/modules/api`)
 
-REST API (Cognito ID-token authorizer, WAF, throttling), six Lambda functions with one boundary-bound role each,
+REST API (Cognito ID-token authorizer, WAF, throttling), seven Lambda functions with one boundary-bound role each,
 and the SQS work queue with its dead-letter queue and worker. Wired into `infra/envs/dev` behind
 `lambda_artifact_bucket` (empty until the packaging workflow, T2-4, publishes a package).
 
