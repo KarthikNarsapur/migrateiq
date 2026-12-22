@@ -12,9 +12,11 @@ import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
+import { PlannedScreen } from "./components/PlannedScreen";
 import { EMPTY_DRAFT, UploadScreen, type UploadDraft } from "./components/UploadScreen";
 import { LandingPage } from "./landing/LandingPage";
 import { AppShell } from "./shell/AppShell";
+import { NAV_OPTIONS } from "./shell/navigation";
 import type { ShellNotice } from "./shell/ShellNotices";
 
 export function App({
@@ -89,6 +91,8 @@ function SignedInApp({
     navigate({ name: "upload" }, true);
   }
 
+  const option = NAV_OPTIONS.find(({ overview }) => overview.name === route.name);
+
   return (
     <AppShell
       route={route}
@@ -106,6 +110,8 @@ function SignedInApp({
           onNew={() => navigate({ name: "upload" })}
           onDeleted={() => deleted(route.assessmentId)}
         />
+      ) : option?.plannedSource !== undefined ? (
+        <PlannedScreen label={option.label} source={option.plannedSource} />
       ) : route.name === "history" ? (
         <HistoryScreen config={config} onNew={() => navigate({ name: "upload" })} />
       ) : route.name === "overview" ? (

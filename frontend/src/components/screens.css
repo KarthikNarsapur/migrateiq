@@ -141,6 +141,29 @@
   outline-color: var(--mq-color-focus-on-dark);
 }
 
+/* An option that is not available yet */
+.app-shell .planned-badge {
+  width: fit-content;
+  padding: 0.125rem var(--mq-space-3);
+  border: var(--mq-border-width) solid currentcolor;
+  border-radius: var(--mq-radius-pill);
+  color: var(--mq-color-on-band);
+  font-size: var(--mq-font-size-sm);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.planned-card {
+  display: grid;
+  justify-items: start;
+  gap: var(--mq-space-3);
+}
+
+.app-shell .planned-card p {
+  margin: 0;
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-md);
+}
+
 /* Overview */
 .overview-grid {
   display: grid;

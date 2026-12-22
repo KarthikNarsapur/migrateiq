@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AppConfig } from "../config";
 import { HISTORY_DAYS, listAssessments, type AssessmentState, type History, type HistoryRow } from "../api/assessments";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ClockIcon, GaugeIcon, RefreshIcon } from "../landing/icons";
-import { navigate, pathFor, type Route } from "../router";
-import { isPlainClick } from "../shell/plainClick";
+import { RouteLink } from "../shell/RouteLink";
 import { ErrorNotice } from "./ErrorNotice";
 import { grouped } from "./format";
 import { Notice } from "./Notice";
@@ -32,12 +31,6 @@ const LOCAL_TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeS
 
 const counted = (n: number): string => `${n} ${n === 1 ? "assessment" : "assessments"}`;
 
-function open(event: MouseEvent<HTMLAnchorElement>, route: Route): void {
-  if (!isPlainClick(event)) return;
-  event.preventDefault();
-  navigate(route);
-}
-
 /** The visible label of a stacked row. Screen readers already get it from the column header. */
 function CellLabel({ children }: { readonly children: string }) {
   return (
@@ -51,13 +44,12 @@ function Row({ row }: { readonly row: HistoryRow }) {
   const status = STATUS[row.status];
   // Two uploads can have the same file name.
   const createdId = `created-${row.assessmentId}`;
-  const route: Route = { name: "assessment", assessmentId: row.assessmentId };
   return (
     <tr role="row">
       <th role="rowheader" scope="row" className="history-file">
-        <a href={pathFor(route)} aria-describedby={createdId} onClick={(event) => open(event, route)}>
+        <RouteLink to={{ name: "assessment", assessmentId: row.assessmentId }} aria-describedby={createdId}>
           <bdi>{row.fileName}</bdi>
-        </a>
+        </RouteLink>
       </th>
       <td role="cell">
         <CellLabel>Created</CellLabel>

@@ -4,6 +4,7 @@
  *   /                     the On-Prem to AWS overview, where a signed-in visitor lands
  *   /on-prem/new          upload an inventory
  *   /on-prem/history      the assessments of the last 7 days
+ *   /aws-to-aws, /azure-to-aws, /gcp-to-aws   the options that are not available yet
  *   /assessments/<uuid>   one assessment
  *
  * Any other path shows the overview: nothing from the URL is used unless it matches exactly.
@@ -17,7 +18,11 @@ export const CALLBACK_PATH = "/auth/callback";
 const UPLOAD_PATH = "/on-prem/new";
 const HISTORY_PATH = "/on-prem/history";
 
+/** The options that are not available yet. The route name is also the path. */
+const PLANNED = ["aws-to-aws", "azure-to-aws", "gcp-to-aws"] as const;
+
 export type Route =
+  | { readonly name: (typeof PLANNED)[number] }
   | { readonly name: "overview" }
   | { readonly name: "upload" }
   | { readonly name: "history" }
@@ -26,6 +31,8 @@ export type Route =
 export function parseRoute(pathname: string): Route {
   const match = /^\/assessments\/([^/]+)$/.exec(pathname);
   if (match?.[1] && UUID.test(match[1])) return { name: "assessment", assessmentId: match[1] };
+  const planned = PLANNED.find((name) => pathname === `/${name}`);
+  if (planned !== undefined) return { name: planned };
   if (pathname === UPLOAD_PATH) return { name: "upload" };
   return { name: pathname === HISTORY_PATH ? "history" : "overview" };
 }
@@ -40,6 +47,8 @@ export function pathFor(route: Route): string {
       return HISTORY_PATH;
     case "assessment":
       return `/assessments/${route.assessmentId}`;
+    default:
+      return `/${route.name}`;
   }
 }
 

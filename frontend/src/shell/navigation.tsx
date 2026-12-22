@@ -20,8 +20,10 @@ export interface NavOption {
   readonly id: string;
   readonly label: string;
   readonly icon: ReactNode;
-  /** The option's own page; null when it has none, and the option then only opens its list. */
-  readonly overview: Route | null;
+  /** The option's own page. */
+  readonly overview: Route;
+  /** Where the move starts, for an option that is not available yet (PlannedScreen.tsx). */
+  readonly plannedSource?: string;
   readonly entries: readonly NavEntry[];
   /** Every route that belongs to this option, its overview included. */
   readonly routes: ReadonlyArray<Route["name"]>;
@@ -48,24 +50,27 @@ export const NAV_OPTIONS: readonly NavOption[] = [
     id: "aws-to-aws",
     label: "AWS to AWS",
     icon: <AwsToAwsIcon />,
-    overview: null,
+    overview: { name: "aws-to-aws" },
+    plannedSource: "an existing AWS environment",
     entries: COMING_SOON,
-    routes: [],
+    routes: ["aws-to-aws"],
   },
   {
     id: "azure-to-aws",
     label: "Azure to AWS",
     icon: <AzureToAwsIcon />,
-    overview: null,
+    overview: { name: "azure-to-aws" },
+    plannedSource: "Microsoft Azure",
     entries: COMING_SOON,
-    routes: [],
+    routes: ["azure-to-aws"],
   },
   {
     id: "gcp-to-aws",
     label: "GCP to AWS",
     icon: <GcpToAwsIcon />,
-    overview: null,
+    overview: { name: "gcp-to-aws" },
+    plannedSource: "Google Cloud",
     entries: COMING_SOON,
-    routes: [],
+    routes: ["gcp-to-aws"],
   },
 ];
