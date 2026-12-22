@@ -34,7 +34,7 @@ has to wait until there are minutes again.
      list `com.amazonaws.ap-south-1.ec2-instance-connect`. No other inbound rule.
    - Storage: 30 GiB gp3, **Encrypted**
    - Advanced details: IAM instance profile **none**; Shutdown behavior **Stop**; Metadata version **V2 only**;
-     Credit specification **Unlimited** (the default);
+     Credit specification **Unlimited** (the default; only the deploy server has it);
      User data: the whole content of `scripts/runner_user_data.sh`
 2. Wait about 5 minutes. Select the server, choose **Connect**, then **EC2 Instance Connect**, then **Connect**.
 3. Check that the setup has finished. This must print `/opt/migrateiq/ready`:
@@ -91,8 +91,8 @@ server for checks, both for a deployment. A job waits up to 24 hours for its ser
 
 ## Cost
 
-In Mumbai a `c8i.large` costs 0.0937 USD and a `t3a.medium` 0.0246 USD per hour while it runs, plus 0.005 USD per hour for its public address. The
-disk costs about 0.09 USD per day, also while the server is stopped. Long stretches of heavy work on the `t3a.medium` can add about
+In Mumbai a `c8i.large` costs 0.0937 USD and a `t3a.medium` 0.0246 USD per hour while it runs, plus 0.005 USD per hour
+for its public address. The disk costs about 0.09 USD per day, also while the server is stopped. Long stretches of heavy work on the `t3a.medium` can add about
 0.05 USD per vCPU and hour, which AWS charges for CPU above the basic level.
 
 ## Remove it

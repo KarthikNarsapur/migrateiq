@@ -644,6 +644,7 @@ class TestProgress:
             build_reports(document(), generated_at=GENERATED_AT, on_progress=stop)
 
 
+@pytest.mark.benchmark
 class TestWorstCasePerformance:
     def test_five_thousand_rows_of_maximum_length_wide_text(self) -> None:
         servers = [
