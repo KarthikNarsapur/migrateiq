@@ -1,0 +1,541 @@
+"""The service price files: the loader refuses, the lookups never guess, the builder never picks.
+
+The rows are SYNTHETIC, in the shape of AWS's public price list. No test uses the network.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from migrateiq.core.price_snapshot import MAX_SNAPSHOT_AGE, SnapshotRefusedError, seal
+from migrateiq.core.regions import REGION_NAMES
+from migrateiq.core.service_prices import (
+    EC2_COLUMNS,
+    Deployment,
+    Payment,
+    Plan,
+    Reserved,
+    ServicePrices,
+    TieredPrice,
+    load_service_prices,
+    parse_service_prices,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMITTED = ROOT / "backend" / "src" / "migrateiq" / "core" / "service_prices"
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+LINUX, WINDOWS = "RunInstances", "RunInstances:0002"
+Rows = dict[str, list[dict[str, str]]]
+
+
+@pytest.fixture(scope="module")
+def builder() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "build_service_prices", ROOT / "scripts" / "build_service_prices.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["build_service_prices"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# -- Synthetic price list rows ------------------------------------------------------------------
+
+
+def row(usage: str, usd: str, unit: str = "GB-Mo", **extra: str) -> dict[str, str]:
+    return {
+        "SKU": usage + extra.get("operation", ""),
+        "TermType": "OnDemand",
+        "Unit": unit,
+        "PricePerUnit": usd,
+        "Currency": "USD",
+        "usageType": f"APS3-{usage}",
+        "operation": "",
+        "Location": "Asia Pacific (Mumbai)",
+        "Location Type": "AWS Region",
+        "Region Code": "ap-south-1",
+        "StartingRange": "0",
+        "EndingRange": "Inf",
+        "EBS AZ Configuration": "",
+        "Tenancy": "",
+        **extra,
+    }
+
+
+def ec2(
+    name: str, usd: str, operation: str = LINUX, os: str = "Linux", unit: str = "Hrs", **extra: str
+) -> dict[str, str]:
+    columns = {
+        "operation": operation,
+        "Instance Type": name,
+        "Operating System": os,
+        "Tenancy": "Shared",
+        "CapacityStatus": "Used",
+        "MarketOption": "OnDemand",
+        "License Model": "No License required",
+        "Pre Installed S/W": "NA",
+        **extra,
+    }
+    return row(f"BoxUsage:{name}", usd, unit, **columns)
+
+
+def reserved(years: str, payment: str) -> dict[str, str]:
+    return {
+        "TermType": "Reserved",
+        "LeaseContractLength": years,
+        "PurchaseOption": payment,
+        "OfferingClass": "standard",
+    }
+
+
+def database(
+    name: str, usd: str, code: str, usage: str = "InstanceUsage", unit: str = "Hrs", **extra: str
+) -> dict[str, str]:
+    columns = {
+        "Product Family": "Database Instance",
+        "operation": f"CreateDBInstance:{code}",
+        "Instance Type": name,
+        **extra,
+    }
+    return row(f"{usage}:{name}", usd, unit, **columns)
+
+
+def plan(name: str, usd: str, family: str = "ComputeSavingsPlans", **extra: str) -> dict[str, str]:
+    return {
+        "Unit": "Hrs",
+        "DiscountedRate": usd,
+        "Currency": "USD",
+        "DiscountedSKU": f"BoxUsage:{name}{LINUX}",
+        "DiscountedServiceCode": "AmazonEC2",
+        "DiscountedUsageType": f"APS3-BoxUsage:{name}",
+        "DiscountedOperation": LINUX,
+        "DiscountedInstanceType": name,
+        "DiscountedRegionCode": "ap-south-1",
+        "PurchaseOption": "No Upfront",
+        "LeaseContractLength": "1",
+        "LeaseContractLengthUnit": "year",
+        "Product Family": family,
+        **extra,
+    }
+
+
+def transfer(usage: str, usd: str, to: str, **extra: str) -> dict[str, str]:
+    return row(
+        usage,
+        usd,
+        "GB",
+        **{
+            "From Region Code": "ap-south-1",
+            "From Location Type": "AWS Region",
+            "Transfer Type": "InterRegion Outbound" if to else "AWS Outbound",
+            "To Location Type": "AWS Region" if to else "Other",
+            "To Region Code": to,
+            **extra,
+        },
+    )
+
+
+def database_unit(usage: str, usd: str, unit: str = "GB-Mo", **extra: str) -> dict[str, str]:
+    return row(usage, usd, unit, **{"Product Family": "Database Storage", **extra})
+
+
+def offers() -> Rows:
+    return {
+        "AmazonEC2": [
+            ec2("t2.medium", "0.05"),
+            ec2("t2.medium", "0.07", WINDOWS, "Windows"),
+            ec2("t2.medium", "0.03", **reserved("1yr", "No Upfront")),
+            ec2("t2.medium", "100", unit="Quantity", **reserved("1yr", "Partial Upfront")),
+            ec2("t2.medium", "0.01", **reserved("1yr", "Partial Upfront")),
+            ec2("t2.medium", "190", unit="Quantity", **reserved("1yr", "All Upfront")),
+            ec2("t2.medium", "0", **reserved("1yr", "All Upfront")),
+            row("EBS:VolumeUsage.gp2", "0.1"),
+            row("EBS:VolumeUsage.gp3", "0.08"),
+            row("EBS:VolumeP-Throughput.gp3", "40.96", "GiBps-mo"),
+            row("EBS:VolumeP-IOPS.io2", "0.06", "IOPS-Mo"),
+            row("EBS:VolumeP-IOPS.io2.tier2", "0.04", "IOPS-Mo"),
+            row("EBS:VolumeP-IOPS.io2.tier3", "0.03", "IOPS-Mo"),
+            row("EBS:VolumeUsage.MULTI_AZ_1.gp3", "9", **{"EBS AZ Configuration": "multi-az-1"}),
+            row("EBS:SnapshotUsage", "0.05"),
+        ],
+        "SavingsPlans": [
+            plan("t2.medium", "0.04"),
+            plan("t2.medium", "0.035", "EC2InstanceSavingsPlans", LeaseContractLength="3"),
+        ],
+        "AmazonRDS": [
+            database("db.m5.large", "0.2", "0002"),
+            database("db.m5.large", "0.4", "0002", "Multi-AZUsage"),
+            database("db.m5.large", "0.12", "0002", **reserved("3yr", "No Upfront")),
+            database("db.m5.large", "2", "0012", "MirrorUsage"),
+            database("db.r6g.large", "0.3", "0021"),
+            database("db.r6g.large", "0.39", "0021", "InstanceUsageIOOptimized"),
+            database_unit("RDS:GP3-Storage", "0.13", operation="CreateDBInstance:0002"),
+            database_unit("RDS:GP3-Storage", "0.13", operation="CreateDBInstance:0014"),
+            database_unit("RDS:Multi-AZ-GP3-Storage", "0.26"),
+            database_unit("RDS:Mirror-GP3-Storage", "0.27"),
+            database_unit("RDS:ChargedBackupUsage", "0.095"),
+            database_unit("Aurora:StorageUsage", "0.11"),
+            database_unit("Aurora:StorageIOUsage", "0.0000002200", "IOs"),
+        ],
+        "AmazonS3": [
+            row("TimedStorage-ByteHrs", "0.023", StartingRange="512000"),
+            row("TimedStorage-ByteHrs", "0.025", EndingRange="51200"),
+            row("TimedStorage-ByteHrs", "0.024", StartingRange="51200", EndingRange="512000"),
+            row("TimedStorage-ByteHrs", "0.5", operation="INTAAS3ObjectOverhead"),
+        ],
+        "AmazonS3GlacierDeepArchive": [row("TimedStorage-GDA-ByteHrs", "0.002")],
+        "AWSDataTransfer": [
+            transfer("DataTransfer-Out-Bytes", "0.11", "", EndingRange="10240"),
+            transfer("DataTransfer-Out-Bytes", "0.08", "", StartingRange="10240"),
+            transfer("APS1-AWS-Out-Bytes", "0.086", "ap-southeast-1"),
+            transfer("APS1-MultipathResilience-Out-Bytes", "0.09", "ap-southeast-1"),
+        ],
+    }
+
+
+def build(builder: Any, files: Rows | None = None) -> dict[str, Any]:
+    versions = dict.fromkeys(builder._OFFERS, "20261201000000")
+    return builder.build_document(
+        files or offers(), region="ap-south-1", versions=versions, now=NOW
+    )
+
+
+def built(builder: Any, files: Rows | None = None) -> ServicePrices:
+    # Through JSON, as the file is read.
+    return parse_service_prices(json.loads(json.dumps(build(builder, files))), now=NOW)
+
+
+def gaps(prices: ServicePrices) -> dict[str, str]:
+    return dict(prices.coverage_gaps())
+
+
+# -- Lookups ------------------------------------------------------------------------------------
+
+
+def test_ec2_prices_by_type_and_operation(builder: Any) -> None:
+    prices = built(builder)
+    assert prices.source == "aws-price-list"
+    assert prices.ec2_on_demand("t2.medium", LINUX) == Decimal("0.05")
+    assert prices.ec2_on_demand("t2.medium", WINDOWS) == Decimal("0.07")
+    no, partial, full = Payment
+    assert prices.ec2_savings_plan("t2.medium", LINUX, Plan.COMPUTE, 1, no) == Decimal("0.04")
+    assert prices.ec2_savings_plan("t2.medium", LINUX, Plan.INSTANCE, 3, no) == Decimal("0.035")
+    assert prices.ec2_reserved("t2.medium", LINUX, 1, no) == Reserved(Decimal(0), Decimal("0.03"))
+    assert prices.ec2_reserved("t2.medium", LINUX, 1, partial) == Reserved(
+        Decimal(100), Decimal("0.01")
+    )
+    assert prices.ec2_reserved("t2.medium", LINUX, 1, full) == Reserved(Decimal(190), Decimal(0))
+
+
+def test_a_missing_price_is_none_and_never_zero(builder: Any) -> None:
+    prices = built(builder)
+    assert prices.ec2_on_demand("m9.huge", LINUX) is None
+    assert prices.ec2_on_demand("t2.medium", "RunInstances:0006") is None  # SQL Server
+    assert (
+        prices.ec2_savings_plan("t2.medium", WINDOWS, Plan.COMPUTE, 1, Payment.NO_UPFRONT) is None
+    )
+    for payment in Payment:
+        assert prices.ec2_reserved("t2.medium", LINUX, 3, payment) is None
+        assert prices.ec2_reserved("m9.huge", LINUX, 1, payment) is None
+    assert prices.disk("st1_gb_month") is None
+    assert prices.bucket_storage("GlacierStorage") is None
+    assert prices.bucket_storage("SomethingNew") is None
+    assert prices.region_out("eu-west-1") is None
+    assert prices.region_out("internet") is None
+    assert "some rows lack" in gaps(prices)["ec2 t2.medium"]
+    assert gaps(prices)["disk st1_gb_month"] == "not in price list"
+
+
+def test_a_term_that_aws_does_not_sell_is_an_error(builder: Any) -> None:
+    with pytest.raises(ValueError):
+        built(builder).ec2_reserved("t2.medium", LINUX, 2, Payment.NO_UPFRONT)
+
+
+def test_database_prices_by_engine_licence_and_deployment(builder: Any) -> None:
+    prices = built(builder)
+    single, multi, cluster, io = Deployment
+    gpl = "general-public-license"
+    assert prices.database_on_demand("db.m5.large", "mysql", gpl, single) == Decimal("0.2")
+    assert prices.database_on_demand("db.m5.large", "mysql", gpl, multi) == Decimal("0.4")
+    assert prices.database_on_demand("db.m5.large", "mysql", gpl, cluster) is None
+    assert prices.database_reserved(
+        "db.m5.large", "mysql", gpl, single, 3, Payment.NO_UPFRONT
+    ) == Reserved(Decimal(0), Decimal("0.12"))
+    sql = ("db.m5.large", "sqlserver-se")
+    assert prices.database_on_demand(*sql, "license-included", multi) == Decimal(2)
+    assert prices.database_on_demand(*sql, "bring-your-own-media", multi) is None
+    assert prices.database_on_demand(*sql, None, multi) is None
+    aurora = ("db.r6g.large", "aurora-postgresql", None)
+    assert prices.database_on_demand(*aurora, single) == Decimal("0.3")
+    assert prices.database_on_demand(*aurora, io) == Decimal("0.39")
+    assert prices.database_on_demand("db.m5.large", "custom-oracle-ee", None, single) is None
+
+
+def test_database_storage_by_engine_and_deployment(builder: Any) -> None:
+    prices = built(builder)
+
+    def first(engine: str, deployment: Deployment, item: str) -> str | None:
+        tiers = prices.database_storage(engine, deployment, item)
+        return None if tiers is None else f"{tiers.steps[0][1]:f}"
+
+    multi = Deployment.MULTI_AZ
+    assert first("postgres", Deployment.SINGLE_AZ, "gp3_gb_month") == "0.13"
+    assert first("postgres", multi, "gp3_gb_month") == "0.26"
+    assert first("sqlserver-se", multi, "gp3_gb_month") == "0.27"
+    assert first("mysql", multi, "backup_gb_month") == "0.095"
+    assert first("aurora-mysql", Deployment.SINGLE_AZ, "storage_gb_month") == "0.11"
+    assert first("aurora-mysql", Deployment.SINGLE_AZ, "io") == "0.00000022"
+    assert first("aurora-mysql", Deployment.SINGLE_AZ, "gp3_gb_month") is None
+    assert first("custom-oracle-ee", Deployment.SINGLE_AZ, "gp3_gb_month") is None
+
+
+def test_tiers_and_units(builder: Any) -> None:
+    prices = built(builder)
+    standard = prices.bucket_storage("StandardStorage")
+    assert standard and standard.cost(Decimal(0)) == 0
+    assert standard.cost(Decimal(51200)) == Decimal("1280")
+    assert standard.cost(Decimal(51201)) == Decimal("1280.024")
+    assert standard.cost(Decimal(600000)) == 1280 + Decimal("11059.2") + Decimal("2024")
+    io2 = prices.disk("io2_iops_month")
+    assert io2 and io2.cost(Decimal(70000)) == 1920 + 1280 + 180
+    throughput = prices.disk("gp3_mibps_month")  # listed per GiBps
+    assert throughput and throughput.cost(Decimal(125)) == 5
+    internet, singapore = prices.internet_out(), prices.region_out("ap-southeast-1")
+    assert internet and internet.cost(Decimal(10241)) == Decimal("1126.48")
+    assert singapore and singapore.cost(Decimal(10)) == Decimal("0.86")
+    archive = prices.bucket_storage("DeepArchiveStorage")
+    assert archive and archive.cost(Decimal(1000)) == 2
+
+
+@pytest.mark.parametrize("quantity", ["-1", "NaN", "Infinity"])
+def test_a_quantity_that_is_not_an_amount_is_refused(quantity: str) -> None:
+    with pytest.raises(ValueError):
+        TieredPrice(((Decimal(0), Decimal(1)),)).cost(Decimal(quantity))
+
+
+# -- The builder never picks one of two prices ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("offer", "extra", "gap"),
+    [
+        ("AmazonEC2", ec2("t2.medium", "0.06"), "ec2 t2.medium RunInstances"),
+        ("AmazonEC2", ec2("m9.huge", "0"), "ec2 m9.huge RunInstances"),
+        ("AmazonEC2", ec2("m9.huge", "1", unit="Quantity"), "ec2 m9.huge RunInstances"),
+        ("AmazonEC2", ec2("m9.huge", "1", Currency="CNY"), "ec2 m9.huge RunInstances"),
+        ("AmazonRDS", database("db.m5.large", "9", "0002"), "databases db.m5.large 0002 single"),
+        (
+            "AmazonRDS",
+            database_unit("RDS:Multi-AZ-GP3-Storage", "9"),
+            "database multi gp3_gb_month",
+        ),
+        ("AmazonEC2", row("EBS:VolumeP-IOPS.io2.tier2", "9", "IOPS-Mo"), "disk io2_iops_month"),
+        (
+            "AWSDataTransfer",
+            transfer("APS1-AWS-Out-Bytes", "9", "ap-southeast-1"),
+            "transfer ap-southeast-1",
+        ),
+    ],
+)
+def test_an_ambiguous_or_unusable_price_becomes_a_named_gap(
+    builder: Any, offer: str, extra: dict[str, str], gap: str
+) -> None:
+    files = offers()
+    for order in (files[offer] + [extra], [extra] + files[offer]):
+        document = build(builder, {**files, offer: order})
+        assert "no single" in gaps(parse_service_prices(document, now=NOW))[gap]
+
+
+def test_an_ambiguous_commitment_drops_only_that_rate(builder: Any) -> None:
+    files = offers()
+    files["SavingsPlans"].append(plan("t2.medium", "0.041"))
+    prices = built(builder, files)
+    no = Payment.NO_UPFRONT
+    assert prices.ec2_savings_plan("t2.medium", LINUX, Plan.COMPUTE, 1, no) is None
+    assert prices.ec2_savings_plan("t2.medium", LINUX, Plan.INSTANCE, 3, no) is not None
+    assert prices.ec2_on_demand("t2.medium", LINUX) == Decimal("0.05")
+
+
+def test_a_tier_that_is_missing_makes_the_item_a_gap(builder: Any) -> None:
+    files = offers()
+    files["AmazonEC2"] = [r for r in files["AmazonEC2"] if "tier2" not in r["usageType"]]
+    assert built(builder, files).disk("io2_iops_month") is None
+
+
+@pytest.mark.parametrize(
+    ("offer", "usage"),
+    [
+        ("AmazonEC2", "EBS:VolumeUsage.gp3"),
+        ("AmazonEC2", "EBS:SnapshotUsage"),
+        ("AmazonRDS", "Aurora:StorageUsage"),
+        ("AmazonS3", "TimedStorage-ByteHrs"),
+        ("AWSDataTransfer", "DataTransfer-Out-Bytes"),
+        ("AmazonEC2", "BoxUsage:t2.medium"),
+    ],
+)
+def test_a_region_without_an_expected_product_is_not_built(
+    builder: Any, offer: str, usage: str
+) -> None:
+    files = offers()
+    files[offer] = [r for r in files[offer] if r["usageType"] != f"APS3-{usage}"]
+    with pytest.raises(builder.BuildError):
+        build(builder, files)
+
+
+@pytest.mark.parametrize(
+    ("offer", "extra"),
+    [
+        ("AmazonEC2", ec2("t2.medium", "1", LINUX, "Windows")),
+        ("AmazonEC2", ec2("t2.medium", "1", Location="Asia Pacific (Elsewhere)")),
+        ("AmazonEC2", ec2("t2.medium", "1", **reserved("5yr", "No Upfront"))),
+        ("AmazonEC2", ec2("t2.medium", "1", **reserved("1yr", "All Upfront"))),
+        ("AmazonRDS", database("db.m5.large", "1", "0002", "NewUsage")),
+        ("SavingsPlans", plan("t2.medium", "1", LeaseContractLength="2")),
+        ("SavingsPlans", plan("t2.medium", "1", DiscountedInstanceType="t2.large")),
+    ],
+)
+def test_a_product_that_changed_its_meaning_stops_the_region(
+    builder: Any, offer: str, extra: dict[str, str]
+) -> None:
+    files = offers()
+    files[offer].append(extra)
+    with pytest.raises(builder.BuildError):
+        build(builder, files)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"Tenancy": "Dedicated"},
+        {"CapacityStatus": "AllocatedCapacityReservation"},
+        {"MarketOption": "CapacityBlock"},
+        {"operation": "RunInstances:0006"},
+        {"Region Code": "us-east-1"},
+        {"Location Type": "AWS Local Zone"},
+        {**reserved("1yr", "No Upfront"), "OfferingClass": "convertible"},
+    ],
+)
+def test_other_ec2_rows_change_nothing(builder: Any, other: dict[str, str]) -> None:
+    files = offers()
+    files["AmazonEC2"].append(ec2("t2.medium", "9", **other))
+    assert build(builder, files) == build(builder)
+
+
+def test_a_database_whose_licence_is_billed_apart_is_a_gap(builder: Any) -> None:
+    files = offers()
+    files["AmazonRDS"].append(
+        database("db.m7i.large", "0.25", "0012", **{"Unbundled Licensing": "TRUE"})
+    )
+    prices = built(builder, files)
+    sql = ("db.m7i.large", "sqlserver-se", "license-included")
+    assert prices.database_on_demand(*sql, Deployment.SINGLE_AZ) is None
+    assert gaps(prices)["databases db.m7i.large 0012"] == "licence is billed separately"
+
+
+def test_the_savings_plans_index_is_a_list_of_addresses(builder: Any) -> None:
+    base = builder._OFFERS["SavingsPlans"][0]
+
+    def versions(url: object) -> dict[str, str]:
+        listed = [{"regionCode": "ap-south-1", "versionUrl": url}, {"regionCode": "us-gov-west-1"}]
+        return builder.prices.region_versions({"regions": listed}, base)
+
+    good = f"{base}/20261201000000/ap-south-1/index.json"
+    assert versions(good) == {"ap-south-1": "20261201000000"}
+    for bad in (None, good.replace("aws", "other"), good.replace("south", "north")):
+        with pytest.raises(builder.BuildError):
+            versions(bad)
+
+
+# -- The loader ---------------------------------------------------------------------------------
+
+
+def test_an_edited_file_is_refused(builder: Any, tmp_path: Path) -> None:
+    document = build(builder)
+    path = tmp_path / "ap-south-1.json"
+    path.write_text(json.dumps(document))
+    assert load_service_prices(path, now=NOW).region == "ap-south-1"
+    path.write_text(json.dumps(document).replace("0.05", "0.04", 1))
+    with pytest.raises(SnapshotRefusedError, match="hash"):
+        load_service_prices(path, now=NOW)
+    with pytest.raises(SnapshotRefusedError):
+        load_service_prices(tmp_path / "missing.json", now=NOW)
+
+
+def test_a_stale_or_future_file_is_refused(builder: Any) -> None:
+    document = build(builder)
+    parse_service_prices(document, now=NOW + MAX_SNAPSHOT_AGE)
+    for now in (NOW + MAX_SNAPSHOT_AGE + timedelta(seconds=1), NOW - timedelta(hours=1)):
+        with pytest.raises(SnapshotRefusedError, match="stale"):
+            parse_service_prices(document, now=now)
+
+
+ROW = " ".join(["0.1", *["-"] * (len(EC2_COLUMNS) - 1)])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"source": "fixture"},
+        {"region": "zz-nowhere-1"},
+        {"currency": "EUR"},
+        {"extra": 1},
+        {"columns": {"ec2": list(EC2_COLUMNS)[::-1], "databases": []}},
+        {"offer_versions": {}},
+        {"offer_versions": None},
+        {"ec2": {}},
+        {"ec2": []},
+        {"ec2": {"t2.medium": {}}},
+        {"ec2": {"t2.medium": {"RunInstances:0006": ROW}}},
+        {"ec2": {"../x": {LINUX: ROW}}},
+        {"ec2": {"t2.medium": {LINUX: ROW[:-2]}}},
+        {"ec2": {"t2.medium": {LINUX: ROW.replace("0.1", "-")}}},
+        {"ec2": {"t2.medium": {LINUX: ROW.replace("0.1", "0.0")}}},
+        {"ec2": {"t2.medium": {LINUX: ROW.replace("0.1", "1e3")}}},
+        {"ec2": {"t2.medium": {LINUX: 5}}},
+        {"units": {}},
+        {"units": {"disk": {"gp9": [["0", "1"]]}, "database": {}, "bucket": {}, "transfer": {}}},
+        *(
+            {"units": {"disk": {"gp3_gb_month": t}, "database": {}, "bucket": {}, "transfer": {}}}
+            for t in (
+                [],
+                [["1", "0.1"]],
+                [["0", "0"]],
+                [["0", "0.1"], ["0", "0.2"]],
+                [["0", 1]],
+                [["0"]],
+                "x",
+            )
+        ),
+    ],
+)
+def test_a_malformed_file_is_refused_even_when_sealed(builder: Any, change: Any) -> None:
+    with pytest.raises(SnapshotRefusedError):
+        parse_service_prices(seal({**build(builder), **change}), now=NOW)
+
+
+def test_it_cannot_be_constructed_or_subclassed() -> None:
+    with pytest.raises(TypeError):
+        ServicePrices(object())
+    with pytest.raises(TypeError):
+        type("Mine", (ServicePrices,), {})
+
+
+# -- The committed files ------------------------------------------------------------------------
+
+
+def test_every_region_has_a_valid_file() -> None:
+    files = sorted(COMMITTED.glob("*.json"))
+    assert {path.stem for path in files} == REGION_NAMES.keys()
+    for path in files:
+        generated = json.loads(path.read_text())["generated_at"]
+        now = datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        assert load_service_prices(path, now=now).region == path.stem
