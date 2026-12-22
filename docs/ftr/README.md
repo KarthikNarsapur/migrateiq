@@ -23,7 +23,7 @@ Control counts (checked by the test): 98 controls, of which 49 Met, 22 Partially
 | `docs/ftr/architecture.md` | Architecture diagram, trust boundaries, upload to report data flow, and the authentication flow (Mermaid). |
 | `docs/ftr/controls.md` | Each FTR control area mapped to the file, Terraform resource or test that implements it, with a status. |
 | `docs/ftr/gaps.md` | Every known gap, unverified assumption and accepted risk, with source, severity and what closes it. |
-| `docs/ftr/evidence/` | Dated records of live observations of the running dev account (`docs/ftr/evidence/e2e-dev-2026-12-21.md`: the first, partial end-to-end run). They hold no account ID, email address, ARN, token, user, assessment or correlation ID; screenshots and emails stay with the owner, outside the repository. |
+| `docs/ftr/evidence/` | Dated records of live observations of the running dev account (`docs/ftr/evidence/e2e-dev-2026-12-21.md`: the first, partial end-to-end run; `docs/ftr/evidence/security-2026-12-22.md`: the security test round). They hold no account ID, email address, ARN, token, user, assessment or correlation ID; screenshots and emails stay with the owner, outside the repository. |
 
 ## Rules this pack follows
 
