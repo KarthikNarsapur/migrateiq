@@ -766,11 +766,25 @@ def test_gateway_errors_send_hsts_and_nosniff_even_without_an_app_origin() -> No
 
 
 def test_the_api_requires_tls_1_2_and_redeploys_when_the_policy_changes() -> None:
+    # AWS does not move an existing API from TLS_1_0 to the legacy TLS_1_2 policy.
     apis = _resources("aws_api_gateway_rest_api")
     assert len(apis) == 1
-    assert re.search(r'^\s+security_policy\s+=\s+"TLS_1_2"$', apis[0][1], re.MULTILINE)
+    api = apis[0][1]
+    policy = r'^\s+security_policy\s+=\s+"SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09"$'
+    assert re.search(policy, api, re.MULTILINE)
+    assert re.search(r'^\s+endpoint_access_mode\s+=\s+"BASIC"$', api, re.MULTILINE)
+    # A policy change takes about 15 minutes; the provider's default wait is 3.
+    assert re.search(r'timeouts\s*{\s*update\s*=\s*"30m"', api)
     deployment = _resources("aws_api_gateway_deployment")[0][1]
     assert "aws_api_gateway_rest_api.this.security_policy" in deployment
+    assert "aws_api_gateway_rest_api.this.endpoint_access_mode" in deployment
+
+
+def test_the_cors_preflight_sends_hsts_and_nosniff() -> None:
+    for rtype in ("aws_api_gateway_method_response", "aws_api_gateway_integration_response"):
+        (block,) = [b for n, b in _resources(rtype) if n == "options"]
+        assert "method.response.header.Strict-Transport-Security" in block
+        assert "method.response.header.X-Content-Type-Options" in block
 
 
 # ---------------------------------------------------------------------------

@@ -103,8 +103,16 @@ resource "aws_api_gateway_rest_api" "this" {
     types = ["REGIONAL"]
   }
 
-  # The default for a Regional API accepts TLS 1.0 and 1.1.
-  security_policy = "TLS_1_2"
+  # The default for a Regional API accepts TLS 1.0 and 1.1. AWS does not move an
+  # existing API from that default to the legacy TLS_1_2 policy, so this is an
+  # enhanced policy (TLS 1.2 and 1.3), which needs an endpoint access mode.
+  security_policy      = "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09"
+  endpoint_access_mode = "BASIC"
+
+  # A policy change takes about 15 minutes.
+  timeouts {
+    update = "30m"
+  }
 
   lifecycle {
     create_before_destroy = true
@@ -295,6 +303,8 @@ resource "aws_api_gateway_method_response" "options" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Max-Age"       = true
     "method.response.header.Vary"                         = true
+    "method.response.header.Strict-Transport-Security"    = true
+    "method.response.header.X-Content-Type-Options"       = true
   }
 }
 
@@ -312,6 +322,8 @@ resource "aws_api_gateway_integration_response" "options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Authorization,Content-Type'"
     "method.response.header.Access-Control-Max-Age"       = "'600'"
     "method.response.header.Vary"                         = "'Origin'"
+    "method.response.header.Strict-Transport-Security"    = "'max-age=63072000; includeSubDomains'"
+    "method.response.header.X-Content-Type-Options"       = "'nosniff'"
   }
 
   depends_on = [aws_api_gateway_integration.options]
@@ -375,6 +387,7 @@ resource "aws_api_gateway_deployment" "this" {
   triggers = {
     redeployment = sha1(jsonencode([
       aws_api_gateway_rest_api.this.security_policy,
+      aws_api_gateway_rest_api.this.endpoint_access_mode,
       [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start, aws_api_gateway_resource.report, aws_api_gateway_resource.report_format] : [r.parent_id, r.path_part]],
       [for m in aws_api_gateway_method.api : [m.resource_id, m.http_method, m.authorization, m.authorizer_id, m.request_validator_id, m.request_models, m.request_parameters]],
       [for i in aws_api_gateway_integration.api : [i.resource_id, i.http_method, i.type, i.integration_http_method, i.uri]],
