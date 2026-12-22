@@ -22,6 +22,13 @@ html:has(.landing[data-theme="dark"], .app-shell[data-theme="dark"]) {
   }
 }
 
+/* Theme switch: theme.ts animates the wipe, so the browser's own cross-fade is off. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
 body:has(.landing, .app-shell) {
   background: var(--mq-color-bg);
 }

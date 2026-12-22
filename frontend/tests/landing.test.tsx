@@ -141,6 +141,56 @@ describe("landing page (signed out)", () => {
     expect(vi.mocked(beginSignIn)).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { reduced: false, wipes: 1 },
+    { reduced: true, wipes: 0 },
+  ])("switches theme with $wipes wipe(s) when reduced motion is $reduced", async ({ reduced, wipes }) => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: media.includes("reduced-motion") && reduced,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const view = render(<App config={testConfig()} signInError={null} />);
+    const landing = view.querySelector(".landing") as HTMLElement;
+    let finish = (): void => undefined;
+    const finished = new Promise<void>((resolve) => (finish = resolve));
+    const themesInWipe: Array<string | undefined> = [];
+    const start = vi.fn((update: () => void) => {
+      update();
+      themesInWipe.push(landing.dataset.theme);
+      return { ready: Promise.resolve(), finished };
+    });
+    const animate = vi.fn();
+    const toggle = view.querySelector("button[aria-label='Dark mode']") as HTMLButtonElement;
+    toggle.getBoundingClientRect = () => new DOMRect(window.innerWidth - 50, 10, 40, 40);
+    Object.defineProperty(document.documentElement, "animate", { value: animate, configurable: true });
+    Object.defineProperty(document, "startViewTransition", { value: start, configurable: true });
+    try {
+      await act(async () => toggle.click());
+      expect(landing.dataset.theme).toBe("dark");
+      // During a wipe the theme still changes, but no second transition starts (it crashes Chromium).
+      await act(async () => toggle.click());
+      expect(landing.dataset.theme).toBe("light");
+      expect(start).toHaveBeenCalledTimes(wipes);
+      await act(async () => finish());
+      await act(async () => toggle.click());
+      expect(landing.dataset.theme).toBe("dark");
+    } finally {
+      Reflect.deleteProperty(document.documentElement, "animate");
+      Reflect.deleteProperty(document, "startViewTransition");
+    }
+    expect(start).toHaveBeenCalledTimes(wipes * 2);
+    expect(themesInWipe).toEqual(reduced ? [] : ["dark", "dark"]); // rendered before the browser's snapshot
+    expect(animate).toHaveBeenCalledTimes(wipes * 2);
+    if (!reduced) {
+      const [frames, options] = animate.mock.calls[0] as [{ clipPath: string[] }, { pseudoElement: string }];
+      const [x, y] = [window.innerWidth - 30, 30]; // the button's centre
+      const radius = Math.hypot(x, window.innerHeight - y); // to the farthest corner
+      expect(frames.clipPath).toEqual([`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`]);
+      expect(options.pseudoElement).toBe("::view-transition-new(root)");
+    }
+  });
+
   it("defaults to light without matchMedia, and follows a system change before any choice", () => {
     const first = render(<App config={testConfig()} signInError={null} />);
     expect((first.querySelector(".landing") as HTMLElement).dataset.theme).toBe("light");
