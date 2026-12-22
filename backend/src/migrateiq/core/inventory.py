@@ -62,6 +62,9 @@ PROGRESS_EVERY_ROWS = 200
 
 VCPU_MIN, VCPU_MAX = 1, 1024
 MEMORY_GB_MIN, MEMORY_GB_MAX = Decimal("0.25"), Decimal(24576)
+# vSphere allows a VM of 4 MiB, and appliances of 64 or 128 MiB are real. One of them must not
+# reject an export, so vInfo has its own lower limit; the CSV template keeps 0.25 GB.
+RVTOOLS_MEMORY_GB_MIN = Decimal(4) / 1024
 STORAGE_GB_MIN, STORAGE_GB_MAX = Decimal(0), Decimal(1_000_000)
 UTILISATION_MIN, UTILISATION_MAX = Decimal(0), Decimal(100)
 
@@ -149,6 +152,15 @@ class UtilisationSource(StrEnum):
     # One point-in-time sample from RVTools' vCPU (Overall / Max MHz) and vMemory (Consumed /
     # Size MiB) tabs, not an average or a peak.
     RVTOOLS_SNAPSHOT = "rvtools_snapshot"
+
+
+class SkipReason(StrEnum):
+    """Why a vInfo row is not a server to migrate. Counted, and shown with the result."""
+
+    TEMPLATE = "template"
+    SRM_PLACEHOLDER = "srm_placeholder"
+    CLUSTER_VM = "cluster_vm"
+    UNREADABLE = "unreadable"
 
 
 class PowerState(StrEnum):
@@ -243,6 +255,8 @@ class ParseResult:
     errors_truncated: bool = False
     # Servers that received utilisation from the vCPU or vMemory tab.
     utilisation_matched: int = 0
+    # vInfo rows left out on purpose, by reason. Blank rows are only in skipped_rows.
+    skipped_by_reason: Mapping[SkipReason, int] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -534,6 +548,7 @@ def _parse_csv(
     positions: dict[str, int] = {}
     rv_positions: dict[str, list[int]] = {}
     visited = rows_read = skipped = non_blank = 0
+    reasons: Counter[SkipReason] = Counter()
 
     try:
         for record_number, cells in enumerate(reader, start=1):
@@ -598,8 +613,10 @@ def _parse_csv(
                 ) -> Any:
                     return _first_value(source, index[name])
 
-                if _rvtools_skipped(rv_positions, rv_value):
+                reason = _skip_reason(rv_positions, rv_value)
+                if reason is not None:
                     skipped += 1
+                    reasons[reason] += 1
                     continue
                 rows_read += 1
                 server = _rvtools_server(
@@ -677,6 +694,7 @@ def _parse_csv(
         skipped_rows=skipped,
         cells_visited=visited,
         errors_truncated=collector.truncated,
+        skipped_by_reason=dict(reasons),
     )
 
 
@@ -701,14 +719,26 @@ _KNOWN_FIELDS = (
     "template",
     "srm_placeholder",
     "powerstate",
+    "connection_state",
     "vm_id",
     "sdk_uuid",
 )
 _CORE_FIELDS = ("name", "vcpu", "memory", "storage", "os")
-# Rows flagged in any of these columns are not workloads: a template is an image, and an SRM
-# placeholder is the recovery site's stand-in for a VM that is already in the protected site's
-# inventory. They are skipped and counted in skipped_rows.
-_SKIP_FIELDS = ("template", "srm_placeholder")
+# Rows flagged in these columns are not workloads: a template is an image, and an SRM placeholder
+# is the recovery site's stand-in for a VM that is already in the protected site's inventory.
+_SKIP_FLAGS = (
+    ("template", SkipReason.TEMPLATE),
+    ("srm_placeholder", SkipReason.SRM_PLACEHOLDER),
+)
+# The agent VMs vSphere creates and manages in every cluster (vSphere 7.0 U1 and later). The whole
+# name must match, so a customer's own "vCLS-app" is kept.
+_CLUSTER_VM_NAME = re.compile(
+    r"vCLS(?: \([0-9]{1,6}\)|-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
+    re.ASCII | re.IGNORECASE,
+)
+# vCenter's states for an entry whose files it can no longer read. "disconnected" is not one of
+# them: that is a host out of reach, and its VMs still exist.
+_UNREADABLE_STATES = frozenset({"inaccessible", "orphaned", "invalid"})
 _FIELD_KEYS = {"required", "aliases", "divisor"}
 
 
@@ -862,8 +892,38 @@ def _first_value(row: Sequence[Any], indexes: Sequence[int], offset: int = 0) ->
     return None
 
 
-def _rvtools_skipped(positions: Mapping[str, list[int]], value_of: Callable[[str], Any]) -> bool:
-    return any(positions.get(name) and _is_flag_set(value_of(name)) for name in _SKIP_FIELDS)
+def _no_size(value: object) -> bool:
+    if isinstance(value, str):
+        return value.strip() in {"", "0"}
+    return value is None or (isinstance(value, int | float) and value == 0)
+
+
+def _skip_reason(
+    positions: Mapping[str, list[int]], value_of: Callable[[str], Any]
+) -> SkipReason | None:
+    """Why this vInfo row is not a server to migrate, or None to read it.
+
+    An unreadable entry is left out only when vCenter says so and its CPU count or memory is
+    missing or zero. With both present it is read, and without that state it is a row error.
+    """
+    for name, reason in _SKIP_FLAGS:
+        if positions.get(name) and _is_flag_set(value_of(name)):
+            return reason
+    vm_name = value_of("name")
+    if (
+        isinstance(vm_name, str)
+        and len(vm_name) <= MAX_CELL_LENGTH
+        and _CLUSTER_VM_NAME.fullmatch(vm_name.strip())
+    ):
+        return SkipReason.CLUSTER_VM
+    state = value_of("connection_state") if positions.get("connection_state") else None
+    if (
+        isinstance(state, str)
+        and state.strip().casefold() in _UNREADABLE_STATES
+        and (_no_size(value_of("vcpu")) or _no_size(value_of("memory")))
+    ):
+        return SkipReason.UNREADABLE
+    return None
 
 
 def _whole_text(value: object) -> None:
@@ -913,7 +973,7 @@ def _rvtools_server(
                 "memory",
                 amount,
                 value_of("memory"),
-                MEMORY_GB_MIN,
+                RVTOOLS_MEMORY_GB_MIN,
                 MEMORY_GB_MAX,
                 columns.fields["memory"].divisor,
             ),
@@ -1092,6 +1152,7 @@ def _read_vinfo(
     name_counts: Counter[str] = Counter()
     id_counts: Counter[tuple[str, str]] = Counter()
     bare_id_counts: Counter[str] = Counter()
+    reasons: Counter[SkipReason] = Counter()
     rows_read = skipped = non_blank = 0
     pending_blank_rows = pending_blank_cells = 0
 
@@ -1141,8 +1202,10 @@ def _read_vinfo(
             bare_id_counts[row_id] += 1
             row_sdk = _key_text(value_of("sdk_uuid")) if positions.get("sdk_uuid") else None
             id_counts[(row_id, row_sdk or "")] += 1
-        if _rvtools_skipped(positions, value_of):
+        reason = _skip_reason(positions, value_of)
+        if reason is not None:
             skipped += 1
+            reasons[reason] += 1
             continue
         rows_read += 1
         server = _rvtools_server(row_number, collector, columns, value_of)
@@ -1167,6 +1230,7 @@ def _read_vinfo(
         skipped_rows=skipped,
         cells_visited=visited,
         errors_truncated=collector.truncated,
+        skipped_by_reason=dict(reasons),
     )
     joins = _VinfoJoins(
         keys=tuple(keys),
@@ -1436,6 +1500,7 @@ __all__ = [
     "RowError",
     "RvToolsColumns",
     "Server",
+    "SkipReason",
     "UtilisationSource",
     "load_rvtools_columns",
     "parse_csv",

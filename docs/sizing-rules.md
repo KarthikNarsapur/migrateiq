@@ -59,6 +59,10 @@ result lands in is reported as `category`; there is no `family_fallback` note an
   decision (2026-12-21) they are recommended only for development and test servers.
 - If no instance is large enough the server is `no_fit` and the notes say
   `exceeds_largest_instance`. In the current snapshot the largest is 896 vCPU / 16,384 GiB.
+- Known limits. The four `u-*tb1` types are missing from the snapshot (`coverage_gaps`: the build
+  script does not read their names), so a server of 224 vCPU / 6,144 GiB was priced 4.7% too high.
+  Desktop Windows (10, 11) is priced at the Windows Server rate, although AWS does not offer
+  desktop Windows licences at that rate.
 
 ### Burstable
 

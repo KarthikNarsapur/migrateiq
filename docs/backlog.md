@@ -43,7 +43,7 @@ Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-22 by the orch
 | T3-3 | Price snapshot; report download and Savings Plan fixes | done, verified live | #40, #41 |
 
 ## Added 2026-12-21
-Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory in; TCO and per-service monthly cost out; export as PDF and CSV. Phase-1 (AWS to AWS) starts only once Phase-0 is complete, passes every security check and gives accurate results on complex inventories; the owner adds further Phase-0 features when the pilot is complete.
+Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory in; TCO and per-service monthly cost out; export as PDF and CSV. Phase-1 (AWS to AWS) starts only once Phase-0 is complete, passes every security check and gives accurate results on complex inventories; the owner's further features belong to Phase-1 onwards and are discussed first (2026-12-22).
 
 | ID | Item | Status | PR |
 |---|---|---|---|
@@ -52,8 +52,8 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T4-3 | Cost: unused CloudFront WAF, web key and web bucket gated on `enable_cloudfront` and destroyed on dev (about 10 USD a month) | done, deployed | #50, #51, #52 |
 | T4-4 | Customer deletion of one assessment (`DELETE /assessments/{id}`, G-DATA-6 part) | done, deployed; the owner has deleted an assessment on dev | #53, #55 |
 | T4-5 | Logs CMK (G-ENC-2) | declined (cost, owner) | - |
-| T4-6 | Accuracy on complex inventories: cheapest-fit sizing, licence gaps flagged, complex RVTools parsing, approved defaults as explained assumptions, per-service monthly summary | done (needs real-file proof, T4-7) | #57, #61, #62 |
-| T4-7 | Real sanitised RVTools export to prove accuracy (A5) | blocked-human (H3) | - |
+| T4-6 | Accuracy on complex inventories: cheapest-fit sizing, licence gaps flagged, complex RVTools parsing, approved defaults as explained assumptions, per-service monthly summary | done; checked independently (T5-10) | #57, #61, #62 |
+| T4-7 | Real sanitised RVTools export to prove accuracy (A5) | deferred: the owner has none; the first pilot customer's export is the final check, before anyone relies on that report. Phase-0 closes on T5-10 instead (owner, 2026-12-22) | - |
 
 ## Added 2026-12-22
 | ID | Item | Status | PR |
@@ -67,5 +67,7 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-7 | Owner's test round (2026-12-22): History, running label, new sign-up, wrong password, reset, sign-out and a made-up 46-server RVTools file all passed; it found codes in the Notes column (#70) and cut-off text in the reports (T5-9) | done; a real export stays open as T4-7 (the owner has none yet) | #70 |
 | T5-8 | Security testing of the pilot on dev (2026-12-22, `docs/ftr/evidence/security-2026-12-22.md`): run, including the access token check (2.5); what was not tested is listed there; no access-control, tenant or upload failure; three low findings: the owner accepted G-HOST-7 and asked for G-API-6 and G-ENC-6 to be fixed | done: both fixes checked on dev | - |
 | T5-9 | Reports: assumptions and the disclaimer were cut at 256 characters, PDF headings and operating systems shortened to "..." | done, live once this change deploys | this change |
+| T5-10 | Accuracy check in place of a real export: today's AWS price list against all 683 types in the snapshot (no difference), and a made-up 594-row export against a separate calculation (575 servers: 569 equal to the cent, 5 differ because `x1e` is excluded on purpose, 1 because `u-6tb1` is missing). Found and fixed: vCLS VMs and unreadable entries rejected the whole file | done; the owner's check of 5 servers in the AWS Pricing Calculator is open, and Phase-0 closes with it | this change |
+| T5-11 | Read the `u-*tb1` names in `scripts/build_price_snapshot.py` | open; do it with the refresh due by 2027-01-15 | - |
 
-Phase-1 starts after T5-8, on the gate above, which includes accuracy on a real export (T4-7). First decision it needs: which inventory tool to support for AWS, Azure and GCP.
+Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). First decision it needs: which inventory tool to support for AWS, Azure and GCP.

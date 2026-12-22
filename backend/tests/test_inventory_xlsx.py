@@ -462,7 +462,7 @@ class TestCellValues:
         )
         assert [(e.row, e.column) for e in result.errors] == [(2, "memory")]
 
-    @pytest.mark.parametrize("memory", [-1, 0, 100, 10**12, 1e300])
+    @pytest.mark.parametrize("memory", [-1, 0, 3, 10**12, 1e300])
     def test_bad_memory_values(self, memory: Any) -> None:
         result = parse_rvtools_xlsx(build_workbook([rvtools_row(memory_mib=memory)]))
         assert [(e.row, e.column) for e in result.errors] == [(2, "memory")]

@@ -278,6 +278,7 @@ class Vm:
     provisioned_mib: Any = 118784  # disks plus swap: larger than the disk total on purpose
     in_use_mib: Any = 61440
     power: str = "poweredOn"
+    connection: Any = "connected"
     template: Any = "False"
     srm_placeholder: Any = "False"
     os_config: Any = "Microsoft Windows Server 2019 (64-bit)"
@@ -297,6 +298,7 @@ def vinfo_row(vm: Vm, headers: Sequence[str]) -> list[Any]:
     known = {
         "VM": vm.name,
         "Powerstate": vm.power,
+        "Connection state": vm.connection,
         "Template": vm.template,
         "SRM Placeholder": vm.srm_placeholder,
         "CPUs": vm.cpus,

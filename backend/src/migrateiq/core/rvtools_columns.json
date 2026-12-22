@@ -40,6 +40,10 @@
       "required": false,
       "aliases": ["Powerstate"]
     },
+    "connection_state": {
+      "required": false,
+      "aliases": ["Connection state"]
+    },
     "vm_id": {
       "required": false,
       "aliases": ["VM ID"]

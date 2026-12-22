@@ -13,10 +13,12 @@ no further rounding.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from migrateiq.core.inventory import SkipReason
 from migrateiq.core.sizing import (
     HOURS_PER_MONTH,
     LICENCE_KINDS,
@@ -39,6 +41,13 @@ LICENCE_LABELS = {
     LICENCE_SQL_SERVER: "SQL Server",
     LICENCE_ORACLE: "Oracle Database",
     LICENCE_UNKNOWN_OS: "Operating system not recognised (priced as Linux)",
+}
+
+SKIP_LABELS = {
+    SkipReason.TEMPLATE: ("template", "templates"),
+    SkipReason.SRM_PLACEHOLDER: ("SRM placeholder", "SRM placeholders"),
+    SkipReason.CLUSTER_VM: ("vSphere cluster VM (vCLS)", "vSphere cluster VMs (vCLS)"),
+    SkipReason.UNREADABLE: ("unreadable entry", "unreadable entries"),
 }
 
 
@@ -176,7 +185,34 @@ def assumptions(report: SizingReport) -> list[dict[str, str]]:
     ]
 
 
-def estimate_documents(report: SizingReport) -> dict[str, Any]:
+def rows_left_out(skipped: Mapping[SkipReason, int]) -> list[dict[str, str]]:
+    """What the parser left out of the inventory, as one more assumption; empty if nothing."""
+    counts = [
+        f"{skipped[reason]} {one if skipped[reason] == 1 else many}"
+        for reason, (one, many) in SKIP_LABELS.items()
+        if skipped.get(reason)
+    ]
+    if not counts:
+        return []
+    return [
+        {
+            "id": "rows_left_out",
+            "text": (
+                "Rows of the export that are not servers to migrate are not in the inventory: "
+                "templates, SRM placeholders (the real server is listed at the protected site), "
+                "the small vCLS machines that vSphere runs for itself, and entries that vCenter "
+                "marks inaccessible, orphaned or invalid and that have no CPU or memory size. "
+                "If an unreadable entry is a server you still need, repair it in vCenter and "
+                "export again."
+            ),
+            "value": ", ".join(counts),
+        }
+    ]
+
+
+def estimate_documents(
+    report: SizingReport, skipped: Mapping[SkipReason, int] | None = None
+) -> dict[str, Any]:
     """The JSON-ready blocks stored in the result document."""
     lines = service_summary(report)
     counts = licences_not_included(report)
@@ -202,5 +238,5 @@ def estimate_documents(report: SizingReport) -> dict[str, Any]:
                 for kind in LICENCE_KINDS
             ],
         },
-        "assumptions": assumptions(report),
+        "assumptions": [*assumptions(report), *rows_left_out(skipped or {})],
     }

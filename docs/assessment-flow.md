@@ -81,6 +81,7 @@ first non-blank one in this order is used per row):
 | os | `OS according to the configuration file`, `OS according to the VMware Tools` | |
 | template (optional) | `Template` | rows flagged true are skipped |
 | srm_placeholder (optional) | `SRM Placeholder` | rows flagged true are skipped |
+| connection_state (optional) | `Connection state` | finds entries vCenter can no longer read |
 | storage_in_use (optional) | `In Use MiB`, `In Use MB` | MiB; exposed as `storage_in_use_gb`, not costed |
 | powerstate (optional) | `Powerstate` | needed for utilisation |
 | vm_id, sdk_uuid (optional) | `VM ID`, `VI SDK UUID` | join keys for utilisation |
@@ -105,8 +106,20 @@ vInfo CSV carries no utilisation.
 RVTools 4.x has `Total disk capacity MiB`, the sum of the virtual disks, which is preferred.
 RVTools 3.x has only `Provisioned MB`, which also counts swap and snapshot files, so storage
 from a 3.x export is somewhat high. Powered-off and suspended VMs are included. Rows are never
-merged: the same name from two vCenters is two servers. Templates and SRM placeholders appear in
-`skipped_rows`.
+merged: the same name from two vCenters is two servers.
+
+**Rows that are not servers.** These vInfo rows are left out, counted in `skipped_rows` and, by
+reason, in `skipped_by_reason`, and the counts are shown with the assumptions on the results page
+and in both reports (`rows_left_out`):
+
+- templates and SRM placeholders;
+- vSphere's own cluster VMs, by their exact generated names: `vCLS (n)` or `vCLS-<uuid>`;
+- entries whose connection state is `inaccessible`, `orphaned` or `invalid` **and** whose CPU
+  count or memory is missing or zero.
+
+Any other row without a usable size is a row error and the file is refused, so a server is never
+dropped silently. vInfo memory may be as low as 4 MiB, the smallest VM vSphere allows, because
+small appliances are real; the CSV template keeps its 0.25 GB minimum.
 
 Workbook safety (CLAUDE.md rule 6) is unchanged by the format: macros, external links,
 embedded objects, DTDs and any formula in any worksheet reject the whole file before a cell is
