@@ -185,7 +185,7 @@ bucket stops being private. It does not need Terraform.
 |---|---|
 | `api_origin` | Added to `connect-src` once the API URL exists (T2-3). Empty means same-origin only. |
 | `upload_origin` | Added to `connect-src` so the browser can PUT to a pre-signed S3 URL. Dev builds it from the uploads bucket name and region; it must be a regional `https://<bucket>.s3.<region>.amazonaws.com` origin. |
-| `cognito_origin` | Added to `connect-src` only if the hosted UI is used (the code-for-token exchange is a `fetch`). |
+| `cognito_origin` | Added to `connect-src` only if Cognito managed login is used (the code-for-token exchange is a `fetch`). |
 | `custom_domain`, `acm_certificate_arn` | Both or neither. A person requests and DNS-validates the certificate in us-east-1; the pipeline has no Route 53 permission. Empty uses the `*.cloudfront.net` domain. |
 | `hsts_preload` | Default false. |
 

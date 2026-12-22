@@ -30,8 +30,10 @@ Customers create their own account. Each sign-up becomes its own tenant.
 - The landing page's Signup, Get Started and footer Sign up buttons open the managed login sign-up page
   directly (`<managed login origin>/signup`) with the same query as sign-in: `client_id`,
   `response_type=code`, `scope`, `redirect_uri`, `state`, `code_challenge`, `code_challenge_method=S256`
-  and `nonce`. The pool uses managed login version 1 (classic hosted UI), where `/signup` takes the
-  same parameters as `/oauth2/authorize`. Login and Sign in still open `/oauth2/authorize`. After
+  and `nonce`. The domain uses managed login version 2. The Amazon Cognito Developer Guide (managed
+  login endpoints) lists `/signup` as a direct link with the same parameters as `/oauth2/authorize`,
+  and `/logout` with `client_id` and `logout_uri`. Neither has been tried on version 2 in our pool
+  yet (see the checklist below). Login and Sign in still open `/oauth2/authorize`. After
   confirming, the user continues through the same authorization code flow, so the ID token and
   `custom:tenant_id` handling is unchanged.
 - Optional `selfSignUpEnabled` in the frontend runtime `config.json` (default `true` when absent) hides
@@ -39,18 +41,69 @@ Customers create their own account. Each sign-up becomes its own tenant.
   pool has `enable_self_signup = false`, otherwise the buttons lead to a page without a sign-up form.
   It is a UI switch only, not a control: Cognito enforces sign-up.
 
+## Login page style
+
+The sign-in and sign-up pages are Cognito managed login version 2, styled by
+`aws_cognito_managed_login_branding.web` (`infra/modules/auth/branding.tf`). The colours are in
+`infra/modules/auth/login_branding.json` and come from `frontend/src/landing/tokens.css`; light and dark
+follow the browser. There is no logo, because no official file has been supplied.
+
+Version 2 shows no page for a client without a style, so order matters:
+
+- **Roll out.** The bootstrap change that lets the pipeline manage login branding must be applied by a
+  person first. The deploy then creates the style and, only after that succeeds, switches the domain from
+  version 1 to 2 in place. If the style is refused, the apply stops and the classic pages stay up. The
+  switch can take up to a minute; someone halfway through signing in may have to start again.
+- **Roll back.** Set `managed_login_version = 1` in `infra/modules/auth/main.tf`, change nothing else, and
+  deploy. The classic pages need no style, and the unused style does no harm. **Do not revert the whole
+  commit**: that also removes the style, and Terraform destroys it before it switches the domain, so
+  sign-in is down in between. To remove the style, do it in a later, separate deploy. Update
+  `backend/tests/test_infra_login_branding_static.py` in the same change, since it pins version 2.
+- **Replacement of the web client** also replaces its style, and the pages are down while that runs.
+  Switch to version 1 first.
+
 ## Verify before public launch
 
-Not verified yet: the sign-up button path has been tested only with unit tests, not against a real
-Cognito pool.
+Sign-up has been run against the dev pool on the classic pages (version 1). Nothing has been verified on
+version 2 yet.
 
 - [ ] In dev, run one sign-up end to end: click Signup, create the account, confirm the email code and
   land signed in (then enrol MFA and check the ID token claim as in the acceptance steps below).
+- [ ] After the switch to version 2: sign in, sign up, reset a password and sign out, in light and dark
+  mode, and check that each page loads with our colours and that sign-out returns to the landing page.
+  Then run a second plan and check that it shows no change to the style.
+- [ ] On version 2, repeat a sign-up with an email address that has never been used, entering the code once.
+  Check in the CloudTrail event history that there is a single `Confirm_POST` event (or the version 2
+  equivalent; its event name has not been checked) and that the authenticator set-up page stays up. The
+  reason is "Code entry error" below.
 - [ ] Know the limit: the PKCE verifier, state and nonce live in `sessionStorage` of the tab that started
   the flow. Opening the confirmation link from the email in a different tab or browser loses them, and the
   app ends in the generic sign-in error (`no_pending_sign_in` in the logs), as it does for sign-in. This
   is likelier at sign-up because the user leaves for their mailbox. Entering the emailed code on the
   managed login page in the same tab avoids it.
+
+### Code entry error seen on the classic pages
+
+On 2026-12-22 a sign-up on the classic pages (version 1) ended on "User cannot be confirmed. Current status
+is CONFIRMED". The CloudTrail event history (UTC) shows the confirm form submitted twice, about 3 seconds
+apart:
+
+| Time | Event |
+|---|---|
+| 02:04:48 | `Signup_POST` |
+| 02:05:14 | `Confirm_POST`, accepted |
+| 02:05:15 | `AssociateSoftwareToken` and `MfaRegister_GET`: the authenticator set-up page was served |
+| 02:05:17 | A second `Confirm_POST` from the same browser, then `Confirm_GET`: the error page |
+| 02:05:29, 02:06:12 | More `Confirm_POST` events, with a `ResendCode_POST` at 02:05:44 |
+| 02:16:41, 02:16:44 | After a normal sign-in, MFA enrolled and a token issued |
+
+The first submit succeeded; the second replaced the authenticator page with the error. What triggered the
+second submit is not known (a double click, Enter plus a click, a resubmit by the browser or an extension,
+or a slow page): the owner reports entering the code once. Sign-ups on 2026-12-18 and 2026-12-21 through the
+same classic pages had a single `Confirm_POST` and worked. Whether version 2 behaves differently has not
+been tested.
+
+Recovery: go back to the site and choose Login. The account is confirmed and works.
 
 ## Known gaps (not closed by this change)
 

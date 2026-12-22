@@ -152,17 +152,26 @@ resource "aws_cognito_user_pool_client" "web" {
   ]
 }
 
-# Managed login (hosted UI) domain on the Cognito prefix domain. Created only
-# when domain_prefix is set. The apply role needs cognito-idp:CreateUserPoolDomain,
-# DescribeUserPoolDomain, UpdateUserPoolDomain and DeleteUserPoolDomain, which the
-# bootstrap stack does not grant yet; see docs and the frontend README.
-# managed_login_version 1 is the classic hosted UI, which needs no branding
-# resource. MFA is enforced by the user pool (mfa_configuration = ON) whichever
-# UI is used.
+# Managed login domain on the Cognito prefix domain. Created only when
+# domain_prefix is set. The bootstrap stack grants the apply role the
+# *UserPoolDomain actions (infra/bootstrap/apply_deploy.tf). MFA is enforced by
+# the user pool (mfa_configuration = ON) whatever the version of the pages.
+#
+# managed_login_version 2 is managed login; 1 is the classic hosted UI. Version 2
+# serves no page for a client without a style, so the style must exist first:
+# keep the depends_on. The version changes in place; domain and user_pool_id are
+# the arguments that replace the domain.
+#
+# Rollback: set managed_login_version back to 1 and change nothing else. Do not
+# remove the style in the same apply: Terraform destroys a removed dependency
+# before it updates the resource that depended on it, and sign-in would be down
+# in between. See docs/self-signup.md, "Login page style".
 resource "aws_cognito_user_pool_domain" "this" {
   count = var.domain_prefix == "" ? 0 : 1
 
   domain                = var.domain_prefix
   user_pool_id          = aws_cognito_user_pool.this.id
-  managed_login_version = 1
+  managed_login_version = 2
+
+  depends_on = [aws_cognito_managed_login_branding.web]
 }
