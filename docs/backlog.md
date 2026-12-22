@@ -75,4 +75,4 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-13 | The user chooses the AWS Region for prices before starting an assessment (missed in the Phase-0 scope; owner request): 35 regional snapshots built from the public AWS price list, region on the page and in both reports | done, deployed; a signed-in run is part of T5-12 | #78 |
 | T5-14 | Refresh all regional snapshots monthly with `scripts/build_price_snapshot.py` (no AWS credentials needed). The ones of 2026-12-22 are refused from 2027-01-26 | open; next by 2027-01-19 | - |
 
-Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). The plan for AWS to AWS is `docs/phase-1-plan.md` (draft, waiting for the owner's approval). Azure and GCP come later and still need an inventory tool chosen.
+Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). The plan for AWS to AWS is `docs/phase-1-plan.md` (approved 2026-12-22, stage 1 in progress). Azure and GCP come later and still need an inventory tool chosen.
