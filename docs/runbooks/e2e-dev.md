@@ -270,7 +270,8 @@ environment`). An RVTools `.xlsx` export with made-up data can be used as well; 
 
 Actions:
 
-1. Choose "Start a new assessment", then on the upload screen choose the sample file and enter a current monthly cost of `5000.00`.
+1. Choose "New assessment" in the sidebar, under "On-Prem to AWS" (it is there on every page). On the
+   upload screen choose the sample file and enter a current monthly cost of `5000.00`.
 2. Submit. The app requests the upload form, posts the file to S3, then calls start and polls.
 3. Note the assessment ID from the address bar (`<app-url>/assessments/<assessment-a-id>`).
 4. Repeat 1 to 3 with the same file and a monthly cost of `1.00` (a deliberately low figure: it

@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { clearSession, setSession } from "../src/auth/tokenStore";
-import { CSV_COLUMNS } from "../src/components/OverviewScreen";
+import { CSV_COLUMNS, CSV_ENVIRONMENTS } from "../src/components/OverviewScreen";
 import { parseRoute, pathFor, type Route } from "../src/router";
 import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
 
@@ -207,6 +207,38 @@ describe("menu", () => {
   });
 });
 
+describe("menu and history", () => {
+  it("On-Prem to AWS, narrowed to icons, opens the overview and widens the menu", () => {
+    const view = render(UPLOAD);
+    const menu = get<HTMLButtonElement>(view, "button[aria-controls=app-sidebar]");
+    act(() => menu.click());
+    act(() => link(view, "/").click());
+    expect(window.location.pathname).toBe("/");
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+  });
+
+  it("follows Back and Forward with the marker and the open list", async () => {
+    const view = render();
+    const go = (step: () => void) =>
+      act(async () => {
+        const arrived = new Promise((done) => window.addEventListener("popstate", done, { once: true }));
+        step();
+        await arrived;
+      });
+    act(() => link(view, UPLOAD).click());
+    act(() => toggle(view, "On-Prem to AWS").click());
+    expect(expanded(view)).toEqual([]);
+    await go(() => window.history.back());
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+    expect(current(view)).toEqual([["On-Prem to AWS", "page"]]);
+    act(() => toggle(view, "On-Prem to AWS").click());
+    await go(() => window.history.forward());
+    expect(expanded(view)).toEqual(["On-Prem to AWS"]);
+    expect(current(view)).toEqual([["New assessment", "page"]]);
+  });
+});
+
 describe("menu on small screens", () => {
   function open(): HTMLElement {
     small();
@@ -273,5 +305,10 @@ describe("overview", () => {
     const parser = readFileSync(resolve(import.meta.dirname, "../../backend/src/migrateiq/core/inventory.py"), "utf8");
     const block = /^CSV_COLUMNS = \(([^)]*)\)/m.exec(parser)?.[1] ?? "";
     expect([...block.matchAll(/"(\w+)"/g)].map((m) => m[1])).toEqual([...CSV_COLUMNS]);
+    const environments = /^_ENVIRONMENTS = \{([^}]*)\}/m.exec(parser)?.[1] ?? "";
+    expect([...environments.matchAll(/"([^"]+)":/g)].map((m) => m[1])).toEqual([...CSV_ENVIRONMENTS]);
+    const copy = get(render(), "main").textContent;
+    expect(copy).toContain(CSV_ENVIRONMENTS.join(", "));
+    expect(copy).toContain("vInfo tab saved as CSV is accepted");
   });
 });

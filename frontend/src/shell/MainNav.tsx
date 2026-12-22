@@ -9,6 +9,7 @@
 import { useState, type MouseEvent } from "react";
 import { ChevronIcon } from "../landing/icons";
 import { navigate, pathFor, type Route } from "../router";
+import { isPlainClick } from "./plainClick";
 import { NAV_OPTIONS, type NavOption } from "./navigation";
 
 export interface MainNavProps {
@@ -47,8 +48,7 @@ export function MainNav({ route, rail, onWiden, onFollow }: MainNavProps) {
   }
 
   function follow(event: MouseEvent<HTMLAnchorElement>, option: NavOption, to: Route): void {
-    // Leave new-tab and new-window clicks to the browser.
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!isPlainClick(event)) return;
     event.preventDefault();
     expand(option.id);
     onFollow();

@@ -43,6 +43,44 @@
   padding: var(--mq-space-6) var(--mq-container-padding) var(--mq-space-7);
 }
 
+/* News about an upload the user walked away from: stays in view while the page scrolls. */
+.app-notices {
+  position: sticky;
+  top: var(--mq-topbar-height);
+  z-index: 30;
+  display: grid;
+  gap: var(--mq-space-2);
+  max-width: var(--mq-app-content-max);
+  margin-inline: auto;
+  padding-inline: var(--mq-container-padding);
+}
+
+.app-notices > .notice {
+  align-items: center;
+  margin: var(--mq-space-3) 0 0;
+  box-shadow: var(--mq-shadow-card);
+}
+
+.app-notices > .notice > .icon {
+  margin-top: 0;
+}
+
+.app-shell .app-notices .notice .btn-icon {
+  margin-top: 0;
+}
+
+.app-notice-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--mq-touch-target);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+/* A control that gets the focus is scrolled clear of the notice. */
+html:has(.app-notices > .notice) {
+  scroll-padding-top: 13rem;
+}
+
 /* Sidebar */
 .app-sidebar {
   flex: none;

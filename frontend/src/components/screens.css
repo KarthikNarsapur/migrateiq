@@ -124,6 +124,12 @@
   margin-top: var(--mq-space-5);
 }
 
+@media (max-width: 24rem) {
+  .app-shell .start-hero .lp-btn {
+    padding-inline: var(--mq-space-4);
+  }
+}
+
 .app-shell .btn-on-band {
   background: var(--mq-color-on-band);
   border-color: var(--mq-color-on-band);

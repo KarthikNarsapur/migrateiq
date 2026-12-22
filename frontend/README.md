@@ -74,6 +74,11 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   `router.ts`, set it on the entry and add its name to the option's `routes`.
 - "On-Prem to AWS" itself opens the overview (`components/OverviewScreen.tsx`) and its list. Its copy
   must stay true of the backend: tests tie the limits, CSV columns and region to the backend's.
+- What a user leaves behind is kept in memory by `SignedInApp` (`src/App.tsx`), which exists only
+  while there is a session: the unsent upload form, the typed costs by assessment, and notices. An
+  upload that finishes after the user left its screen never navigates: `shell/ShellNotices.tsx`
+  shows a link to the assessment, or that the upload failed. A finished deletion navigates only from
+  that assessment's page.
 - The option that holds the current page starts open. Narrowed to icons, the lists are closed and
   choosing an option widens the sidebar.
 - From 60rem the sidebar is always shown and the menu button narrows it to icons. Below that it is

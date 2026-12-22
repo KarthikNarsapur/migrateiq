@@ -12,9 +12,11 @@ import { BrandLogo } from "../landing/BrandLogo";
 import { CloseIcon, MenuIcon, SignOutIcon } from "../landing/icons";
 import { useTheme } from "../landing/theme";
 import { ThemeToggle } from "../landing/ThemeToggle";
-import { pathFor, type Route } from "../router";
+import { navigate, pathFor, type Route } from "../router";
 import { carriesFiles } from "./fileDrag";
 import { MainNav } from "./MainNav";
+import { isPlainClick } from "./plainClick";
+import { ShellNotices, type ShellNotice } from "./ShellNotices";
 import { useCompact } from "./useCompact";
 import "../landing/fonts";
 
@@ -23,6 +25,9 @@ export interface AppShellProps {
   /** Display only. */
   readonly email: string | null;
   readonly onSignOut: () => void;
+  readonly notices: readonly ShellNotice[];
+  /** The notice was dismissed, or its link followed. */
+  readonly onNoticeDone: (notice: ShellNotice) => void;
   readonly children: ReactNode;
 }
 
@@ -43,7 +48,7 @@ function Account({ email, onSignOut }: Pick<AppShellProps, "email" | "onSignOut"
   );
 }
 
-export function AppShell({ route, email, onSignOut, children }: AppShellProps) {
+export function AppShell({ route, email, onSignOut, notices, onNoticeDone, children }: AppShellProps) {
   const [theme, toggleTheme] = useTheme();
   const compact = useCompact();
   const [collapsed, setCollapsed] = useState(false);
@@ -55,6 +60,9 @@ export function AppShell({ route, email, onSignOut, children }: AppShellProps) {
   if (drawer && !compact) setDrawer(false);
   const open = drawer && compact;
   const rail = collapsed && !compact;
+  // Behind the open drawer the page is inert and would not be announced: hold news until it closes.
+  const [shownNotices, setShownNotices] = useState(notices);
+  if (!open && shownNotices !== notices) setShownNotices(notices);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -165,6 +173,20 @@ export function AppShell({ route, email, onSignOut, children }: AppShellProps) {
         </div>
 
         <main id="main" ref={main} tabIndex={-1} inert={open}>
+          <ShellNotices
+            notices={shownNotices}
+            onOpen={(event, notice) => {
+              if (notice.kind !== "uploaded" || !isPlainClick(event)) return;
+              event.preventDefault();
+              onNoticeDone(notice);
+              navigate({ name: "assessment", assessmentId: notice.assessmentId });
+            }}
+            onDismiss={(notice) => {
+              onNoticeDone(notice);
+              // The button that had the focus is gone.
+              main.current?.focus({ preventScroll: true });
+            }}
+          />
           <div className="app-content">{children}</div>
         </main>
       </div>

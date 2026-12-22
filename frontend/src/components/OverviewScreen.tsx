@@ -37,6 +37,24 @@ export const CSV_COLUMNS = [
   "environment",
 ] as const;
 
+/** What `environment` may hold: the parser's _ENVIRONMENTS, tied to it by the same test. */
+export const CSV_ENVIRONMENTS = [
+  "prod",
+  "production",
+  "stage",
+  "staging",
+  "uat",
+  "preprod",
+  "pre-prod",
+  "dev",
+  "development",
+  "test",
+  "testing",
+  "qa",
+  "dr",
+  "disaster recovery",
+] as const;
+
 const STEPS: readonly Item[] = [
   {
     title: "Upload your inventory",
@@ -162,7 +180,10 @@ export function OverviewScreen({ onStart }: { readonly onStart: () => void }) {
           </ul>
           <div className="overview-csv">
             <h3>Columns for a CSV</h3>
-            <p>The header row needs all of these names:</p>
+            <p>
+              The RVTools vInfo tab saved as CSV is accepted with its own columns. If you write the CSV
+              yourself, its header row needs all of these names:
+            </p>
             <ul className="column-list">
               {CSV_COLUMNS.map((column) => (
                 <li key={column}>
@@ -174,6 +195,10 @@ export function OverviewScreen({ onStart }: { readonly onStart: () => void }) {
               The two utilisation values can be left blank. With peak figures there, servers are
               right-sized to what they use plus headroom. Without them, and for every RVTools export,
               servers are sized on the vCPU and memory allocated to them.
+            </p>
+            <p>
+              <code>environment</code> can be blank too. If you fill it in, use one of these, in any
+              letter case: {CSV_ENVIRONMENTS.join(", ")}. Any other value makes the file invalid.
             </p>
           </div>
         </section>
