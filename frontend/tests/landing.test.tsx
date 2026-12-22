@@ -23,7 +23,7 @@ import { App } from "../src/App";
 import { beginSignIn, beginSignUp, SignInError } from "../src/auth/oauth";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { resetThemeChoice } from "../src/landing/theme";
-import { testConfig } from "./helpers";
+import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -215,11 +215,25 @@ describe("landing page (signed out)", () => {
     const items = faq?.querySelectorAll("details > summary") ?? [];
     expect(items.length).toBeGreaterThanOrEqual(4);
     expect(faq?.textContent).toMatch(/BYOL/);
-    expect(faq?.textContent).toMatch(/Powered-off VMs are currently included in the estimate/);
-    expect(faq?.textContent).not.toMatch(/listed separately/i);
+    expect(faq?.textContent).toMatch(/Powered-off and suspended VMs.*left out of the total.*listed separately/);
+    expect(faq?.textContent).toMatch(/A CSV carries no power state, so every row counts as running/);
+    expect(faq?.textContent).not.toMatch(/currently included in the estimate/);
     expect(faq?.textContent).toMatch(/5,000/);
     expect(faq?.textContent).toMatch(/Not available/);
     expect(faq?.textContent).toMatch(/ap-south-1/);
+  });
+});
+
+describe("landing page claims", () => {
+  it("names only the region of the backend price snapshot", () => {
+    const view = render(<App config={testConfig()} signInError={null} />);
+    expect(regionsNamed(view)).toEqual([priceSnapshotRegion()]);
+  });
+
+  it("does not promise an instance type for every server", () => {
+    const view = render(<App config={testConfig()} signInError={null} />);
+    expect(view.textContent).toMatch(/where one fits/);
+    expect(view.textContent).not.toMatch(/EC2 instance type and EBS storage for every server|sizes every server/);
   });
 });
 

@@ -1,0 +1,226 @@
+/*
+ * The signed-in frame: top bar, sidebar (a drawer below 60rem, see useCompact.ts) and main region.
+ * Every colour, font, radius and motion value is a token (landing/tokens.css); buttons, icons,
+ * cards and focus rings are shared with the landing page (landing/landing.css).
+ */
+
+.app-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  min-height: var(--mq-topbar-height);
+  padding: var(--mq-space-1) var(--mq-space-4);
+  background: var(--mq-color-surface);
+  border-bottom: var(--mq-border-width) solid var(--mq-color-border);
+  box-shadow: var(--mq-shadow-nav);
+}
+
+.app-shell .lp-brand {
+  margin-right: auto;
+}
+
+.app-shell .lp-wordmark {
+  font-size: var(--mq-font-size-xl);
+}
+
+.app-body {
+  display: flex;
+  align-items: stretch;
+  min-height: calc(100vh - var(--mq-topbar-height));
+}
+
+.app-body > main {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-content {
+  max-width: var(--mq-app-content-max);
+  margin-inline: auto;
+  padding: var(--mq-space-6) var(--mq-container-padding) var(--mq-space-7);
+}
+
+/* Sidebar */
+.app-sidebar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: var(--mq-sidebar-width);
+  padding: var(--mq-space-4) var(--mq-space-3);
+  background: var(--mq-color-surface);
+  border-right: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.app-sidebar-rail {
+  width: var(--mq-sidebar-rail);
+}
+
+.app-nav {
+  position: sticky;
+  top: calc(var(--mq-topbar-height) + var(--mq-space-4));
+}
+
+.app-nav ul {
+  display: grid;
+  gap: var(--mq-space-1);
+}
+
+.app-nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  min-height: var(--mq-touch-target);
+  padding: var(--mq-space-2) var(--mq-space-3);
+  border-radius: var(--mq-radius-md);
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-sm);
+  font-weight: var(--mq-font-weight-medium);
+  line-height: var(--mq-line-height-snug);
+  text-decoration: none;
+  transition: background-color var(--mq-duration-fast) var(--mq-easing);
+}
+
+.app-nav-link:hover {
+  background: var(--mq-color-surface-alt);
+}
+
+.app-nav-link[aria-current="page"] {
+  background: var(--mq-color-primary-soft);
+  color: var(--mq-color-link);
+}
+
+.app-nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset: var(--mq-space-2) auto var(--mq-space-2) 0;
+  width: 3px;
+  border-radius: var(--mq-radius-pill);
+  background: currentcolor;
+}
+
+.app-sidebar-rail .app-nav-link {
+  justify-content: center;
+}
+
+/* Account */
+.app-account {
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  min-width: 0;
+}
+
+.app-account-email {
+  max-width: 20rem;
+  overflow: hidden;
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Buttons only the signed-in area has; .lp-btn is the shared base. */
+.app-shell .btn-secondary {
+  background: var(--mq-color-surface);
+  border-color: var(--mq-color-control-border);
+  color: var(--mq-color-link);
+}
+
+.app-shell .btn-ghost {
+  background: transparent;
+  color: var(--mq-color-text);
+}
+
+.app-shell :is(.btn-secondary, .btn-ghost):hover:not(:disabled) {
+  background: var(--mq-color-primary-soft);
+  filter: none;
+}
+
+.app-shell .btn-icon {
+  width: var(--mq-touch-target);
+  padding: 0;
+}
+
+.app-shell .btn-danger {
+  background: var(--mq-color-danger);
+  border-color: var(--mq-color-danger-text);
+  color: var(--mq-color-on-danger);
+}
+
+.app-shell .lp-btn:disabled {
+  cursor: default;
+  filter: none;
+  opacity: 0.6;
+}
+
+/* Drawer */
+@media (max-width: 59.99rem) {
+  html:has(.app-shell[data-drawer="open"]) {
+    overflow: hidden;
+  }
+
+  .app-topbar {
+    padding-inline: var(--mq-space-2);
+    gap: var(--mq-space-1);
+  }
+
+  .app-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 60;
+    width: min(20rem, 88vw);
+    overflow-y: auto;
+    padding: var(--mq-space-2) var(--mq-space-3) var(--mq-space-4);
+    border-right: 0;
+    /* Closed: off screen, and the inert attribute (AppShell.tsx) keeps it out of reach. Not
+       visibility: its children would still be hidden when the drawer opens and takes the focus. */
+    transform: translateX(-100%);
+    transition: transform var(--mq-duration-base) var(--mq-easing);
+  }
+
+  [data-drawer="open"] .app-sidebar {
+    box-shadow: var(--mq-shadow-lg);
+    transform: none;
+  }
+
+  .app-nav {
+    position: static;
+  }
+
+  .app-drawer-head {
+    display: flex;
+    align-items: center;
+    min-height: var(--mq-topbar-height);
+    margin-bottom: var(--mq-space-2);
+    padding-left: var(--mq-space-3);
+  }
+
+  .app-sidebar .app-account {
+    flex-direction: column;
+    align-items: stretch;
+    margin-top: auto;
+    padding-top: var(--mq-space-4);
+    border-top: var(--mq-border-width) solid var(--mq-color-border);
+  }
+
+  .app-sidebar .app-account-email {
+    max-width: none;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .app-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: var(--mq-color-scrim);
+  }
+
+  .app-content {
+    padding-top: var(--mq-space-5);
+  }
+}

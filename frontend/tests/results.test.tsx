@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AssessmentResult } from "../src/api/assessments";
+import { grouped } from "../src/components/format";
 import { ResultsView } from "../src/components/ResultsView";
 import { testConfig } from "./helpers";
 
@@ -246,5 +247,63 @@ describe("ResultsView excluded list cap", () => {
     });
     const heads = [...view.querySelectorAll("th[scope=col]")].map((th) => th.textContent);
     expect(heads).toContain("Licence");
+  });
+});
+
+describe("thousands separators", () => {
+  it.each([
+    ["0.00", "0.00"],
+    ["999.99", "999.99"],
+    ["1000.00", "1,000.00"],
+    ["32701.40", "32,701.40"],
+    ["-23456789.12", "-23,456,789.12"],
+    ["-100.00", "-100.00"],
+    // Beyond what a floating-point number can hold: every digit must survive.
+    ["12345678901234567890.10", "12,345,678,901,234,567,890.10"],
+    [5000, "5,000"],
+    // Not a plain decimal: shown exactly as received.
+    ["", ""],
+    ["n/a", "n/a"],
+    ["1e6", "1e6"],
+    ["1,000.00", "1,000.00"],
+    ["12345.", "12345."],
+    ["12345.6.7", "12345.6.7"],
+    [" 12345", " 12345"],
+    ["+12345", "+12345"],
+    [1e21, "1e+21"],
+  ])("groups %j as %j", (input, expected) => {
+    expect(grouped(input)).toBe(expected);
+  });
+
+  it("applies to amounts and counts, and leaves names and missing values alone", () => {
+    const view = render({
+      summary: { servers_total: 4321, servers_priced: 4200 },
+      tco: { ...COMMON, current_monthly: "48500.00", aws_on_demand_monthly: null },
+      servers: [{ name: "20261234", on_demand_monthly: "12345.67" }],
+      serviceSummary: {
+        totalMonthly: "32701.40",
+        lines: [{ id: "ec2", service: "Amazon EC2 (compute)", servers: 4200, monthly: "32701.40" }],
+      },
+      licences: [{ id: "rhel", label: "Red Hat Enterprise Linux", servers: 1234 }],
+    });
+    expect(rowValue(view, "Current monthly cost (as you entered it, USD)")).toBe("USD 48,500.00");
+    expect(rowValue(view, "AWS on-demand, monthly")).toBe("—");
+    expect(rowValue(view, "Servers in the inventory")).toBe("4,321");
+    expect(rowValue(view, "Red Hat Enterprise Linux")).toBe("1,234");
+    expect(view.textContent).toContain("Amazon EC2 (compute)4,200USD 32,701.40");
+    expect(view.textContent).toContain("USD 12,345.67");
+    expect(view.textContent).toContain("20261234");
+  });
+});
+
+describe("saving tile", () => {
+  const tiles = (tco: AssessmentResult["tco"]) =>
+    render({ summary: {}, tco, servers: [] }).querySelector(".tiles")?.textContent;
+
+  it("shows the share of the current cost only when there is one", () => {
+    expect(tiles({ ...COMMON })).toContain("6.76% of the current cost");
+    act(() => root?.unmount());
+    container?.remove();
+    expect(tiles({ ...COMMON, saving_on_demand_pct: null })).not.toContain("of the current cost");
   });
 });

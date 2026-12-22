@@ -1,16 +1,18 @@
 /*
  * Landing page styles, after the CloudThat brand and the security360 layout. Every colour, font,
  * radius, shadow, spacing step and motion value comes from tokens.css (var(--mq-*)); restyle
- * there. Only small component dimensions are literal. Scoped under .landing so the signed-in app
- * (styles.css) is unaffected. Plain CSS from a file: the CSP allows style-src 'self' only.
+ * there. Only small component dimensions are literal. The base rules and the shared components
+ * (buttons, icons, cards, chips, notices) also apply under .app-shell, the signed-in frame, so both
+ * areas keep one look; the rest is landing only. Plain CSS from a file: the CSP allows style-src
+ * 'self' only.
  */
 
-html:has(.landing) {
+html:has(.landing, .app-shell) {
   scroll-padding-top: calc(var(--mq-nav-height) + var(--mq-space-4));
   color-scheme: light;
 }
 
-html:has(.landing[data-theme="dark"]) {
+html:has(.landing[data-theme="dark"], .app-shell[data-theme="dark"]) {
   color-scheme: dark;
 }
 
@@ -20,11 +22,12 @@ html:has(.landing[data-theme="dark"]) {
   }
 }
 
-body:has(.landing) {
+body:has(.landing, .app-shell) {
   background: var(--mq-color-bg);
 }
 
-.landing {
+.landing,
+.app-shell {
   min-height: 100vh;
   background: var(--mq-color-bg);
   color: var(--mq-color-text);
@@ -36,13 +39,13 @@ body:has(.landing) {
   overflow-wrap: break-word;
 }
 
-.landing *,
-.landing *::before,
-.landing *::after {
+:is(.landing, .app-shell) *,
+:is(.landing, .app-shell) *::before,
+:is(.landing, .app-shell) *::after {
   box-sizing: border-box;
 }
 
-/* Reset the signed-in app's global element styles inside the landing page. */
+/* Reset the base element styles (styles.css) inside the landing page. */
 .landing header,
 .landing main,
 .landing footer {
@@ -53,33 +56,33 @@ body:has(.landing) {
   display: block;
 }
 
-.landing main:focus {
+:is(.landing, .app-shell) main:focus {
   outline: none;
 }
 
 /* Low-specificity resets (:where) so component classes below always win. */
-:where(.landing) :where(h1, h2, h3) {
+:where(.landing, .app-shell) :where(h1, h2, h3) {
   margin: 0;
   color: var(--mq-color-heading);
   letter-spacing: var(--mq-letter-spacing-tight);
 }
 
-:where(.landing) :where(p) {
+:where(.landing, .app-shell) :where(p) {
   margin: 0;
 }
 
-:where(.landing) :where(ul, ol, dl, dd) {
+:where(.landing, .app-shell) :where(ul, ol, dl, dd) {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-:where(.landing) :where(a) {
+:where(.landing, .app-shell) :where(a) {
   color: var(--mq-color-link);
 }
 
 /* Focus: always visible for keyboard users, on light, dark and blue sections. */
-.landing :focus-visible {
+:is(.landing, .app-shell) :focus-visible {
   outline: var(--mq-focus-width) solid var(--mq-color-focus);
   outline-offset: 2px;
 }
@@ -128,13 +131,13 @@ body:has(.landing) {
 }
 
 /* Icons */
-.landing .icon {
+:is(.landing, .app-shell) .icon {
   width: 1.375rem;
   height: 1.375rem;
   flex: none;
 }
 
-.landing .icon-sm {
+:is(.landing, .app-shell) .icon-sm {
   width: 1.125rem;
   height: 1.125rem;
 }
@@ -159,7 +162,7 @@ body:has(.landing) {
 }
 
 /* Buttons */
-.landing .lp-btn {
+:is(.landing, .app-shell) .lp-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -183,21 +186,21 @@ body:has(.landing) {
     transform var(--mq-duration-fast) var(--mq-easing);
 }
 
-.landing .lp-btn:hover {
+:is(.landing, .app-shell) .lp-btn:hover {
   filter: brightness(1.08);
 }
 
-.landing .lp-btn:active {
+:is(.landing, .app-shell) .lp-btn:active {
   transform: translateY(1px);
 }
 
-.landing .lp-btn-lg {
+:is(.landing, .app-shell) .lp-btn-lg {
   min-height: var(--mq-cta-height);
   padding: var(--mq-space-3) var(--mq-space-6);
   font-size: var(--mq-font-size-md);
 }
 
-.landing .lp-btn-primary {
+:is(.landing, .app-shell) .lp-btn-primary {
   background: linear-gradient(180deg, var(--mq-color-primary), var(--mq-color-primary-deep));
   border-color: var(--mq-color-primary-deep);
   color: var(--mq-color-on-primary);
@@ -371,16 +374,38 @@ body:has(.landing) {
   padding-top: var(--mq-space-4);
 }
 
-.lp-alert .notice {
+:is(.lp-alert, .app-shell) .notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mq-space-3);
   margin: 0;
   padding: var(--mq-space-3) var(--mq-space-4);
-  border: var(--mq-border-width) solid var(--mq-color-alert-border);
+  border: var(--mq-border-width) solid var(--mq-color-border-strong);
   border-radius: var(--mq-radius-md);
-  background: var(--mq-color-alert-bg);
+  background: var(--mq-color-surface);
   color: var(--mq-color-text);
 }
 
-.lp-alert .notice .muted {
+:is(.lp-alert, .app-shell) .notice-error {
+  border-color: var(--mq-color-alert-border);
+  background: var(--mq-color-alert-bg);
+}
+
+.notice-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.notice > .icon {
+  margin-top: 0.125rem;
+  color: var(--mq-color-icon);
+}
+
+.notice-error > .icon {
+  color: var(--mq-color-danger-text);
+}
+
+:is(.lp-alert, .app-shell) .muted {
   color: var(--mq-color-text-muted);
 }
 
@@ -407,6 +432,7 @@ body:has(.landing) {
 }
 
 .landing .lp-display {
+  margin-block: var(--mq-space-2);
   font-size: var(--mq-font-size-display);
   font-weight: var(--mq-font-weight-bold);
   line-height: var(--mq-line-height-tight);
@@ -686,7 +712,7 @@ body:has(.landing) {
   box-shadow: var(--mq-shadow-card);
 }
 
-.landing .lp-card h3 {
+:is(.landing, .app-shell) .lp-card h3 {
   font-size: var(--mq-font-size-md);
   font-weight: var(--mq-font-weight-bold);
   line-height: var(--mq-line-height-snug);
@@ -998,23 +1024,23 @@ body:has(.landing) {
 
 /* Motion: nothing moves for visitors who ask for reduced motion. */
 @media (prefers-reduced-motion: reduce) {
-  .landing *,
-  .landing *::before,
-  .landing *::after {
+  :is(.landing, .app-shell) *,
+  :is(.landing, .app-shell) *::before,
+  :is(.landing, .app-shell) *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
   }
 
-  .landing .lp-btn:active {
+  :is(.landing, .app-shell) .lp-btn:active {
     transform: none;
   }
 }
 
 /* Forced colours (Windows High Contrast): keep control boundaries and gradient text visible. */
 @media (forced-colors: active) {
-  .landing .lp-btn,
+  :is(.landing, .app-shell) .lp-btn,
   .lp-card,
   .lp-faq-item {
     border: 1px solid CanvasText;

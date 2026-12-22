@@ -191,6 +191,11 @@ Apply role:
     only (`s3:GetBucketCORS` was already allowed on dev buckets; CORS is removed through
     `PutBucketCORS`). The plan role gets `DescribeUserPoolDomain`. The boundary is unaffected: runtime
     roles use neither action.
+    For the styled login pages: `CreateManagedLoginBranding`, `UpdateManagedLoginBranding`,
+    `DeleteManagedLoginBranding`, `DescribeManagedLoginBranding` and
+    `DescribeManagedLoginBrandingByClient` are in `migrateiq-gha-apply-auth`, on pools tagged
+    `Project`/`Environment=dev`; the plan role gets the two Describe actions on the same pools.
+    Both get `ListUserPoolClients` there, because the provider lists the clients to read a style.
     Metric filters and alarms for T2-6 were already covered (`logs:PutMetricFilter`,
     `DeleteMetricFilter`, `DescribeMetricFilters` on dev log groups; `cloudwatch:DescribeAlarms`
     on dev alarms). Not granted, on purpose: `logs:CreateLogDelivery` and
