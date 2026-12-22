@@ -207,12 +207,13 @@ class TestPresentableGating:
             parse_snapshot(sealed(source=source), now=NOW)
 
     def test_no_sealed_real_source_snapshot_is_committed_under_src_or_fixtures(self) -> None:
-        # Only the real files that the build script writes may exist; no test data may look real.
-        allowed = SRC / "migrateiq" / "core" / "price_snapshots"
+        # Only the real files that the build scripts write may exist; no test data may look real.
+        core = SRC / "migrateiq" / "core"
+        allowed = {core / "price_snapshots", core / "service_prices"}
         roots = [SRC, Path(__file__).parent]
         for root in roots:
             for path in root.rglob("*.json"):
-                if path.parent == allowed:
+                if path.parent in allowed:
                     continue
                 text = path.read_text(encoding="utf-8", errors="ignore")
                 assert "aws-price-list" not in text, path

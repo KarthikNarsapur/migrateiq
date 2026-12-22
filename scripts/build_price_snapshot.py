@@ -34,7 +34,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -54,7 +54,8 @@ from migrateiq.core.regions import REGION_NAMES  # noqa: E402
 
 OUTPUT_DIR = ROOT / "backend" / "src" / "migrateiq" / "core" / "price_snapshots"
 PRICE_LIST_HOST = "https://pricing.us-east-1.amazonaws.com"
-INDEX_PATH = "/offers/v1.0/aws/AmazonEC2/current/region_index.json"
+EC2_BASE = "/offers/v1.0/aws/AmazonEC2"
+INDEX_PATH = f"{EC2_BASE}/current/region_index.json"
 TIMEOUT_SECONDS = 120
 MAX_INDEX_BYTES = 5_000_000
 MAX_PRICE_FILE_BYTES = 1_000_000_000
@@ -62,7 +63,7 @@ MAX_PRICE_FILE_BYTES = 1_000_000_000
 # Commercial Regions only: Local and Wavelength Zones have a longer code, and GovCloud and China
 # are separate partitions.
 _REGION_CODE = re.compile(r"(?!us-gov-|us-iso|eu-isoe|cn-)[a-z]{2}(?:-[a-z]+)+-[0-9]", re.ASCII)
-_VERSION_PATH = re.compile(r"/offers/v1\.0/aws/AmazonEC2/([0-9]{14})/([a-z0-9-]+)/index\.json")
+_VERSION_PATH = re.compile(r"(.+)/([0-9]{14})/([a-z0-9-]+)/index\.json", re.ASCII)
 _FAMILY_CATEGORY = {
     "t": "burstable",
     "c": "compute",
@@ -263,7 +264,13 @@ def _is_single_az_gp3(row: Row) -> bool:
 # -- The price file ---------------------------------------------------------------------------
 
 
-def read_rows(path: Path, *, version: str) -> Iterator[Row]:
+def read_rows(
+    path: Path,
+    *,
+    version: str,
+    offer: str = "AmazonEC2",
+    columns: Collection[str] = _COLUMNS,
+) -> Iterator[Row]:
     """Stream the rows of a price file, checking that it is the file we asked for.
 
     A few `"Name","value"` lines come before the header, whose first column is SKU.
@@ -284,9 +291,9 @@ def read_rows(path: Path, *, version: str) -> Iterator[Row]:
             raise BuildError("the price file has a malformed header") from error
         if (
             metadata.get("FormatVersion") != "v1.0"
-            or metadata.get("OfferCode") != "AmazonEC2"
+            or metadata.get("OfferCode") != offer
             or metadata.get("Version") != version
-            or not _COLUMNS.issubset(header)
+            or not set(columns).issubset(header)
             or len(set(header)) != len(header)
         ):
             raise BuildError("the price file is not in the expected format")
@@ -321,9 +328,15 @@ def _download(path: str, target: Path, limit: int) -> None:
         raise BuildError("the download is incomplete")
 
 
-def region_versions(index: object) -> dict[str, str]:
+def region_versions(index: object, base: str = EC2_BASE) -> dict[str, str]:
     """The commercial Regions of the public Region index, each with its price list version."""
     regions = index.get("regions") if isinstance(index, dict) else None
+    if isinstance(regions, list) and all(isinstance(entry, dict) for entry in regions):
+        # The Savings Plans index is a list, and names the address differently.
+        regions = {
+            str(entry.get("regionCode")): {"currentVersionUrl": entry.get("versionUrl")}
+            for entry in regions
+        }
     if not isinstance(regions, dict):
         raise BuildError("the Region index is not in the expected format")
     found: dict[str, str] = {}
@@ -332,19 +345,21 @@ def region_versions(index: object) -> dict[str, str]:
             continue
         url = entry.get("currentVersionUrl") if isinstance(entry, dict) else None
         match = _VERSION_PATH.fullmatch(url) if isinstance(url, str) else None
-        if match is None or match.group(2) != code:
+        if match is None or match.group(1) != base or match.group(3) != code:
             raise BuildError("the Region index is not in the expected format")
-        found[code] = match.group(1)
+        found[code] = match.group(2)
     return found
 
 
-def fetch_versions(work: Path) -> dict[str, str]:
+def fetch_versions(work: Path, base: str = EC2_BASE) -> dict[str, str]:
     target = work / "region_index.json"
-    _download(INDEX_PATH, target, MAX_INDEX_BYTES)
     try:
-        return region_versions(json.loads(target.read_text(encoding="utf-8")))
+        _download(f"{base}/current/region_index.json", target, MAX_INDEX_BYTES)
+        return region_versions(json.loads(target.read_text(encoding="utf-8")), base)
     except ValueError as error:
         raise BuildError("the Region index is not JSON") from error
+    finally:
+        target.unlink(missing_ok=True)
 
 
 def fetch_and_build(region: str, version: str, work: Path) -> dict[str, Any]:
@@ -365,13 +380,15 @@ def fetch_and_build(region: str, version: str, work: Path) -> dict[str, Any]:
         target.unlink(missing_ok=True)
 
 
-def write_snapshot(document: Mapping[str, Any], output: Path) -> None:
+def write_snapshot(
+    document: Mapping[str, Any], output: Path, load: Callable[[Path], object] = load_snapshot
+) -> None:
     """Write next to the old file, load it exactly as production does, then replace the old one."""
     temporary = output.with_name(output.name + ".partial")
     text = json.dumps(document, separators=(",", ":"), sort_keys=True)
     try:
         temporary.write_text(text + "\n", encoding="utf-8")
-        load_snapshot(temporary)
+        load(temporary)
         temporary.replace(output)
     finally:
         temporary.unlink(missing_ok=True)
