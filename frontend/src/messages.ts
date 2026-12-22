@@ -13,7 +13,7 @@ export interface UserMessage {
   readonly correlationId: string | null;
 }
 
-export type ErrorContext = "default" | "report" | "delete";
+export type ErrorContext = "default" | "report" | "delete" | "history";
 
 export function describeError(error: unknown, context: ErrorContext = "default"): UserMessage {
   if (context === "report" && error instanceof ApiError && error.status === 409) {
@@ -25,6 +25,13 @@ export function describeError(error: unknown, context: ErrorContext = "default")
   if (context === "delete" && error instanceof ApiError && error.status === 409) {
     return {
       text: "This assessment cannot be deleted yet: it is still being processed, or its file was uploaded less than 6 minutes ago. Try again in a few minutes.",
+      correlationId: error.correlationId,
+    };
+  }
+  if (context === "history" && error instanceof ApiError && error.status !== 429 && error.status !== 503) {
+    // The texts below are about one assessment.
+    return {
+      text: "Your assessments could not be loaded. Try again later.",
       correlationId: error.correlationId,
     };
   }

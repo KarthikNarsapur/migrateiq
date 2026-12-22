@@ -2,8 +2,8 @@
  * The menu inside the sidebar (navigation.tsx holds its contents), built as disclosures: real
  * buttons with aria-expanded and aria-controls, plain lists and links, no menu roles.
  *
- * An option with a page of its own is a link plus a separate button for its list, so the link stays
- * a link and the list can be closed without leaving the page. The others are one button.
+ * An option is a link to its own page plus a separate button for its list, so the link stays a link
+ * and the list can be closed without leaving the page.
  */
 
 import { useState, type MouseEvent } from "react";
@@ -43,7 +43,7 @@ export function MainNav({ route, rail, onWiden, onFollow }: MainNavProps) {
   }
 
   function toggle(id: string): void {
-    if (!rail && opened.includes(id)) setOpened(opened.filter((other) => other !== id));
+    if (opened.includes(id)) setOpened(opened.filter((other) => other !== id));
     else expand(id);
   }
 
@@ -68,45 +68,30 @@ export function MainNav({ route, rail, onWiden, onFollow }: MainNavProps) {
           const title = rail ? option.label : undefined;
           return (
             <li key={option.id}>
-              {option.overview === null ? (
-                <button
-                  type="button"
+              <div className="app-nav-row">
+                <a
+                  href={pathFor(option.overview)}
                   className="app-nav-link"
-                  aria-expanded={expanded}
-                  aria-controls={listId}
+                  aria-current={pathFor(option.overview) === path ? "page" : inArea ? "true" : undefined}
                   title={title}
-                  onClick={() => toggle(option.id)}
+                  onClick={(event) => follow(event, option, option.overview)}
                 >
                   {option.icon}
                   {label}
-                  {!rail && <ChevronIcon className="icon icon-sm app-nav-chevron" />}
-                </button>
-              ) : (
-                <div className="app-nav-row">
-                  <a
-                    href={pathFor(option.overview)}
-                    className="app-nav-link"
-                    aria-current={pathFor(option.overview) === path ? "page" : inArea ? "true" : undefined}
-                    title={title}
-                    onClick={(event) => option.overview !== null && follow(event, option, option.overview)}
+                </a>
+                {!rail && (
+                  <button
+                    type="button"
+                    className="app-nav-toggle"
+                    aria-label={`${option.label} menu`}
+                    aria-expanded={expanded}
+                    aria-controls={listId}
+                    onClick={() => toggle(option.id)}
                   >
-                    {option.icon}
-                    {label}
-                  </a>
-                  {!rail && (
-                    <button
-                      type="button"
-                      className="app-nav-toggle"
-                      aria-label={`${option.label} menu`}
-                      aria-expanded={expanded}
-                      aria-controls={listId}
-                      onClick={() => toggle(option.id)}
-                    >
-                      <ChevronIcon className="icon icon-sm app-nav-chevron" />
-                    </button>
-                  )}
-                </div>
-              )}
+                    <ChevronIcon className="icon icon-sm app-nav-chevron" />
+                  </button>
+                )}
+              </div>
               <ul id={listId} className="app-nav-entries" aria-label={option.label} hidden={!expanded}>
                 {option.entries.map(({ label: name, route: to }) => (
                   <li key={name}>

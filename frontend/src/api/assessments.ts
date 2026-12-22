@@ -12,6 +12,9 @@
  *        -> 200 {status: "PENDING" | "QUEUED" | ...} or the full COMPLETED result
  *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
  *        -> 410 the result expired;  503 the result is not customer presentable (rule 13)
+ *   GET  /assessments
+ *        -> 200 {window_days: 7, truncated, assessments: [{assessment_id, file_name, created_at,
+ *               status, servers_total}]}   newest first, at most 200; no cost figures
  *   DELETE /assessments/{id}
  *        -> 200 {assessment_id, deleted: true}   item, upload, result and reports removed
  *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
@@ -320,6 +323,100 @@ export async function getAssessment(
 ): Promise<AssessmentState> {
   const response = await apiRequest(config, { method: "GET", path: assessmentPath(assessmentId) });
   return parseState(response.body);
+}
+
+export const HISTORY_DAYS = 7;
+const MAX_HISTORY_ROWS = 200;
+const MAX_FILE_NAME_LENGTH = 255;
+const UTC_SECONDS = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+const STATUSES: ReadonlySet<unknown> = new Set<AssessmentState["status"]>([
+  "PENDING",
+  "QUEUED",
+  "COMPLETED",
+  "REJECTED",
+  "INVALID",
+  "FAILED",
+  "EXPIRED",
+]);
+
+export interface HistoryRow {
+  readonly assessmentId: string;
+  /** Chosen by whoever uploaded the file: render as text only. */
+  readonly fileName: string;
+  /** UTC, exactly YYYY-MM-DDTHH:MM:SSZ. */
+  readonly createdAt: string;
+  readonly status: AssessmentState["status"];
+  /** Null when not known. */
+  readonly serversTotal: number | null;
+}
+
+export interface History {
+  readonly rows: readonly HistoryRow[];
+  /** The list may be incomplete, and newer assessments may be among the missing ones. */
+  readonly truncated: boolean;
+  /** Rows left out because they were malformed. */
+  readonly skipped: number;
+}
+
+/** An exact UTC timestamp of a date that exists (no 30 February). */
+function isUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== "string" || !UTC_SECONDS.test(value)) return false;
+  const time = Date.parse(value);
+  return !Number.isNaN(time) && new Date(time).toISOString() === value.replace("Z", ".000Z");
+}
+
+function historyRow(value: unknown): HistoryRow | null {
+  if (!isRecord(value)) return null;
+  const { assessment_id: id, file_name: name, created_at: createdAt, status, servers_total: servers } = value;
+  if (typeof id !== "string" || !UUID.test(id) || !isUtcTimestamp(createdAt) || !STATUSES.has(status)) return null;
+  // Counted in code points, as the backend does.
+  if (typeof name !== "string" || name === "" || [...name].length > MAX_FILE_NAME_LENGTH) return null;
+  if (servers !== null) {
+    if (typeof servers !== "number" || !Number.isSafeInteger(servers) || servers < 0) return null;
+    if (status !== "COMPLETED") return null;
+  }
+  return {
+    assessmentId: id,
+    fileName: name,
+    createdAt,
+    status: status as AssessmentState["status"],
+    serversTotal: servers,
+  };
+}
+
+/**
+ * One malformed row is left out and counted, so that it cannot hide the other assessments and the
+ * page can still say that something is missing. A wrong envelope, or a list without a single good
+ * row, means that the answer is not the one expected, and fails as a whole: it must not look like
+ * an empty history.
+ */
+export function parseHistory(body: unknown): History {
+  if (
+    !isRecord(body) ||
+    body.window_days !== HISTORY_DAYS ||
+    typeof body.truncated !== "boolean" ||
+    !Array.isArray(body.assessments)
+  ) {
+    throw new UnexpectedResponseError("history");
+  }
+  const received = body.assessments.slice(0, MAX_HISTORY_ROWS);
+  const rows = new Map<string, HistoryRow>();
+  for (const value of received) {
+    const row = historyRow(value);
+    if (row !== null && !rows.has(row.assessmentId)) rows.set(row.assessmentId, row);
+  }
+  if (received.length > 0 && rows.size === 0) throw new UnexpectedResponseError("history");
+  return {
+    rows: [...rows.values()],
+    truncated: body.truncated || body.assessments.length > MAX_HISTORY_ROWS,
+    skipped: received.length - rows.size,
+  };
+}
+
+/** The assessments of the last HISTORY_DAYS days, newest first. */
+export async function listAssessments(config: AppConfig, signal: AbortSignal): Promise<History> {
+  const response = await apiRequest(config, { method: "GET", path: "/assessments", signal });
+  return parseHistory(response.body);
 }
 
 /** Delete an assessment and its stored files. Resolves only on the exact success answer. */

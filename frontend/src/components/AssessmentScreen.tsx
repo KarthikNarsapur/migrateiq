@@ -57,7 +57,9 @@ export function AssessmentScreen({
   /** Called once the assessment has been deleted: the screen has nothing left to show. */
   readonly onDeleted: () => void;
 }) {
-  const [cost, setCost] = useState<string | null>(initialCost);
+  const [typedCost, setTypedCost] = useState<string | null>(null);
+  // initialCost can still arrive while the screen is open, when its upload finishes (App.tsx).
+  const cost = typedCost ?? initialCost;
   const [costInput, setCostInput] = useState("");
   const [costProblem, setCostProblem] = useState(false);
   const [state, setState] = useState<AssessmentState | null>(null);
@@ -69,6 +71,15 @@ export function AssessmentScreen({
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const openDelete = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
+  const statusCard = useRef<HTMLDivElement>(null);
+  const inCostForm = useRef(false);
+  // Another cost starts another poll (below): what the last one ended with no longer holds.
+  const [polledCost, setPolledCost] = useState(cost);
+  if (polledCost !== cost) {
+    setPolledCost(cost);
+    setOutcome(null);
+    setError(null);
+  }
 
   // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident;
   // when it closes, the focus goes back to the button that opened it.
@@ -84,11 +95,15 @@ export function AssessmentScreen({
 
   useEffect(() => {
     const controller = new AbortController();
-    pollAssessment(config, assessmentId, cost, setState, controller.signal)
-      .then(setOutcome)
-      .catch((caught: unknown) => {
-        if (!controller.signal.aborted) setError(caught);
-      });
+    // A request that was under way when its poll was replaced can still be answered.
+    const ifCurrent =
+      <T,>(set: (value: T) => void) =>
+      (value: T): void => {
+        if (!controller.signal.aborted) set(value);
+      };
+    pollAssessment(config, assessmentId, cost, ifCurrent(setState), controller.signal)
+      .then(ifCurrent(setOutcome))
+      .catch(ifCurrent(setError));
     return () => controller.abort();
   }, [config, assessmentId, cost, attempt]);
 
@@ -105,7 +120,7 @@ export function AssessmentScreen({
     if (value !== null) {
       setOutcome(null);
       setError(null);
-      setCost(value);
+      setTypedCost(value);
     }
   }
 
@@ -121,7 +136,16 @@ export function AssessmentScreen({
   }
 
   const settled = outcome?.kind === "settled" ? outcome.state : null;
+  const needsCost = outcome?.kind === "needs_cost";
   const running = settled === null && outcome === null && error === null;
+
+  // The cost form went away with the focus in it: go on where its result is shown.
+  useEffect(() => {
+    if (needsCost || !inCostForm.current) return;
+    inCostForm.current = false;
+    statusCard.current?.focus();
+  }, [needsCost]);
+
   const statusTone =
     settled === null ? "neutral" : settled.status === "COMPLETED" ? "success" : "error";
   return (
@@ -186,12 +210,14 @@ export function AssessmentScreen({
       )}
 
       {(state !== null || error === null) && (
-        <div className={`lp-card status-card status-${statusTone}`}>
+        <div ref={statusCard} tabIndex={-1} className={`lp-card status-card status-${statusTone}`}>
           <div className="status-line">
             {running && <span className="spinner" aria-hidden="true" />}
             {statusTone === "success" && <CheckIcon />}
             {statusTone === "error" && <AlertIcon />}
-            <p role="status">{state === null ? "Loading…" : STATUS_TEXT[state.status]}</p>
+            <p role="status">
+              {state === null ? "Loading…" : needsCost ? "Not started yet." : STATUS_TEXT[state.status]}
+            </p>
           </div>
           {running && state !== null && (
             // COMPLETED here means that the full result is still being fetched.
@@ -216,9 +242,21 @@ export function AssessmentScreen({
         <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
       )}
 
-      {outcome?.kind === "needs_cost" && (
-        <form className="lp-card resume-form" onSubmit={submitCost} noValidate>
-          <p>This assessment has not started yet. Enter the current monthly cost to start it.</p>
+      {needsCost && (
+        <form
+          className="lp-card resume-form"
+          onSubmit={submitCost}
+          onFocus={() => (inCostForm.current = true)}
+          onBlur={(event) => {
+            // Still the active element: only the window lost the focus.
+            inCostForm.current = event.currentTarget.contains(document.activeElement);
+          }}
+          noValidate
+        >
+          <p>
+            Enter the current monthly cost to start this assessment. If its file did not finish
+            uploading, start a new assessment instead.
+          </p>
           <label className="field-label" htmlFor="resume-cost">
             Current monthly cost (USD)
           </label>

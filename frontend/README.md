@@ -20,6 +20,7 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 |------|------|-------|
 | Upload | `POST /assessments/upload-url` `{file_name, size, content_type}` | Returns a **pre-signed POST form** (not a PUT). The browser posts the signed fields, then the file last, to the uploads bucket. The form's `Content-Type` must equal the file's type and its origin must equal `VITE_UPLOAD_ORIGIN`, or the app refuses it. No token is sent to S3. |
 | Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50"}` | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (retried up to 5 times). |
+| List | `GET /assessments` | The last 7 days for History: file name, date, status and server count, newest first, at most 200. |
 | Status | `GET /assessments/{id}` | Polled every 3 s for a minute, then every 10 s, for at most 20 minutes. 404 not found (or another tenant's), 410 result expired, 503 not presentable. |
 | Report | `GET /assessments/{id}/report/{pdf,csv}` | `{assessment_id, format, url, expires_in}` (`docs/reports.md`); 404, 409 (not completed or `report_not_available`), 410, 503 get generic messages. The link must be on exactly the configured reports origin, with no credentials, the key `results/<tenant>/<id>/<attempt uuid>.<format>`, a signature, and the echoed id and format must match. The download window is opened synchronously in the click (no popup blocking), its opener is cut, and its location is set after the link is checked. |
 
@@ -34,11 +35,14 @@ API Gateway error responses). React escapes all text; there is no
 |------|--------|
 | `/` | Overview of On-Prem to AWS (signed in) or the landing page (signed out) |
 | `/on-prem/new` | Upload an inventory; also where a deletion leads |
+| `/on-prem/history` | The assessments of the last 7 days |
+| `/aws-to-aws`, `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
 
 Any other path shows the overview (`src/router.ts`). Sign-in returns to `/` or an assessment only
-(`RETURN_PATH` in `src/auth/oauth.ts`), so signing in from `/on-prem/new` ends on the overview.
+(`RETURN_PATH` in `src/auth/oauth.ts`), so signing in from any other page
+ends on the overview.
 
 ## Landing page
 
@@ -72,6 +76,11 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   AWS, Azure and GCP to AWS, each a disclosure with "New assessment" and "History". An entry whose
   `route` is `null` is plain text marked "Coming soon". To turn one on, add its route to
   `router.ts`, set it on the entry and add its name to the option's `routes`.
+- Each option's name is a link that opens its page and its list; the chevron beside it only opens
+  and closes the list. AWS, Azure and GCP to AWS share `components/PlannedScreen.tsx`: the
+  overview's steps and outcomes in planned wording (`planned` beside each text in
+  `OverviewScreen.tsx`), and that the option is not available. The inventory format and export tool
+  are not decided, so it must not name any.
 - "On-Prem to AWS" itself opens the overview (`components/OverviewScreen.tsx`) and its list. Its copy
   must stay true of the backend: tests tie the limits, CSV columns and region to the backend's.
 - What a user leaves behind is kept in memory by `SignedInApp` (`src/App.tsx`), which exists only
@@ -95,8 +104,13 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   in-memory session.
 - Amounts and counts get thousands separators from the digits of the API's decimal strings
   (`components/format.ts`), never through a floating-point number.
-- There is no list-assessments API, so History is "Coming soon": an assessment is reachable
-  only by its URL.
+- History (`components/HistoryScreen.tsx`) shows `GET /assessments`: the last 7 days, newest first, no
+  costs. It loads when opened and on Refresh, never by itself, and keeps nothing afterwards. A
+  malformed row is left out and the page says so; a malformed answer is an error, never an empty
+  list. Every status links to its assessment: one that was never started asks for the monthly cost,
+  and the failed ones say what happened and can be deleted.
+- To check it by hand: open History with no assessments (it offers a new one), run one, press
+  Refresh, open it from its file name, delete it and open History again (it is gone).
 
 ## Sign-in (CLAUDE.md rule 1)
 

@@ -277,6 +277,9 @@ Actions:
 4. Repeat 1 to 3 with the same file and a monthly cost of `1.00` (a deliberately low figure: it
    makes the savings negative, which step 2c uses). Note this second ID as `<assessment-a2-id>`;
    step 5 uses it.
+5. Choose "History" in the sidebar, under "On-Prem to AWS". Expected: both assessments, newest first,
+   with the file name, your local date and time, "Complete" and 8 servers, and no cost anywhere. A
+   file name opens its assessment. In `<test-user-b>`'s window, History does not list them.
 
 Expected sequence (the API's names; the app shows them as status text):
 
@@ -753,6 +756,7 @@ to the stored artefact (never the artefact itself if it holds anything sensitive
 | 1.3 | ID token claim `custom:tenant_id` equals `t-<sub>` for A and B, and differ | As stated | | | | |
 | 1.2 | No token in browser storage | Empty storage panels | | | | |
 | 2.1 | Clean CSV: PENDING, `NO_THREATS_FOUND`, QUEUED, COMPLETED; On-Demand 932.41 USD, 81.35 % saving at cost 5000, Savings Plan `Not available` | Results shown | | | | |
+| 2.1h | History lists A's two assessments, each opens; B's History does not list them | As stated | | | | |
 | 2.2 | PDF and CSV download in the same tab; link expires after 5 minutes | Files, no new tab; 403 after expiry | | | | |
 | 2.3 | `=1+1` server name refused at input | `INVALID`, `3:name:formula_like` | | | | |
 | 2.4 | Negative figures in CSV neutralised | `'-…` shown as text | | | | |
