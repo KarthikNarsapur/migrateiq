@@ -14,6 +14,7 @@ import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
 
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
 const UPLOAD = "/on-prem/new";
+const HISTORY = "/on-prem/history";
 const OPTIONS = ["On-Prem to AWS", "AWS to AWS", "Azure to AWS", "GCP to AWS"];
 const LATER = OPTIONS.slice(1);
 let root: Root | null = null;
@@ -81,13 +82,14 @@ describe("routes", () => {
   it.each<[string, Route]>([
     ["/", { name: "overview" }],
     [UPLOAD, { name: "upload" }],
+    [HISTORY, { name: "history" }],
     [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],
   ])("%s goes both ways", (path, route) => {
     expect(parseRoute(path)).toEqual(route);
     expect(pathFor(route)).toBe(path);
   });
 
-  it.each(["/x", "/on-prem", "/on-prem/history", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
+  it.each(["/x", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
     "unknown path %s shows the overview and calls nothing",
     (path) => {
       expect(parseRoute(path)).toEqual({ name: "overview" });
@@ -112,7 +114,7 @@ describe("menu", () => {
       expect(get(item, ".app-nav-link").textContent).toBe(OPTIONS[index]);
       const names = [...get(item, "ul").children].map((li) => li.textContent);
       expect(names).toEqual(
-        index === 0 ? ["New assessment", "History Coming soon"] : ["New assessment Coming soon", "History Coming soon"],
+        index === 0 ? ["New assessment", "History"] : ["New assessment Coming soon", "History Coming soon"],
       );
     });
   });
@@ -128,7 +130,7 @@ describe("menu", () => {
     expect(view.querySelector("[role=menu], [role=menuitem]")).toBeNull();
   });
 
-  it.each(["/", UPLOAD, `/assessments/${ID}`])("opens only the option that holds %s", (path) => {
+  it.each(["/", UPLOAD, HISTORY, `/assessments/${ID}`])("opens only the option that holds %s", (path) => {
     expect(expanded(render(path))).toEqual(["On-Prem to AWS"]);
   });
 
@@ -155,7 +157,7 @@ describe("menu", () => {
       expect(group(view, label).querySelector("a")).toBeNull();
     }
     const soon = [...view.querySelectorAll<HTMLElement>(".app-nav-soon")];
-    expect(soon).toHaveLength(7);
+    expect(soon).toHaveLength(6);
     for (const entry of soon) {
       expect(entry.closest("a, button, [tabindex]")).toBeNull();
       expect(entry.textContent).toContain("Coming soon");
@@ -187,6 +189,17 @@ describe("menu", () => {
     act(() => link(view, UPLOAD).click());
     expect(view.querySelector("input[type=file]")).not.toBeNull();
     expect(current(view)).toEqual([["New assessment", "page"]]);
+    act(() => toggle(view, "On-Prem to AWS").click());
+    expect(current(view)[0]).toEqual(["On-Prem to AWS", "true"]);
+  });
+
+  it("opens the history and marks it as the current page", () => {
+    const view = render();
+    act(() => link(view, HISTORY).click());
+    expect(window.location.pathname).toBe(HISTORY);
+    expect(h1(view)).toBe("History");
+    expect(current(view)).toEqual([["History", "page"]]);
+    expect(document.activeElement).toBe(get(view, "main"));
     act(() => toggle(view, "On-Prem to AWS").click());
     expect(current(view)[0]).toEqual(["On-Prem to AWS", "true"]);
   });

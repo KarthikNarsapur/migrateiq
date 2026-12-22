@@ -57,7 +57,9 @@ export function AssessmentScreen({
   /** Called once the assessment has been deleted: the screen has nothing left to show. */
   readonly onDeleted: () => void;
 }) {
-  const [cost, setCost] = useState<string | null>(initialCost);
+  const [typedCost, setTypedCost] = useState<string | null>(null);
+  // initialCost can still arrive while the screen is open, when its upload finishes (App.tsx).
+  const cost = typedCost ?? initialCost;
   const [costInput, setCostInput] = useState("");
   const [costProblem, setCostProblem] = useState(false);
   const [state, setState] = useState<AssessmentState | null>(null);
@@ -105,7 +107,7 @@ export function AssessmentScreen({
     if (value !== null) {
       setOutcome(null);
       setError(null);
-      setCost(value);
+      setTypedCost(value);
     }
   }
 
@@ -121,7 +123,9 @@ export function AssessmentScreen({
   }
 
   const settled = outcome?.kind === "settled" ? outcome.state : null;
-  const running = settled === null && outcome === null && error === null;
+  const needsCost = outcome?.kind === "needs_cost" && cost === null;
+  const running =
+    error === null && (outcome === null || (outcome.kind === "needs_cost" && !needsCost));
   const statusTone =
     settled === null ? "neutral" : settled.status === "COMPLETED" ? "success" : "error";
   return (
@@ -191,7 +195,9 @@ export function AssessmentScreen({
             {running && <span className="spinner" aria-hidden="true" />}
             {statusTone === "success" && <CheckIcon />}
             {statusTone === "error" && <AlertIcon />}
-            <p role="status">{state === null ? "Loading…" : STATUS_TEXT[state.status]}</p>
+            <p role="status">
+              {state === null ? "Loading…" : needsCost ? "Not started yet." : STATUS_TEXT[state.status]}
+            </p>
           </div>
           {running && state !== null && (
             // COMPLETED here means that the full result is still being fetched.
@@ -216,9 +222,12 @@ export function AssessmentScreen({
         <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
       )}
 
-      {outcome?.kind === "needs_cost" && (
+      {needsCost && (
         <form className="lp-card resume-form" onSubmit={submitCost} noValidate>
-          <p>This assessment has not started yet. Enter the current monthly cost to start it.</p>
+          <p>
+            Enter the current monthly cost to start this assessment. If its file did not finish
+            uploading, start a new assessment instead.
+          </p>
           <label className="field-label" htmlFor="resume-cost">
             Current monthly cost (USD)
           </label>

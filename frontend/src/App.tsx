@@ -10,6 +10,7 @@ import { getSession, subscribe } from "./auth/tokenStore";
 import { describeError } from "./messages";
 import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
+import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
 import { EMPTY_DRAFT, UploadScreen, type UploadDraft } from "./components/UploadScreen";
 import { LandingPage } from "./landing/LandingPage";
@@ -68,7 +69,9 @@ function SignedInApp({
       setDraft(EMPTY_DRAFT);
       navigate({ name: "assessment", assessmentId: id });
     } else {
-      // The user is elsewhere. This link is the only way to the assessment.
+      // Opened from the history while the file was still uploading: the cost is all it waits for.
+      const shown = parseRoute(window.location.pathname);
+      if (shown.name === "assessment" && shown.assessmentId === id) return;
       const key = nextKey.current++;
       setNotices((all) => [...all, { key, kind: "uploaded", assessmentId: id }]);
     }
@@ -103,6 +106,8 @@ function SignedInApp({
           onNew={() => navigate({ name: "upload" })}
           onDeleted={() => deleted(route.assessmentId)}
         />
+      ) : route.name === "history" ? (
+        <HistoryScreen config={config} onNew={() => navigate({ name: "upload" })} />
       ) : route.name === "overview" ? (
         <OverviewScreen onStart={() => navigate({ name: "upload" })} />
       ) : (

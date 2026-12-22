@@ -3,6 +3,7 @@
  *
  *   /                     the On-Prem to AWS overview, where a signed-in visitor lands
  *   /on-prem/new          upload an inventory
+ *   /on-prem/history      the assessments of the last 7 days
  *   /assessments/<uuid>   one assessment
  *
  * Any other path shows the overview: nothing from the URL is used unless it matches exactly.
@@ -14,16 +15,19 @@ import { UUID } from "./api/assessments";
 export const CALLBACK_PATH = "/auth/callback";
 
 const UPLOAD_PATH = "/on-prem/new";
+const HISTORY_PATH = "/on-prem/history";
 
 export type Route =
   | { readonly name: "overview" }
   | { readonly name: "upload" }
+  | { readonly name: "history" }
   | { readonly name: "assessment"; readonly assessmentId: string };
 
 export function parseRoute(pathname: string): Route {
   const match = /^\/assessments\/([^/]+)$/.exec(pathname);
   if (match?.[1] && UUID.test(match[1])) return { name: "assessment", assessmentId: match[1] };
-  return { name: pathname === UPLOAD_PATH ? "upload" : "overview" };
+  if (pathname === UPLOAD_PATH) return { name: "upload" };
+  return { name: pathname === HISTORY_PATH ? "history" : "overview" };
 }
 
 export function pathFor(route: Route): string {
@@ -32,6 +36,8 @@ export function pathFor(route: Route): string {
       return "/";
     case "upload":
       return UPLOAD_PATH;
+    case "history":
+      return HISTORY_PATH;
     case "assessment":
       return `/assessments/${route.assessmentId}`;
   }

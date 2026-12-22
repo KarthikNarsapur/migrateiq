@@ -34,11 +34,13 @@ API Gateway error responses). React escapes all text; there is no
 |------|--------|
 | `/` | Overview of On-Prem to AWS (signed in) or the landing page (signed out) |
 | `/on-prem/new` | Upload an inventory; also where a deletion leads |
+| `/on-prem/history` | The assessments of the last 7 days |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
 
 Any other path shows the overview (`src/router.ts`). Sign-in returns to `/` or an assessment only
-(`RETURN_PATH` in `src/auth/oauth.ts`), so signing in from `/on-prem/new` ends on the overview.
+(`RETURN_PATH` in `src/auth/oauth.ts`), so signing in from `/on-prem/new` or
+`/on-prem/history` ends on the overview.
 
 ## Landing page
 
@@ -95,8 +97,13 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   in-memory session.
 - Amounts and counts get thousands separators from the digits of the API's decimal strings
   (`components/format.ts`), never through a floating-point number.
-- There is no list-assessments API, so History is "Coming soon": an assessment is reachable
-  only by its URL.
+- History (`components/HistoryScreen.tsx`) shows `GET /assessments`: the last 7 days, newest first, no
+  costs. It loads when opened and on Refresh, never by itself, and keeps nothing afterwards. A
+  malformed row is left out and the page says so; a malformed answer is an error, never an empty
+  list. Every status links to its assessment: one that was never started asks for the monthly cost,
+  and the failed ones say what happened and can be deleted.
+- To check it by hand: open History with no assessments (it offers a new one), run one, press
+  Refresh, open it from its file name, delete it and open History again (it is gone).
 
 ## Sign-in (CLAUDE.md rule 1)
 

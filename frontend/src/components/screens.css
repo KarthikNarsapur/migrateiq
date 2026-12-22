@@ -892,6 +892,145 @@
   font-size: var(--mq-font-size-sm);
 }
 
+/* History */
+.history-head .page-head-text {
+  flex: 1 1 20rem;
+}
+
+.history-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  /* The spinner comes and goes without moving the list. */
+  min-height: 1.75rem;
+  color: var(--mq-color-link);
+}
+
+/* Nothing to say: no gap, but the live region stays in place for the next message. */
+.history-summary:has(p:empty) {
+  position: absolute;
+}
+
+.history-summary p {
+  color: var(--mq-color-text);
+}
+
+.app-shell .history-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.app-shell .history-table :is(th, td) {
+  padding: var(--mq-space-3) var(--mq-space-4);
+  vertical-align: middle;
+}
+
+.app-shell .history-table .history-file {
+  font-size: var(--mq-font-size-md);
+  font-weight: var(--mq-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.history-file a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--mq-touch-target);
+}
+
+.history-file bdi {
+  min-width: 0;
+}
+
+.history-status {
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-2);
+  color: var(--mq-color-text);
+}
+
+.history-status .icon {
+  color: var(--mq-color-icon);
+}
+
+.history-status-success .icon {
+  color: var(--mq-color-success);
+}
+
+.history-status-error .icon {
+  color: var(--mq-color-danger-text);
+}
+
+.history-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--mq-space-3);
+  padding-block: var(--mq-space-7);
+  text-align: center;
+}
+
+.app-shell .history-empty p {
+  margin: 0 0 var(--mq-space-2);
+  font-size: var(--mq-font-size-md);
+}
+
+@media (min-width: 40rem) {
+  .history-table .cell-label {
+    display: none;
+  }
+
+  .history-table .history-file {
+    width: 45%;
+  }
+
+  .history-table time {
+    white-space: nowrap;
+  }
+}
+
+/* One block per assessment. The column headers stay for screen readers only. */
+@media (max-width: 39.99rem) {
+  .history-table,
+  .history-table :is(tbody, tr, th, td) {
+    display: block;
+  }
+
+  .history-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .history-table tbody tr {
+    padding: var(--mq-space-3) var(--mq-space-4);
+    border-bottom: var(--mq-border-width) solid var(--mq-color-border);
+  }
+
+  .history-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .app-shell .history-table tbody :is(th, td) {
+    padding: 0;
+    border: 0;
+  }
+
+  .app-shell .history-table tbody td {
+    display: flex;
+    gap: var(--mq-space-3);
+    padding-block: var(--mq-space-1);
+    text-align: left;
+    white-space: normal;
+  }
+
+  .history-table .cell-label {
+    flex: none;
+    width: 4.5rem;
+    color: var(--mq-color-text-muted);
+  }
+}
+
 /* Forced colours (Windows High Contrast): the current item and the controls stay recognisable. */
 @media (forced-colors: active) {
   .app-nav-link[aria-current="page"] {

@@ -73,7 +73,7 @@ const STEPS: readonly Item[] = [
   },
   {
     title: "Results and reports",
-    text: "Review the plan in the browser, then download it as a PDF and a CSV.",
+    text: "Review the plan in the browser, then download it as a PDF and a CSV. History lists your assessments from the last 7 days.",
     icon: <DownloadIcon />,
   },
 ];

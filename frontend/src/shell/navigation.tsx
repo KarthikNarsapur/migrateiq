@@ -40,9 +40,9 @@ export const NAV_OPTIONS: readonly NavOption[] = [
     overview: { name: "overview" },
     entries: [
       { label: "New assessment", route: { name: "upload" } },
-      { label: "History", route: null },
+      { label: "History", route: { name: "history" } },
     ],
-    routes: ["overview", "upload", "assessment"],
+    routes: ["overview", "upload", "history", "assessment"],
   },
   {
     id: "aws-to-aws",
