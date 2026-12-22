@@ -103,6 +103,9 @@ resource "aws_api_gateway_rest_api" "this" {
     types = ["REGIONAL"]
   }
 
+  # The default for a Regional API accepts TLS 1.0 and 1.1.
+  security_policy = "TLS_1_2"
+
   lifecycle {
     create_before_destroy = true
   }
@@ -323,7 +326,11 @@ resource "aws_api_gateway_integration_response" "options" {
 # exposed so the browser app (another origin) can read them.
 locals {
   gateway_error_headers = merge(
-    { "gatewayresponse.header.X-Correlation-Id" = "context.requestId" },
+    {
+      "gatewayresponse.header.X-Correlation-Id"          = "context.requestId"
+      "gatewayresponse.header.Strict-Transport-Security" = "'max-age=63072000; includeSubDomains'"
+      "gatewayresponse.header.X-Content-Type-Options"    = "'nosniff'"
+    },
     local.cors_enabled ? {
       "gatewayresponse.header.Access-Control-Allow-Origin"   = "'${var.allowed_origin}'"
       "gatewayresponse.header.Access-Control-Expose-Headers" = "'X-Correlation-Id, Retry-After'"
@@ -367,6 +374,7 @@ resource "aws_api_gateway_deployment" "this" {
   # every such resource type appears here.
   triggers = {
     redeployment = sha1(jsonencode([
+      aws_api_gateway_rest_api.this.security_policy,
       [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start, aws_api_gateway_resource.report, aws_api_gateway_resource.report_format] : [r.parent_id, r.path_part]],
       [for m in aws_api_gateway_method.api : [m.resource_id, m.http_method, m.authorization, m.authorizer_id, m.request_validator_id, m.request_models, m.request_parameters]],
       [for i in aws_api_gateway_integration.api : [i.resource_id, i.http_method, i.type, i.integration_http_method, i.uri]],

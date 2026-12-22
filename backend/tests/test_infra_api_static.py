@@ -747,12 +747,30 @@ def test_gateway_errors_expose_the_correlation_id_and_retry_after_to_the_app() -
         assert "response_parameters = local.gateway_error_headers" in block, name
     headers = code[code.index("gateway_error_headers = merge(") :]
     headers = headers[: headers.index("\n  )\n")]
-    assert '"gatewayresponse.header.X-Correlation-Id" = "context.requestId"' in headers
+    correlation = r'"gatewayresponse\.header\.X-Correlation-Id"\s+= "context\.requestId"'
+    assert re.search(correlation, headers)
     assert "'X-Correlation-Id, Retry-After'" in headers
     allow_origin = (
         '"gatewayresponse.header.Access-Control-Allow-Origin"   = "\'${var.allowed_origin}\'"'
     )
     assert allow_origin in headers
+
+
+def test_gateway_errors_send_hsts_and_nosniff_even_without_an_app_origin() -> None:
+    code = (API / "api.tf").read_text(encoding="utf-8")
+    headers = code[code.index("gateway_error_headers = merge(") :]
+    always = headers[: headers.index("local.cors_enabled")]
+    hsts = "\"'max-age=63072000; includeSubDomains'\""
+    assert f'"gatewayresponse.header.Strict-Transport-Security" = {hsts}' in always
+    assert '"gatewayresponse.header.X-Content-Type-Options"    = "\'nosniff\'"' in always
+
+
+def test_the_api_requires_tls_1_2_and_redeploys_when_the_policy_changes() -> None:
+    apis = _resources("aws_api_gateway_rest_api")
+    assert len(apis) == 1
+    assert re.search(r'^\s+security_policy\s+=\s+"TLS_1_2"$', apis[0][1], re.MULTILINE)
+    deployment = _resources("aws_api_gateway_deployment")[0][1]
+    assert "aws_api_gateway_rest_api.this.security_policy" in deployment
 
 
 # ---------------------------------------------------------------------------

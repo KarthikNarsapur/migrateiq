@@ -179,6 +179,7 @@ class TestResponses:
         assert headers["Content-Type"] == "application/json"
         assert headers["Cache-Control"] == "no-store"
         assert headers["X-Content-Type-Options"] == "nosniff"
+        assert headers["Strict-Transport-Security"] == "max-age=63072000; includeSubDomains"
         assert headers["Access-Control-Allow-Origin"] == ORIGIN
         assert headers["Access-Control-Expose-Headers"] == "X-Correlation-Id, Retry-After"
         assert headers["Vary"] == "Origin"

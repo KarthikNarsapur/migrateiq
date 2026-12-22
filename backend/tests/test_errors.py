@@ -57,6 +57,7 @@ class TestStatusMapping:
         headers = response["headers"]
         assert headers["Content-Type"] == "application/json"
         assert headers["X-Content-Type-Options"] == "nosniff"
+        assert headers["Strict-Transport-Security"] == "max-age=63072000; includeSubDomains"
         assert headers["Cache-Control"] == "no-store"
         assert headers["X-Correlation-Id"] == body["error"]["correlation_id"]
 

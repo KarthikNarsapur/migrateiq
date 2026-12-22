@@ -150,6 +150,7 @@ def error_response(
     headers = {
         "Content-Type": "application/json",
         "X-Content-Type-Options": "nosniff",
+        "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
         "Cache-Control": "no-store",
         "X-Correlation-Id": correlation_id,
     }

@@ -90,6 +90,7 @@ def _headers(
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
+        "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
     }
     if correlation_id:
         headers["X-Correlation-Id"] = correlation_id
