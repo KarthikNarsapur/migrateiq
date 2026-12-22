@@ -65,7 +65,7 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-5 | A page for each migration option; AWS, Azure and GCP marked "Coming soon" | done, live | #68 |
 | T5-6 | Running assessments remembered across pages | done, live | #69 |
 | T5-7 | Owner's test round (2026-12-22): History, running label, new sign-up, wrong password, reset, sign-out and a made-up 46-server RVTools file all passed; it found codes in the Notes column (#70) and cut-off text in the reports (T5-9) | done; a real export stays open as T4-7 (the owner has none yet) | #70 |
-| T5-8 | Security testing of the pilot on dev (2026-12-22, `docs/ftr/evidence/security-2026-12-22.md`): run except 2.5 (access token); no access-control, tenant or upload failure; three low findings: the owner accepted G-HOST-7 and asked for G-API-6 and G-ENC-6 to be fixed | done: both fixes checked on dev | - |
+| T5-8 | Security testing of the pilot on dev (2026-12-22, `docs/ftr/evidence/security-2026-12-22.md`): run, including the access token check (2.5); what was not tested is listed there; no access-control, tenant or upload failure; three low findings: the owner accepted G-HOST-7 and asked for G-API-6 and G-ENC-6 to be fixed | done: both fixes checked on dev | - |
 | T5-9 | Reports: assumptions and the disclaimer were cut at 256 characters, PDF headings and operating systems shortened to "..." | done, live once this change deploys | this change |
 
 Phase-1 starts after T5-8, on the gate above, which includes accuracy on a real export (T4-7). First decision it needs: which inventory tool to support for AWS, Azure and GCP.
