@@ -169,11 +169,13 @@ export function parseUploadTicket(
 export async function requestUpload(
   config: AppConfig,
   file: { readonly fileName: string; readonly size: number; readonly contentType: UploadContentType },
+  signal?: AbortSignal,
 ): Promise<UploadTicket> {
   const response = await apiRequest(config, {
     method: "POST",
     path: "/assessments/upload-url",
     body: { file_name: file.fileName, size: file.size, content_type: file.contentType },
+    ...(signal && { signal }),
   });
   return parseUploadTicket(response.body, config, file.contentType);
 }
@@ -188,6 +190,7 @@ export async function uploadFile(
   file: Blob,
   contentType: UploadContentType,
   fetchImpl: typeof fetch = (...args) => window.fetch(...args),
+  signal?: AbortSignal,
 ): Promise<void> {
   const form = new FormData();
   for (const [name, value] of ticket.fields) form.append(name, value);
@@ -200,6 +203,7 @@ export async function uploadFile(
     redirect: "error",
     referrerPolicy: "no-referrer",
     mode: "cors",
+    ...(signal && { signal }),
   });
   if (response.status !== 204 && response.status !== 201 && response.status !== 200) {
     throw new UploadFailedError(response.status);
@@ -308,11 +312,13 @@ export async function startAssessment(
   config: AppConfig,
   assessmentId: string,
   currentMonthlyCost: string,
+  signal?: AbortSignal,
 ): Promise<AssessmentState> {
   const response = await apiRequest(config, {
     method: "POST",
     path: assessmentPath(assessmentId, "/start"),
     body: { current_monthly_cost: currentMonthlyCost },
+    ...(signal && { signal }),
   });
   return parseState(response.body);
 }
@@ -320,8 +326,13 @@ export async function startAssessment(
 export async function getAssessment(
   config: AppConfig,
   assessmentId: string,
+  signal?: AbortSignal,
 ): Promise<AssessmentState> {
-  const response = await apiRequest(config, { method: "GET", path: assessmentPath(assessmentId) });
+  const response = await apiRequest(config, {
+    method: "GET",
+    path: assessmentPath(assessmentId),
+    ...(signal && { signal }),
+  });
   return parseState(response.body);
 }
 

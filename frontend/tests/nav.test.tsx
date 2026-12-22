@@ -8,7 +8,7 @@ import { App } from "../src/App";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { CSV_COLUMNS, CSV_ENVIRONMENTS } from "../src/components/OverviewScreen";
 import { parseRoute, pathFor, type Route } from "../src/router";
-import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
+import { pageRequests, priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,11 +90,11 @@ describe("routes", () => {
   });
 
   it.each(["/x", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
-    "unknown path %s shows the overview and calls nothing",
+    "unknown path %s shows the overview and asks for nothing of its own",
     (path) => {
       expect(parseRoute(path)).toEqual({ name: "overview" });
       if (!path.startsWith("//")) expect(h1(render(path))).toBe("On-Prem to AWS");
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(pageRequests(fetchMock.mock.calls)).toEqual([]);
     },
   );
 
@@ -164,7 +164,7 @@ describe("menu", () => {
       act(() => entry.click());
     }
     expect(window.location.pathname).toBe(UPLOAD);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(pageRequests(fetchMock.mock.calls)).toEqual([]);
   });
 
   it("On-Prem to AWS opens the overview and its list", () => {

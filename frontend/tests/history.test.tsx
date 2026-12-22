@@ -335,7 +335,8 @@ describe("stale answers", () => {
     const view = render();
     press(view, "Refresh");
     press(view, "Refresh");
-    expect(calls.map((call) => call.signal?.aborted)).toEqual([true, true, false]);
+    // The first one belongs to the session, not to the page: it goes on, but the page ignores it.
+    expect(calls.map((call) => call.signal?.aborted)).toEqual([false, true, false]);
     await answer(2, body([item(3)]));
     await answer(0, body([item(1)]));
     await answer(1, {}, 500);
@@ -353,14 +354,16 @@ describe("stale answers", () => {
 
   it("after leaving: ignored, and opening the page again asks again", async () => {
     const view = render();
-    act(() => navigate({ name: "overview" }));
-    expect(calls[0]?.signal?.aborted).toBe(true);
     await answer(0, body([item(1)]));
+    press(view, "Refresh");
+    act(() => navigate({ name: "overview" }));
+    expect(calls[1]?.signal?.aborted).toBe(true);
+    await answer(1, body([item(1)]));
     expect(get(view, "h1").textContent).toBe("On-Prem to AWS");
     act(() => navigate({ name: "history" }));
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(view.querySelector("table")).toBeNull();
-    await answer(1, body([item(2)]));
+    await answer(2, body([item(2)]));
     expect(files(view)).toEqual(["estate-2.csv"]);
   });
 
@@ -405,9 +408,11 @@ describe("an assessment opened from the history while its file is still uploadin
     await wait();
     act(() => navigate({ name: "history" }));
     await answer(0, body([item(1, { status: "PENDING", servers_total: null })]));
+    expect(get(view, ".history-status").textContent).toBe("Uploading the file");
     act(() => get(view, "tbody a").click());
     await wait();
-    expect(view.querySelector("#resume-cost")).not.toBeNull();
+    expect(main(view)).toContain("Uploading the file");
+    expect(view.querySelector("#resume-cost")).toBeNull();
     finishUpload();
     await wait();
     expect(others.at(-1)).toEqual(["POST", `${LIST}/${id(1)}/start`]);

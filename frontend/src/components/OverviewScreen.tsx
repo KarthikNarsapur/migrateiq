@@ -17,6 +17,8 @@ import {
   SheetIcon,
   UploadIcon,
 } from "../landing/icons";
+import type { TrackedAssessment } from "../tracker/tracker";
+import { RunningPanel } from "./RunningPanel";
 import { CSV_LIMIT, MAX_SERVERS, XLSX_LIMIT } from "./UploadScreen";
 
 interface Item {
@@ -63,7 +65,7 @@ const STEPS: readonly Item[] = [
   },
   {
     title: "Malware scan",
-    text: "The file is scanned first. Nothing reads it until the scan is clean.",
+    text: "The file is scanned first. Nothing reads it until the scan is clean. You can use other pages meanwhile, but keep this tab open until the scan is done.",
     icon: <ScanIcon />,
   },
   {
@@ -118,7 +120,13 @@ function Items({ items }: { readonly items: readonly Item[] }) {
   ));
 }
 
-export function OverviewScreen({ onStart }: { readonly onStart: () => void }) {
+export function OverviewScreen({
+  assessments,
+  onStart,
+}: {
+  readonly assessments: readonly TrackedAssessment[];
+  readonly onStart: () => void;
+}) {
   return (
     <div className="start">
       <header className="start-hero">
@@ -133,6 +141,8 @@ export function OverviewScreen({ onStart }: { readonly onStart: () => void }) {
           <ArrowRightIcon className="icon icon-sm" />
         </button>
       </header>
+
+      <RunningPanel option="on-prem-to-aws" assessments={assessments} />
 
       <section className="start-steps overview-steps" aria-labelledby="steps-heading">
         <h2 id="steps-heading">From inventory to plan</h2>

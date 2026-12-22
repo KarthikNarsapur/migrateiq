@@ -40,7 +40,7 @@ describe("pollAssessment", () => {
     expect(outcome).toEqual({ kind: "settled", state: { status: "COMPLETED", result: RESULT } });
     expect(seen).toEqual(["PENDING", "PENDING", "QUEUED", "QUEUED", "COMPLETED"]);
     expect(d.start).toHaveBeenCalledTimes(3);
-    expect(d.start).toHaveBeenCalledWith(config, ID, "100");
+    expect(d.start).toHaveBeenCalledWith(config, ID, "100", undefined);
   });
 
   it("goes back to start when the worker returns the item to pending", async () => {
@@ -77,6 +77,26 @@ describe("pollAssessment", () => {
     await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).rejects.toMatchObject({ status: 503 });
     expect(d.start).toHaveBeenCalledTimes(MAX_CONSECUTIVE_UNAVAILABLE);
     expect(clock.t).toBe((MAX_CONSECUTIVE_UNAVAILABLE - 1) * 7000);
+  });
+
+  it("retries a 429 and a network failure in the same way", async () => {
+    for (const error of [new ApiError(429, null, 9), new TypeError("Failed to fetch")]) {
+      const clock = { t: 0 };
+      const d = deps([{ status: "REJECTED" }], [], clock);
+      vi.mocked(d.start).mockRejectedValueOnce(error);
+      await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toMatchObject({ kind: "settled" });
+      expect(clock.t).toBe(error instanceof ApiError ? 9000 : 5000);
+    }
+  });
+
+  it("reports nothing that arrives after an abort", async () => {
+    const controller = new AbortController();
+    const seen = vi.fn();
+    const d = deps([{ status: "REJECTED" }], []);
+    const polling = pollAssessment(config, ID, "5", seen, controller.signal, d);
+    controller.abort();
+    await expect(polling).rejects.toThrow(/Abort/);
+    expect(seen).not.toHaveBeenCalled();
   });
 
   it("does not retry other errors such as 404 or 410", async () => {

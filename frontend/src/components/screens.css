@@ -94,6 +94,51 @@
   }
 }
 
+/* What runs or waits, above the overview and the upload form */
+.running-panel {
+  display: grid;
+  gap: var(--mq-space-4);
+}
+
+.app-shell .running-panel h2 {
+  font-size: var(--mq-font-size-lg);
+}
+
+.running-panel li {
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  padding-block: var(--mq-space-2);
+  color: var(--mq-color-icon);
+}
+
+.running-panel li + li {
+  border-top: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+/* As wide as an icon, so that the texts line up. */
+.running-panel .spinner {
+  margin-inline: 0.125rem;
+}
+
+.running-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-shell .running-text p {
+  margin: 0;
+  color: var(--mq-color-text-muted);
+  font-size: var(--mq-font-size-sm);
+}
+
+.app-shell .running-text .running-name {
+  color: var(--mq-color-heading);
+  font-size: var(--mq-font-size-md);
+  font-weight: var(--mq-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
 /* Start page */
 .start-hero {
   padding: var(--mq-space-5);

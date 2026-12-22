@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 // The cascade order, set in one place: each file may override the ones before it.
 import "./landing/tokens.css";
 import "./landing/landing.css";
@@ -7,7 +7,6 @@ import "./components/screens.css";
 import type { AppConfig } from "./config";
 import { beginSignIn, beginSignUp, signOut } from "./auth/oauth";
 import { getSession, subscribe } from "./auth/tokenStore";
-import { describeError } from "./messages";
 import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
@@ -15,7 +14,7 @@ import { OverviewScreen } from "./components/OverviewScreen";
 import { EMPTY_DRAFT, UploadScreen, type UploadDraft } from "./components/UploadScreen";
 import { LandingPage } from "./landing/LandingPage";
 import { AppShell } from "./shell/AppShell";
-import type { ShellNotice } from "./shell/ShellNotices";
+import { AssessmentTracker } from "./tracker/tracker";
 
 export function App({
   config,
@@ -27,6 +26,9 @@ export function App({
   const session = useSyncExternalStore(subscribe, () => getSession());
   const route = useRoute();
   const [error, setError] = useState<unknown>(signInError);
+  // A number for each session: another one, even without a sign-out between, starts from nothing.
+  const [known, setKnown] = useState({ session, number: 0 });
+  if (known.session !== session) setKnown({ session, number: known.number + 1 });
 
   if (session === null) {
     // Sign-in and sign-up share one PKCE flow and return path; sign-up opens Cognito's sign-up page.
@@ -44,7 +46,7 @@ export function App({
     );
   }
 
-  return <SignedInApp config={config} route={route} email={session.email} />;
+  return <SignedInApp key={known.number} config={config} route={route} email={session.email} />;
 }
 
 /** Mounted only while there is a session, so everything it remembers goes away with the session. */
@@ -57,32 +59,18 @@ function SignedInApp({
   readonly route: Route;
   readonly email: string | null;
 }) {
-  // The costs typed on the upload screen, by assessment, for the status screen that starts it.
-  const [costs, setCosts] = useState<Readonly<Record<string, string>>>({});
+  const [tracker] = useState(() => new AssessmentTracker(config));
+  const { assessments, notices } = useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
+  useEffect(() => tracker.connect(), [tracker]);
   const [draft, setDraft] = useState<UploadDraft>(EMPTY_DRAFT);
-  const [notices, setNotices] = useState<readonly ShellNotice[]>([]);
-  const nextKey = useRef(0);
 
-  function uploaded(id: string, cost: string, stillShown: boolean): void {
-    setCosts((all) => ({ ...all, [id]: cost }));
-    if (stillShown) {
-      setDraft(EMPTY_DRAFT);
-      navigate({ name: "assessment", assessmentId: id });
-    } else {
-      // Opened from the history while the file was still uploading: the cost is all it waits for.
-      const shown = parseRoute(window.location.pathname);
-      if (shown.name === "assessment" && shown.assessmentId === id) return;
-      const key = nextKey.current++;
-      setNotices((all) => [...all, { key, kind: "uploaded", assessmentId: id }]);
-    }
-  }
-
-  function uploadFailedAway(error: unknown): void {
-    const key = nextKey.current++;
-    setNotices((all) => [...all, { key, kind: "failed", correlationId: describeError(error).correlationId }]);
+  function uploaded(id: string): void {
+    setDraft(EMPTY_DRAFT);
+    navigate({ name: "assessment", assessmentId: id });
   }
 
   function deleted(id: string): void {
+    tracker.forget(id);
     // Only from that assessment's own page, and not once the session has ended.
     const shown = parseRoute(window.location.pathname);
     if (getSession() === null || shown.name !== "assessment" || shown.assessmentId !== id) return;
@@ -94,29 +82,31 @@ function SignedInApp({
       route={route}
       email={email}
       onSignOut={() => signOut(config)}
+      running={assessments.filter((a) => a.running).map((a) => a.option)}
       notices={notices}
-      onNoticeDone={({ key }) => setNotices((all) => all.filter((notice) => notice.key !== key))}
+      onNoticeDone={(key) => tracker.dismiss(key)}
     >
       {route.name === "assessment" ? (
         <AssessmentScreen
           key={route.assessmentId}
           config={config}
           assessmentId={route.assessmentId}
-          initialCost={costs[route.assessmentId] ?? null}
+          tracker={tracker}
+          assessment={assessments.find((a) => a.assessmentId === route.assessmentId)}
           onNew={() => navigate({ name: "upload" })}
           onDeleted={() => deleted(route.assessmentId)}
         />
       ) : route.name === "history" ? (
-        <HistoryScreen config={config} onNew={() => navigate({ name: "upload" })} />
+        <HistoryScreen tracker={tracker} assessments={assessments} onNew={() => navigate({ name: "upload" })} />
       ) : route.name === "overview" ? (
-        <OverviewScreen onStart={() => navigate({ name: "upload" })} />
+        <OverviewScreen assessments={assessments} onStart={() => navigate({ name: "upload" })} />
       ) : (
         <UploadScreen
-          config={config}
+          tracker={tracker}
+          assessments={assessments}
           draft={draft}
           onDraft={setDraft}
           onUploaded={uploaded}
-          onFailedAway={uploadFailedAway}
         />
       )}
     </AppShell>
