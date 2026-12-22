@@ -20,6 +20,7 @@ EXPECTED_FUNCTIONS = {
     "upload_url",
     "assessment_start",
     "assessment_get",
+    "assessment_list",
     "assessment_worker",
     "report_url",
     "assessment_delete",
@@ -28,6 +29,7 @@ API_FUNCTIONS = {
     "upload_url",
     "assessment_start",
     "assessment_get",
+    "assessment_list",
     "report_url",
     "assessment_delete",
 }
@@ -577,8 +579,8 @@ def test_report_url_reads_one_item_and_signs_result_downloads_only() -> None:
 
 
 def test_read_only_functions_cannot_generate_data_keys() -> None:
-    # GetItem only needs the table key to decrypt; GenerateDataKey is for writers.
-    for name in ("assessment_get", "report_url"):
+    # Reads only need the table key to decrypt; GenerateDataKey is for writers.
+    for name in ("assessment_get", "assessment_list", "report_url"):
         assert _statement_actions(name, "UseTableKeyThroughDynamoDb") == {
             "kms:Decrypt",
             "kms:DescribeKey",
@@ -803,6 +805,91 @@ def test_delete_route_is_a_delete_on_the_assessment_resource_with_cors_for_it() 
     assert 'methods = "GET,DELETE,OPTIONS"' in cors.group(1)
     # DELETE is allowed on that one resource only.
     assert code.count("DELETE,") == 1
+
+
+# ---------------------------------------------------------------------------
+# GET /assessments (the history list)
+
+
+def _route(key: str) -> dict[str, str]:
+    """The settings of one entry of `local.api_routes`."""
+    code = _code()
+    start = re.search(r"^\s*api_routes\s*=\s*\{", code, re.MULTILINE)
+    assert start
+    routes = code[start.end() - 1 : _block_end(code, start.end() - 1)]
+    match = re.search(rf"^\s*{key}\s*=\s*\{{", routes, re.MULTILINE)
+    assert match, key
+    entry = routes[match.end() - 1 : _block_end(routes, match.end() - 1)]
+    return dict(re.findall(r"^\s*(\w+)\s*=\s*(.+?)\s*$", entry, re.MULTILINE))
+
+
+def test_assessment_list_can_only_query_the_table() -> None:
+    assert _allowed_actions("assessment_list") == {
+        "xray:PutTelemetryRecords",
+        "xray:PutTraceSegments",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "dynamodb:Query",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+    }
+    resources = {}
+    for statement in _statements(_document("assessment_list")):
+        sid = re.search(r'sid\s*=\s*"(\w+)"', statement)
+        found = re.search(r"resources\s*=\s*\[(.*)\]", statement)
+        assert sid and found
+        resources[sid.group(1)] = found.group(1)
+    # The table itself, not an index; no bucket, no data key, no queue.
+    assert resources == {
+        "WriteXRayTraces": '"*"',
+        "WriteOwnLogs": '"${aws_cloudwatch_log_group.function["assessment_list"].arn}:*"',
+        "QueryAssessmentItems": "var.table_arn",
+        "UseTableKeyThroughDynamoDb": "var.table_kms_key_arn",
+    }
+    assert "assessment_list   = data.aws_iam_policy_document.assessment_list.json" in _code()
+
+
+def test_the_list_route_is_an_authorised_get_without_parameters() -> None:
+    assert _route("assessment_list") == {
+        "function": '"assessment_list"',
+        "method": '"GET"',
+        "path": '"/assessments"',
+        "resource_id": "aws_api_gateway_resource.assessments.id",
+        "model": "null",
+        "path_parameters": "[]",
+    }
+    # Every route goes through the one method resource, which carries the authorizer and the
+    # validator (test_every_method_requires_authorization_and_validation).
+    methods = dict(_resources("aws_api_gateway_method"))
+    assert set(methods) == {"api", "options"}
+    assert re.search(r"for_each\s*=\s*local\.api_routes", methods["api"])
+    assert re.search(r"authorizer_id\s*=\s*aws_api_gateway_authorizer\.cognito\.id", methods["api"])
+    # Stage throttling covers every method.
+    settings = _resources("aws_api_gateway_method_settings")[0][1]
+    assert re.search(r'method_path\s*=\s*"\*/\*"', settings)
+
+
+def test_the_list_resource_answers_a_cors_preflight_for_get_only() -> None:
+    assert (
+        "assessments = { resource_id = aws_api_gateway_resource.assessments.id "
+        'methods = "GET,OPTIONS" }'
+    ) in re.sub(r"\s+", " ", _code())
+
+
+def test_the_deployment_trigger_covers_the_list_route() -> None:
+    body = _resources("aws_api_gateway_deployment")[0][1]
+    triggers = body[body.index("triggers") :]
+    assert "aws_api_gateway_resource.assessments," in triggers
+    # Loops over the whole for_each resources, so a new route or preflight cannot be missed.
+    for collection in (
+        "aws_api_gateway_method.api",
+        "aws_api_gateway_integration.api",
+        "aws_api_gateway_method.options",
+        "aws_api_gateway_integration.options",
+        "aws_api_gateway_method_response.options",
+        "aws_api_gateway_integration_response.options",
+    ):
+        assert re.search(rf"for \w in {re.escape(collection)} :", triggers), collection
 
 
 BOUNDARY = INFRA / "bootstrap" / "boundary.tf"
