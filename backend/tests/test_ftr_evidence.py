@@ -41,8 +41,8 @@ BARE_TEST = re.compile(r"^test_[a-z0-9_]+$")
 HUMAN_EVIDENCE_CONTROLS = 12
 STATUS_COUNTS = {
     "Met": 49,
-    "Partially met": 22,
-    "Gap": 14,
+    "Partially met": 23,
+    "Gap": 13,
     "Needs human evidence": HUMAN_EVIDENCE_CONTROLS,
     "Not applicable": 1,
 }
