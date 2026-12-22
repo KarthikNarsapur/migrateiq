@@ -7,7 +7,7 @@
   the runbook tells the operator to create it locally instead. The needles are assembled from
   fragments so that this file does not contain the string either.
 
-Standard library only.
+Imports only the pure core modules, to compute the sample's figures.
 """
 
 from __future__ import annotations

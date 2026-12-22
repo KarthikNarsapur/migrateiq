@@ -47,10 +47,11 @@ result object (same prefix, same lifecycle).
   dead-letter handling. A crash leaves the item `QUEUED` and redelivery repeats it. A download
   has no rendering to time out under the API's 29 second limit.
 - Cost and performance: rendered once per assessment, not on every download. A 5,000-server PDF
-  is about 2.2 MB (the CSV about 1 MB). Building both takes about 0.4 seconds for typical
-  names and about 1.6 seconds for the worst case (5,000 rows of 256-character wide names and
-  operating systems) on a developer machine; a test bounds the worst case at 6 seconds. Truncating
-  text to its column is a single pass over the characters.
+  is about 2.2 MB (the CSV about 1 MB). Building both takes about 0.5 seconds for typical
+  names and about 4 seconds for the worst case (5,000 rows of 256-character names and operating
+  systems) on a developer machine; tests bound the worst cases. In the PDF, server names wrap to
+  two lines and operating systems to three, and what is left is cut with "..."; the CSV has up to
+  256 characters of each. Wrapping measures each character a fixed number of times.
 
 The cost: assessments completed before this change have no report keys. None exist in a
 deployment (nothing can complete there until the AWS Price List snapshot is in place), so a

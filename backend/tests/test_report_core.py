@@ -16,8 +16,10 @@ from migrateiq.core import inventory
 from migrateiq.core.pricing import JsonPricingProvider
 from migrateiq.core.report import (
     CSV_CONTENT_TYPE,
+    DISCLAIMER,
     FORMULA_TRIGGERS,
     MAX_REPORT_SERVERS,
+    MAX_TEXT_LENGTH,
     NOTE_TEXT,
     PDF_CONTENT_TYPE,
     ReportDataError,
@@ -348,8 +350,10 @@ class TestSavingsPlanUnavailable:
         flat = "".join(cell for row in cells for cell in row)
         for figure in ("777.77", "222.23", "22.22", "2666.76", "123.45", "322.65"):
             assert figure not in flat
-        header = next(row for row in cells if "1-year Savings Plan monthly" in row)
-        column = header.index("1-year Savings Plan monthly")
+        header = next(
+            row for row in cells if "1-year Savings Plan monthly (storage included)" in row
+        )
+        column = header.index("1-year Savings Plan monthly (storage included)")
         rows = [row for row in cells if row[:1] in (["s0"], ["s1"])]
         assert rows and all(row[column] == "Not available" for row in rows)
 
@@ -443,7 +447,8 @@ class TestPdfInjection:
         name = "W" * 200
         data = build_pdf(document([server_doc(name)]), generated_at=GENERATED_AT)
         shown = [t for t in pdf_text(data) if t.startswith("WW")]
-        assert shown and all(t.endswith("...") and len(t) < 30 for t in shown)
+        assert len(shown) == 2 and all(len(t) < 30 for t in shown)  # two lines, the last one cut
+        assert shown[1].endswith("...")
 
     def test_title_in_the_info_dictionary_is_escaped(self) -> None:
         data = build_pdf(document(), generated_at=GENERATED_AT)
@@ -688,3 +693,76 @@ class TestStreamLayout:
         data = build_pdf(document(), generated_at=GENERATED_AT)
         for stream in pdf_streams(data):  # pdf_streams checks body == stream + b"\nendstream"
             assert not stream.endswith(b"\n")
+
+
+class TestNothingIsCutOff:
+    """Our own words reach the reader whole, in both formats (seen cut off on dev, 2026-12-22)."""
+
+    @pytest.fixture
+    def doc(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+        doc = _real_document(make_presentable(monkeypatch))
+        doc["servers"][0]["os"] = "Red Hat Enterprise Linux 8 (64-bit)"
+        doc["servers"][0]["notes"] = list(NOTE_TEXT)
+        doc["tco"]["savings_plan_available"] = False
+        assert max(len(a["text"]) for a in doc["assumptions"]) > MAX_TEXT_LENGTH
+        return doc
+
+    def test_csv(self, doc: dict[str, Any]) -> None:
+        cells = csv_cells(build_csv(doc, generated_at=GENERATED_AT))
+        shown = {cell for row in cells for cell in row}
+        for assumption in doc["assumptions"]:
+            assert assumption["text"] in shown
+        assert DISCLAIMER in shown
+        assert "; ".join(NOTE_TEXT.values()) in shown
+
+    def test_pdf(self, doc: dict[str, Any]) -> None:
+        runs = pdf_text(build_pdf(doc, generated_at=GENERATED_AT))
+        assert [run for run in runs if run.endswith("...")] == []
+        text = " ".join(" ".join(runs).split())
+        for words in (*(a["text"] for a in doc["assumptions"]), DISCLAIMER, *NOTE_TEXT.values()):
+            assert words in text
+        for title in ("vCPU", "Mem GiB", "On-Demand/mo", "1-yr SP/mo"):
+            assert title in runs
+
+    def test_inventory_text_is_still_bounded(self) -> None:
+        cells = csv_cells(build_csv(document([server_doc("n" * 900)]), generated_at=GENERATED_AT))
+        assert _server_row(cells)["Server"] == "n" * MAX_TEXT_LENGTH
+
+    def test_a_wrapped_row_at_the_end_of_a_page_stays_whole(self) -> None:
+        long = "Microsoft Windows Server 2019 Datacenter (64-bit)"
+        servers = [server_doc(f"srv-{n:03d}", os=long) for n in range(120)]
+        data = build_pdf(document(servers), generated_at=GENERATED_AT)
+        assert len(pdf_streams(data)) > 2
+        for stream in pdf_streams(data):
+            heights = [float(m) for m in re.findall(rb" ([0-9.]+) Td ", stream)]
+            assert min(heights) >= 40
+            body = [h for h in heights if h != 40]
+            assert min(body) >= 64 - 5
+            assert stream.count(b"(Microsoft Windows") == stream.count(b"(srv-")
+            assert stream.count(b"(\\(64-bit\\)") == stream.count(b"(srv-")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Microsoft Windows Server 2016 or later (64-bit)",
+            "Microsoft Windows Server 2019 Datacenter (64-bit)",
+            "Red Hat Enterprise Linux 8 (64-bit)",
+            "SUSE Linux Enterprise 15 (64-bit)",
+        ],
+    )
+    def test_common_operating_systems_are_whole(self, name: str) -> None:
+        runs = pdf_text(build_pdf(document([server_doc(os=name)]), generated_at=GENERATED_AT))
+        assert name in " ".join(runs)
+        assert not any(run.endswith("...") for run in runs)
+
+    def test_names_that_differ_late_can_be_told_apart(self) -> None:
+        names = [f"prod-app-server-mumbai-{n:02d}.corp" for n in (1, 2)]
+        servers = [server_doc(name) for name in names]
+        text = "".join(pdf_text(build_pdf(document(servers), generated_at=GENERATED_AT)))
+        assert all(name in text for name in names)
+
+    def test_wrapping_does_not_depend_on_the_spacing(self) -> None:
+        servers = [server_doc("i " * 128, os="i " * 128) for _ in range(MAX_REPORT_SERVERS)]
+        start = time.perf_counter()
+        build_reports(document(servers), generated_at=GENERATED_AT)
+        assert time.perf_counter() - start < 15  # 240 s is the worker's budget
