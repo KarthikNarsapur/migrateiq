@@ -27,7 +27,10 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
 
 - AWS gives the real cost per service, not per resource. The estimate at the target is the real cost times the ratio
   of the two list prices, for each service and source Region. **It is always an estimate.** It assumes the
-  same discounts at the target, so read it together with the list of commitments.
+  same discounts at the target. If a server or database commitment stays behind, or was not read, the estimate carries a
+  note, and a page must show the two together.
+- There is no estimate when too little has both prices, when something without a price has no known size, or when the
+  real cost is far from the list prices of the same things. The reason is given.
 - Only usage that we price is carried over: server hours, disk size and performance, database hours and storage, and
   S3 storage. All other cost, also inside EC2, RDS and S3, is listed as not analysed.
 - Real cost + not analysed + Regions that stay = the total of the bill. Nothing is dropped.
@@ -44,6 +47,8 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
   without a local disk if today's type has one. GPU, storage-optimised and Mac types get no
   alternative. Processor generation, network speed and disk speed are not
   compared, so it can be an older and slower type.
+- **The engine version is not checked.** The price list does not say which versions a class runs, so every database
+  alternative has a note. An old version may need an upgrade first.
 - Disk types and storage classes get no alternative.
 
 **Data and one-time cost**
@@ -67,7 +72,9 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
 |---|---|---|
 | `HOURS_PER_MONTH` | 730 | Shared with the migration assessment |
 | `DAYS_PER_MONTH` | 730 / 24 = 30.42 | The same month, for running both sides |
-| `MIN_PRICED_SHARE` | 0.8 | The rest is taken to follow the same ratio. If that is wrong by a quarter for the missing fifth, the estimate is wrong by 5%. It is the smaller of two shares: by number (servers, databases) or GB (disks, buckets), and by list price |
+| `MIN_PRICED_SHARE` | 0.8 | The rest is taken to follow the same ratio. If that is wrong by a quarter for the missing fifth, the estimate is wrong by 5%. It is the smallest of the shares by vCPU, by GB and by list price |
+| `MAX_REAL_TO_LIST` | 1 / 0.8 = 1.25 | Above it, more than a fifth of the real cost comes from something else, such as servers that are gone |
+| `MIN_REAL_TO_LIST` | 0.2 | Below it, no discount explains the difference (AWS's largest Savings Plan discount is 72%): most did not run last month |
 | `MAX_BOTH_SIDES_DAYS` | 365 | A limit for the input |
 | `GP3_IOPS`, `GP3_MIBPS` | 3,000 and 125 | Included in every EBS gp3 volume |
 | `BYTES_PER_GB` | 2^30 | AWS bills storage and transfer in this unit |
@@ -77,8 +84,10 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
 - Not priced: Spot, dedicated servers, images with SQL Server and similar, Aurora Serverless hours, RDS `gp3` performance
   above 3,000 IOPS or 125 MiB/s, and requests to magnetic disks and Aurora Standard. The item or its note says so.
 - The inventory is of today and the bill is of last month. A server that was stopped or deleted since then is in the bill only.
-- A bucket without a reported size is usually empty, but it can be too new to be measured. It does not lower the
-  priced share. A bucket without its Region is in no total, and stops the estimate for S3.
+- A bucket without a reported size is usually empty, but it can be too new to be measured. It does not stop the
+  estimate, unless AWS counts objects in it. A bucket without its Region is in no total, and stops the estimate for S3.
+- Commitments shared from another account of the organisation are not in the file, so their discount gives no note.
+- An Aurora instance whose cluster is not in the file has a price for its hours, and a note that its storage has none.
 - The price of a bucket is None if one of its storage classes has no price.
 - `customer_presentable` checks the source of the prices. Their age is checked when they are loaded.
 

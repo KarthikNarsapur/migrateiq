@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from enum import StrEnum
@@ -30,7 +30,14 @@ from migrateiq.core.aws_inventory import (
 )
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.core.regions import REGION_NAMES
-from migrateiq.core.service_prices import S3_USAGE, Deployment, ServicePrices, Size, TieredPrice
+from migrateiq.core.service_prices import (
+    S3_USAGE,
+    Deployment,
+    ServicePrices,
+    Size,
+    TieredPrice,
+    _database_key,
+)
 from migrateiq.core.sizing import HOURS_PER_MONTH, PREVIOUS_GENERATION_FAMILIES
 
 # 30.42 days: the same month as the monthly prices.
@@ -40,6 +47,11 @@ MAX_BOTH_SIDES_DAYS: Final = 365
 # share of it has both prices. The rest is taken to follow the same ratio: if that is wrong by a
 # quarter for the missing fifth, the estimate is wrong by 5%.
 MIN_PRICED_SHARE: Final = Decimal("0.8")
+# The real cost must also fit the list prices of the same things for a whole month. Above 1 / 0.8,
+# more than a fifth of it comes from something else, such as servers that are gone. Below 0.2, no
+# discount explains it (AWS's largest Savings Plan discount is 72%): most did not run last month.
+MAX_REAL_TO_LIST: Final = 1 / MIN_PRICED_SHARE
+MIN_REAL_TO_LIST: Final = Decimal("0.2")
 BYTES_PER_GB: Final = 2**30
 # What an EBS gp3 volume includes. An RDS gp3 volume never includes less.
 GP3_IOPS: Final = 3000
@@ -100,6 +112,7 @@ class Note(StrEnum):
     PRICED_WITH_CLUSTER = "priced_with_cluster"
     REQUESTS_NOT_INCLUDED = "requests_not_included"
     PERFORMANCE_NOT_INCLUDED = "performance_not_included"
+    CLUSTER_NOT_IN_FILE = "cluster_not_in_file"  # Aurora: the storage is in no price
 
 
 class BlockerKind(StrEnum):
@@ -110,6 +123,21 @@ class BlockerKind(StrEnum):
     STORAGE_CLASS = "storage_class"
 
 
+class BlockerNote(StrEnum):
+    # The price list does not say which engine versions a class runs. An old one may need an
+    # upgrade first.
+    ENGINE_VERSION_NOT_CHECKED = "engine_version_not_checked"
+
+
+class EstimateNote(StrEnum):
+    """A warning that must be shown with the estimate."""
+
+    # Today's real cost can be lower because of a commitment that stays behind. The estimate then
+    # still has that discount, and is too low.
+    DISCOUNT_MAY_NOT_MOVE = "discount_may_not_move"
+    COMMITMENTS_UNREAD = "commitments_unread"  # there may be such a commitment
+
+
 class EstimateGap(StrEnum):
     """Why the real cost of a service is not carried over to the target."""
 
@@ -117,7 +145,9 @@ class EstimateGap(StrEnum):
     PART_UNREAD = "part_unread"
     NO_REAL_COST = "no_real_cost"
     NOTHING_TO_COMPARE = "nothing_to_compare"
+    SIZE_UNKNOWN = "size_unknown"  # something without a price can be of any size
     SHARE_TOO_SMALL = "share_too_small"
+    BILL_FAR_FROM_LIST = "bill_far_from_list"
 
 
 class TransferStatus(StrEnum):
@@ -165,6 +195,14 @@ class MoveItem:
 
 
 @dataclass(frozen=True, slots=True)
+class Estimate:
+    """The amount and its warnings are one value, so that neither is shown alone."""
+
+    amount: Decimal
+    notes: tuple[EstimateNote, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ServiceTotal:
     """One service in one source Region."""
 
@@ -177,9 +215,8 @@ class ServiceTotal:
     not_compared: int
     # From the bill, for the usage that the items above stand for. None without a bill.
     real_today: Decimal | None
-    # An ESTIMATE: `real_today` times the ratio of the list prices. It assumes the same discounts
-    # at the target, which commitments that do not move will not give.
-    estimated_target: Decimal | None
+    # `real_today` times the ratio of the list prices. It assumes the same discounts at the target.
+    estimated_target: Estimate | None
     priced_share: Decimal | None
     estimate_gap: EstimateGap | None
 
@@ -212,6 +249,7 @@ class Blocker:
     detail: str  # operating system code, or engine and deployment
     resources: tuple[str, ...]
     alternative: str | None
+    notes: tuple[BlockerNote, ...]  # about the alternative
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,22 +360,34 @@ class _Market:
         self.prices = prices
         gaps = prices.coverage_gaps()
         self._unlisted = {item for item, reason in gaps if reason == _NOT_LISTED}
-        # "ec2 m5.large", "databases db.m7i.large": sold, but without a usable price for all of it.
-        self._unclear = {
-            tuple(item.split(" ")[:2]) for item, reason in gaps if not reason.startswith(_HARMLESS)
-        }
+        # What is sold without a usable price, by "ec2 m5.large" or "databases db.m7i.large". The
+        # value is what the gap is about: an operation code, with or without a deployment, or
+        # nothing for all of it.
+        self._unclear: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for item, reason in gaps:
+            if not reason.startswith(_HARMLESS) and item.count(" "):
+                group, name, *rest = item.split(" ", 2)
+                about = "".join(rest)
+                self._unclear[group, name].append("" if about == "on demand" else about)
 
     def lacks_unit(self, label: str) -> bool:
         """AWS's price list for the Region does not have the item at all."""
         return label in self._unlisted
 
-    def unclear(self, group: str, name: str) -> bool:
+    def names(self, group: str, name: str) -> bool:
+        """A gap says that it is sold, in some form."""
         return (group, name) in self._unclear
+
+    def unclear(self, group: str, name: str, key: str) -> bool:
+        """A gap is about this operation, such as "RunInstances" or "0002 single"."""
+        found = self._unclear.get((group, name), ())
+        return any(not about or f"{key} ".startswith(f"{about} ") for about in found)
 
 
 def _not_sold(
     group: str,
     name: str,
+    key: str,
     source: _Market,
     target: _Market,
     prices: tuple[Decimal | None, Decimal | None],
@@ -349,12 +399,14 @@ def _not_sold(
     price the builder left out.
     """
     today, at_target = prices
-    if at_target is not None or target.unclear(group, name):
+    if at_target is not None or target.unclear(group, name, key):
         return False
     if today is not None:
         return True
-    known = size(source.prices) is not None or source.unclear(group, name)
-    return known and size(target.prices) is None
+    # Only the whole type or class can be compared.
+    if size(target.prices) is not None or target.names(group, name):
+        return False
+    return size(source.prices) is not None or source.names(group, name)
 
 
 # ---------------------------------------------------------------------------
@@ -477,9 +529,11 @@ class _Raw:
     target: Decimal | None
     reasons: tuple[Reason, ...] = ()
     notes: tuple[Note, ...] = ()
-    # For the priced share: servers count one each, disks and buckets their GB. Zero for what has
-    # nothing to pay and for what the bill shows under a usage that is not analysed.
-    weight: Decimal = Decimal(1)
+    # For the priced share. Zero for what has nothing to pay and for what the bill shows under a
+    # usage that is not analysed.
+    vcpu: int = 0
+    gb: Decimal = Decimal(0)
+    unknown: bool = False  # part of it has no price and no known size
 
     def rounded(self) -> MoveItem:
         return MoveItem(
@@ -504,6 +558,10 @@ def _gb(size_bytes: int) -> Decimal:
     return Decimal(size_bytes) / BYTES_PER_GB
 
 
+# Servers behind one database price.
+_SERVERS: Final = {Deployment.MULTI_AZ: 2, Deployment.CLUSTER: 3}
+
+
 def _is_aurora(database: Database) -> bool:
     return database.engine.startswith("aurora")
 
@@ -522,7 +580,8 @@ class _Estate:
         resource: AwsServer | Disk | Database,
         parts: Iterable[_Part],
         notes: tuple[Note, ...] = (),
-        weight: Decimal = Decimal(1),
+        vcpu: int | None = 0,
+        gb: Decimal = Decimal(0),
     ) -> _Raw:
         parts = tuple(parts)
         cluster = isinstance(resource, Database) and resource.kind == "cluster"
@@ -538,11 +597,18 @@ class _Estate:
             target,
             _why(parts),
             notes,
-            weight,
+            vcpu or 0,
+            gb,
+            vcpu is None and (today is None or target is None),
         )
 
     def _unpriced(
-        self, service: Service, resource: AwsServer | Disk | Database, reason: Reason, weight: int
+        self,
+        service: Service,
+        resource: AwsServer | Disk | Database,
+        reason: Reason,
+        gb: int = 0,
+        unknown: bool = False,
     ) -> _Raw:
         cluster = isinstance(resource, Database) and resource.kind == "cluster"
         return _Raw(
@@ -553,7 +619,8 @@ class _Estate:
             None,
             None,
             (reason,),
-            weight=Decimal(weight),
+            gb=Decimal(gb),
+            unknown=unknown,
         )
 
     def _remember(self, resource: str, parts: Iterable[_Part]) -> None:
@@ -580,7 +647,7 @@ class _Estate:
 
     def server(self, server: AwsServer) -> _Raw:
         if server.state == "shutting-down":
-            return self._item(Service.SERVERS, server, (), (Note.DELETED,), Decimal(0))
+            return self._item(Service.SERVERS, server, (), (Note.DELETED,))
         source = self._sources[server.region]
 
         def hourly(market: _Market) -> Decimal | None:
@@ -588,7 +655,13 @@ class _Estate:
 
         prices = hourly(source), hourly(self._target)
         gone = _not_sold(
-            "ec2", server.type, source, self._target, prices, lambda p: p.ec2_size(server.type)
+            "ec2",
+            server.type,
+            server.operation,
+            source,
+            self._target,
+            prices,
+            lambda p: p.ec2_size(server.type),
         )
         thing = _Thing(BlockerKind.SERVER_TYPE, server.region, server.type, server.operation)
         part = _Part(*(p and p * HOURS_PER_MONTH for p in prices), thing if gone else None)
@@ -600,13 +673,14 @@ class _Estate:
         if server.state in {"stopping", "stopped"} or reason:
             self._remember(server.id, (part,))  # it cannot start at the target either
             if reason:
-                return self._unpriced(Service.SERVERS, server, reason, 0)
-            return self._item(Service.SERVERS, server, (), (Note.STOPPED,), Decimal(0))
-        return self._item(Service.SERVERS, server, (part,))
+                return self._unpriced(Service.SERVERS, server, reason)
+            return self._item(Service.SERVERS, server, (), (Note.STOPPED,))
+        size = source.prices.ec2_size(server.type)
+        return self._item(Service.SERVERS, server, (part,), vcpu=size.vcpu if size else None)
 
     def disk(self, disk: Disk) -> _Raw:
         if disk.state in {"deleting", "deleted"}:
-            return self._item(Service.DISKS, disk, (), (Note.DELETED,), Decimal(0))
+            return self._item(Service.DISKS, disk, (), (Note.DELETED,))
         wanted = {f"{disk.type}_gb_month": disk.size_gib}
         if disk.type == "gp3":
             if disk.iops is None or disk.throughput_mibps is None:
@@ -624,7 +698,7 @@ class _Estate:
             if quantity
         ]
         notes = (Note.REQUESTS_NOT_INCLUDED,) if disk.type == "standard" else ()
-        return self._item(Service.DISKS, disk, parts, notes, Decimal(disk.size_gib))
+        return self._item(Service.DISKS, disk, parts, notes, gb=Decimal(disk.size_gib))
 
     # -- Databases ----------------------------------------------------------
 
@@ -635,7 +709,9 @@ class _Estate:
         optimized = {
             (d.region, d.id if d.kind == "cluster" else d.cluster_id)
             for d in databases
-            if _is_aurora(d) and d.storage_type == "aurora-iopt1"
+            if _is_aurora(d)
+            and d.storage_type == "aurora-iopt1"
+            and (d.kind == "cluster" or d.cluster_id is not None)
         }
         return [self._database(d, clusters, optimized) for d in databases]
 
@@ -648,11 +724,11 @@ class _Estate:
         kind = Service.DATABASES
         aurora, whole = _is_aurora(database), database.kind == "cluster"
         if database.status == "deleting":
-            return self._item(kind, database, (), (Note.DELETED,), Decimal(0))
+            return self._item(kind, database, (), (Note.DELETED,))
         if not aurora and database.cluster_id is not None:
             if (database.region, database.cluster_id) not in clusters:
-                return self._unpriced(kind, database, Reason.CLUSTER_NOT_IN_FILE, 1)
-            return self._item(kind, database, (), (Note.PRICED_WITH_CLUSTER,), Decimal(0))
+                return self._unpriced(kind, database, Reason.CLUSTER_NOT_IN_FILE, unknown=True)
+            return self._item(kind, database, (), (Note.PRICED_WITH_CLUSTER,))
         if aurora:
             own = database.id if whole else database.cluster_id
             deployment = (
@@ -667,10 +743,12 @@ class _Estate:
 
         parts: list[_Part] = []
         notes: list[Note] = []
+        vcpu: int | None = 0
+        gb = Decimal(0)
         if database.class_name == "db.serverless":
-            return self._unpriced(kind, database, Reason.SERVERLESS, 0)
+            return self._unpriced(kind, database, Reason.SERVERLESS)
         if database.class_name is None and not aurora:
-            return self._unpriced(kind, database, Reason.SIZE_UNKNOWN, 1)
+            return self._unpriced(kind, database, Reason.SIZE_UNKNOWN, unknown=True)
         if database.class_name is not None and not (aurora and whole):
             hours = self._database_hours(database, database.class_name, deployment)
             if database.status == "stopped":
@@ -678,20 +756,26 @@ class _Estate:
                 notes.append(Note.STOPPED)
             else:
                 parts.append(hours)
+                size = self._sources[database.region].prices.database_size(database.class_name)
+                vcpu = size.vcpu * _SERVERS.get(deployment, 1) if size and size.vcpu else None
         if whole or not aurora:  # an Aurora instance has no storage of its own
             storage = self._database_storage(database, deployment)
             if storage is None:
                 self._remember(database.id, parts)
-                return self._unpriced(kind, database, Reason.SIZE_UNKNOWN, 1)
+                return self._unpriced(kind, database, Reason.SIZE_UNKNOWN, unknown=True)
             parts += storage
+            gb = Decimal(str(database.storage_gib))
             if aurora and deployment is not Deployment.IO_OPTIMIZED:
                 notes.append(Note.REQUESTS_NOT_INCLUDED)
             elif database.storage_type == "gp3" and (
                 (database.iops or 0) > GP3_IOPS or (database.throughput_mibps or 0) > GP3_MIBPS
             ):
                 notes.append(Note.PERFORMANCE_NOT_INCLUDED)
-        weight = Decimal(1 if parts else 0)
-        return self._item(kind, database, parts, tuple(notes), weight)
+        orphan = aurora and not whole and (database.region, database.cluster_id) not in clusters
+        if orphan:
+            notes.append(Note.CLUSTER_NOT_IN_FILE)
+        item = self._item(kind, database, parts, tuple(notes), vcpu, gb)
+        return replace(item, unknown=True) if orphan else item
 
     def _database_hours(self, database: Database, name: str, deployment: Deployment) -> _Part:
         source = self._sources[database.region]
@@ -703,7 +787,14 @@ class _Estate:
 
         prices = hourly(source), hourly(self._target)
         gone = _not_sold(
-            "databases", name, source, self._target, prices, lambda p: p.database_size(name)
+            "databases",
+            name,
+            # The operation code is private to the price module, which has no other use for it.
+            _database_key(database.engine, database.licence, deployment) or "",
+            source,
+            self._target,
+            prices,
+            lambda p: p.database_size(name),
         )
         thing = _Thing(
             BlockerKind.DATABASE_CLASS,
@@ -802,7 +893,9 @@ class _Estate:
                     None if unknown else _sum(part.target for part in parts),
                     (Reason.SIZE_UNKNOWN,) if unknown else _why(parts),
                     () if unknown or parts else (Note.EMPTY,),
-                    _gb(sum(one.size_bytes for one in bucket.storage)),
+                    gb=_gb(sum(one.size_bytes for one in bucket.storage)),
+                    # Without a count of objects either, it is most likely empty.
+                    unknown=unknown and bucket.objects is not None,
                 )
             )
         return found
@@ -844,7 +937,17 @@ class _Estate:
             found[key] |= resources
         order = list(BlockerKind)
         return tuple(
-            Blocker(kind, region, name, detail, tuple(sorted(resources)), other)
+            Blocker(
+                kind,
+                region,
+                name,
+                detail,
+                tuple(sorted(resources)),
+                other,
+                (BlockerNote.ENGINE_VERSION_NOT_CHECKED,)
+                if other and kind is BlockerKind.DATABASE_CLASS
+                else (),
+            )
             for (kind, region, name, detail, other), resources in sorted(
                 found.items(), key=lambda f: (order.index(f[0][0]), *f[0][1:4], f[0][4] or "")
             )
@@ -998,18 +1101,20 @@ def _service_total(
     items: list[_Raw],
     real: Decimal | None,
     unread: bool,
+    notes: tuple[EstimateNote, ...],
 ) -> ServiceTotal:
     both = [i for i in items if i.today is not None and i.target is not None]
     today = sum((i.today or Decimal(0) for i in both), Decimal(0))
     target = sum((i.target or Decimal(0) for i in both), Decimal(0))
 
-    # The smaller of two shares. The first sees what has no price at all, the second one
-    # expensive item among many cheap ones.
-    share = None
-    weight = sum((i.weight for i in items), Decimal(0))
+    # The smallest of three shares: vCPU, GB, and the list price where there is one today.
     known = sum((i.today or Decimal(0) for i in items), Decimal(0))
-    if weight and known:
-        share = min(sum((i.weight for i in both), Decimal(0)) / weight, today / known)
+    shares = [
+        (Decimal(sum(i.vcpu for i in both)), sum(i.vcpu for i in items)),
+        (sum((i.gb for i in both), Decimal(0)), sum((i.gb for i in items), Decimal(0))),
+        (today, known),
+    ]
+    share = min((part / whole for part, whole in shares if whole), default=None)
 
     gap = None
     if real is None:
@@ -1020,8 +1125,12 @@ def _service_total(
         gap = EstimateGap.NO_REAL_COST
     elif not today:
         gap = EstimateGap.NOTHING_TO_COMPARE
+    elif any(i.unknown for i in items):
+        gap = EstimateGap.SIZE_UNKNOWN
     elif share is None or share < MIN_PRICED_SHARE:
         gap = EstimateGap.SHARE_TOO_SMALL
+    elif not MIN_REAL_TO_LIST <= real / today <= MAX_REAL_TO_LIST:
+        gap = EstimateGap.BILL_FAR_FROM_LIST
     return ServiceTotal(
         service=service,
         region=region,
@@ -1030,7 +1139,9 @@ def _service_total(
         compared=len(both),
         not_compared=len(items) - len(both),
         real_today=None if real is None else _cents(real),
-        estimated_target=None if gap or real is None else _cents(real * target / today),
+        estimated_target=None
+        if gap or real is None
+        else Estimate(_cents(real * target / today), notes),
         priced_share=None if share is None else share.quantize(_SHARE, rounding=ROUND_HALF_UP),
         estimate_gap=gap,
     )
@@ -1068,6 +1179,35 @@ def _affected(commitments: Iterable[Commitment], to: MoveChoices) -> tuple[Affec
             ),
         )
     )
+
+
+def _discounts(commitment: Commitment) -> set[Service]:
+    """What the commitment can make cheaper. An unknown plan can be about anything."""
+    if commitment.kind == "reserved_server":
+        return {Service.SERVERS}
+    if commitment.kind == "reserved_database":
+        return {Service.DATABASES}
+    plans = {
+        "Compute": {Service.SERVERS},
+        "EC2Instance": {Service.SERVERS},
+        "Database": {Service.DATABASES},
+        "SageMaker": set(),
+    }
+    return plans.get(commitment.description, {Service.SERVERS, Service.DATABASES})
+
+
+def _estimate_notes(
+    service: Service, region: str, affected: Iterable[AffectedCommitment], unread: bool
+) -> tuple[EstimateNote, ...]:
+    notes = []
+    if any(
+        service in _discounts(a.commitment) and a.commitment.region in {None, region}
+        for a in affected
+    ):
+        notes.append(EstimateNote.DISCOUNT_MAY_NOT_MOVE)
+    if unread and service in {Service.SERVERS, Service.DATABASES}:
+        notes.append(EstimateNote.COMMITMENTS_UNREAD)
+    return tuple(notes)
 
 
 # ---------------------------------------------------------------------------
@@ -1133,6 +1273,7 @@ def _plan(
     rows: dict[tuple[Service, str], list[_Raw]] = defaultdict(list)
     for item in raw:
         rows[item.service, item.region].append(item)
+    affected = _affected(inventory.commitments, choices)
     services = tuple(
         _service_total(
             service,
@@ -1142,6 +1283,7 @@ def _plan(
             # A bucket without its Region can be in any of them, and be the largest one.
             service in unread.get(region, ())
             or (service is Service.BUCKETS and bool(lost_buckets)),
+            _estimate_notes(service, region, affected, "commitments" in unread.get(region, ())),
         )
         for service in Service
         for region in sources
@@ -1169,7 +1311,7 @@ def _plan(
             cost=_cents(overlap) if at_target or not raw or not days else None,
             not_priced=len(raw) - len(at_target),
         ),
-        commitments=_affected(inventory.commitments, choices),
+        commitments=affected,
         gaps=Gaps(
             unread=unread,
             bill_status=inventory.cost.status,

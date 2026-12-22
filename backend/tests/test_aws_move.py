@@ -32,11 +32,16 @@ from migrateiq.core.aws_inventory import (
 )
 from migrateiq.core.aws_move import (
     MAX_BOTH_SIDES_DAYS,
+    MAX_REAL_TO_LIST,
     MIN_PRICED_SHARE,
+    MIN_REAL_TO_LIST,
     AffectedCommitment,
     Blocker,
     BlockerKind,
+    BlockerNote,
+    Estimate,
     EstimateGap,
+    EstimateNote,
     MoveChoices,
     MoveItem,
     MovePlan,
@@ -54,6 +59,7 @@ from migrateiq.core.service_prices import (
     DATABASE_COLUMNS,
     EC2_COLUMNS,
     S3_USAGE,
+    Deployment,
     ServicePrices,
     load_service_prices,
     parse_service_prices,
@@ -374,6 +380,10 @@ def target_file(*path: str, gap: str | None = None) -> dict[str, ServicePrices]:
     return PRICES | {SINGAPORE: parsed(without(document(SINGAPORE, 2), *path, gap=gap))}
 
 
+def amount(row: ServiceTotal) -> Decimal | None:
+    return row.estimated_target.amount if row.estimated_target else None
+
+
 OTHER_ACCOUNT = choices(target_region=MUMBAI, same_account=False)
 
 
@@ -556,6 +566,22 @@ def test_aurora_io_optimized_has_its_own_prices_and_no_request_charge() -> None:
     assert (found["main", True].today, found["main", True].notes) == (D("50.00"), ())
 
 
+def test_an_aurora_instance_can_say_it_is_io_optimized_itself() -> None:
+    found = by_id(move(databases=(cluster(), member("a", storage_type="aurora-iopt1"))))
+    assert found["a", False].today == D("109.50")
+    # Two instances without a cluster have nothing to do with each other.
+    alone = member("a", cluster_id=None, storage_type="aurora-iopt1")
+    found = by_id(move(databases=(alone, member("b", cluster_id=None))))
+    assert (found["a", False].today, found["b", False].today) == (D("109.50"), D("87.60"))
+
+
+@pytest.mark.parametrize("of", ["gone", None])
+def test_an_aurora_instance_without_its_cluster_says_so(of: str | None) -> None:
+    plan = move(databases=(member("a", cluster_id=of),))
+    assert (only(plan).today, only(plan).notes) == (D("87.60"), (Note.CLUSTER_NOT_IN_FILE,))
+    assert plan.data[0].unknown_sizes == 1
+
+
 def test_aurora_serverless_hours_are_not_guessed() -> None:
     plan = move(databases=(cluster(), member("a", class_name="db.serverless")))
     item = by_id(plan)["a", False]
@@ -695,7 +721,7 @@ ESTATE: dict[str, Any] = {
 def test_the_real_cost_is_carried_over_by_the_ratio_of_list_prices() -> None:
     plan = move(**ESTATE, cost=BILL)
     rows = {r.service: r for r in plan.services}
-    assert {s: (r.real_today, r.estimated_target) for s, r in rows.items()} == {
+    assert {s: (r.real_today, amount(r)) for s, r in rows.items()} == {
         Service.SERVERS: (D("50.00"), D("100.00")),
         Service.DISKS: (D("8.00"), D("16.00")),
         Service.DATABASES: (D("44.00"), D("88.00")),
@@ -740,13 +766,166 @@ def unpriced_servers(count: int) -> tuple[AwsServer, ...]:
 
 def test_too_small_a_priced_share_gives_no_estimate() -> None:
     assert D("0.8") == MIN_PRICED_SHARE
-    cost = bill(line(COMPUTE, "BoxUsage:m5.large", "50"))
+    cost = bill(line(COMPUTE, "BoxUsage:m5.large", "250"))
     priced = tuple(server(n) for n in range(4))
     row = total(move(servers=priced + unpriced_servers(1), cost=cost), Service.SERVERS)
-    assert (row.priced_share, row.estimated_target) == (D("0.8"), D("100.00"))
+    assert (row.priced_share, amount(row)) == (D("0.8"), D("500.00"))
     row = total(move(servers=priced + unpriced_servers(2), cost=cost), Service.SERVERS)
     assert row.estimated_target is None and row.estimate_gap is EstimateGap.SHARE_TOO_SMALL
-    assert row.real_today == D("50.00")
+    assert row.real_today == D("250.00")
+
+
+def test_the_share_is_measured_by_size_and_not_by_number() -> None:
+    # Nine servers of 2 vCPU with a price, and one of 4 vCPU without: 18 of 22.
+    small = tuple(server(n) for n in range(9))
+    cost = bill(line(COMPUTE, "BoxUsage:m5.large", "700"))
+    large = server(99, type="m7i.xlarge", operation="RunInstances:0006")
+    row = total(move(servers=(*small, large), cost=cost), Service.SERVERS)
+    assert (row.priced_share, row.estimate_gap) == (D("0.8182"), None)
+    two = (*small, large, replace(large, id=server(98).id))
+    row = total(move(servers=two, cost=cost), Service.SERVERS)
+    assert (row.priced_share, row.estimate_gap) == (D("0.6923"), EstimateGap.SHARE_TOO_SMALL)
+
+
+def test_the_share_of_databases_counts_every_server_and_the_storage() -> None:
+    cost = bill(line(RDS, "InstanceUsage:db.t3.medium", "300"))
+    priced = tuple(database(f"p{n}") for n in range(4))  # 8 vCPU, 200 GB
+
+    def share(**changes: Any) -> Decimal | None:
+        other = database("other", engine="custom", **changes)
+        plan = move(databases=(*priced, other), cost=cost)
+        return total(plan, Service.DATABASES).priced_share
+
+    assert share(storage_gib=1.0) == D("0.8")  # 8 of 10
+    assert share(storage_gib=1.0, multi_az=True) == D("0.6667")  # 8 of 12
+    assert share(storage_gib=200.0) == D("0.5")  # 200 of 400 GB
+    trio = {"kind": "cluster", "storage_gib": 1.0, "storage_type": "io1", "iops": 1}
+    assert share(**trio) == D("0.5714")  # 8 of 14
+
+
+@pytest.mark.parametrize(
+    ("service", "parts"),
+    [
+        (Service.SERVERS, {"servers": (server(), server(2, type="never.heard"))}),
+        (Service.DATABASES, {"databases": (database(), database("b", class_name="db.no.no"))}),
+        (Service.DATABASES, {"databases": (database(), database("b", storage_gib=None))}),
+        (Service.DATABASES, {"databases": (database(), member("a", "gone"))}),
+        (Service.DATABASES, {"databases": (database(), member("a", "gone", engine="mysql"))}),
+        (Service.BUCKETS, {"buckets": (bucket(), bucket("b", storage=(), objects=5))}),
+    ],
+)
+def test_something_of_unknown_size_stops_the_estimate(
+    service: Service, parts: dict[str, Any]
+) -> None:
+    row = total(move(**parts, cost=BILL), service)
+    assert (row.estimated_target, row.estimate_gap) == (None, EstimateGap.SIZE_UNKNOWN)
+
+
+def test_a_bucket_that_is_probably_empty_does_not_stop_the_estimate() -> None:
+    parts = {"buckets": (bucket(), bucket("new", storage=(), objects=None))}
+    assert total(move(**parts, cost=BILL), Service.BUCKETS).estimate_gap is None
+
+
+@pytest.mark.parametrize(
+    ("real", "gap"),
+    [
+        ("14.59", EstimateGap.BILL_FAR_FROM_LIST),
+        ("14.60", None),  # 73 x 0.2
+        ("91.25", None),  # 73 x 1.25
+        ("91.26", EstimateGap.BILL_FAR_FROM_LIST),
+    ],
+)
+def test_a_bill_far_from_the_list_prices_gives_no_estimate(
+    real: str, gap: EstimateGap | None
+) -> None:
+    assert (D("0.2"), D("1.25")) == (MIN_REAL_TO_LIST, MAX_REAL_TO_LIST)
+    cost = bill(line(COMPUTE, "BoxUsage:m5.large", real))
+    row = total(move(servers=(server(),), cost=cost), Service.SERVERS)
+    assert (row.estimate_gap, row.estimated_target is None) == (gap, gap is not None)
+
+
+def plan_of(description: str) -> Commitment:
+    return commitment(
+        kind="savings_plan", region=None, description=description, hourly_commitment=D(1)
+    )
+
+
+@pytest.mark.parametrize(
+    ("found", "same_account", "warned"),
+    [
+        (commitment(), True, {Service.SERVERS}),
+        (commitment(region=LONDON), True, set()),
+        (commitment(kind="reserved_database"), True, {Service.DATABASES}),
+        (plan_of("EC2Instance"), True, {Service.SERVERS}),
+        (plan_of("Compute"), True, set()),  # it follows the servers
+        (plan_of("Compute"), False, {Service.SERVERS}),
+        (plan_of("Database"), False, {Service.DATABASES}),
+        (plan_of("SageMaker"), False, set()),
+        (plan_of("Future"), False, {Service.SERVERS, Service.DATABASES}),
+    ],
+)
+def test_an_estimate_carries_the_warning_about_a_discount_that_stays_behind(
+    found: Commitment, same_account: bool, warned: set[Service]
+) -> None:
+    to = choices(same_account=same_account)
+    plan = move(**ESTATE, cost=BILL, commitments=(found,), to=to)
+    note = (EstimateNote.DISCOUNT_MAY_NOT_MOVE,)
+    notes = {r.service: r.estimated_target.notes for r in plan.services if r.estimated_target}
+    assert notes == {service: note if service in warned else () for service in Service}
+
+
+def test_an_estimate_says_when_the_commitments_were_not_read() -> None:
+    plan = move(**ESTATE, cost=BILL, regions=(RegionStatus(MUMBAI, ("commitments",)),))
+    unread = (EstimateNote.COMMITMENTS_UNREAD,)
+    assert total(plan, Service.SERVERS).estimated_target == Estimate(D("100.00"), unread)
+    assert total(plan, Service.DATABASES).estimated_target == Estimate(D("88.00"), unread)
+    assert total(plan, Service.DISKS).estimated_target == Estimate(D("16.00"), ())
+
+
+@pytest.mark.parametrize(
+    ("service", "usage", "analysed"),
+    [
+        *(
+            (RDS, usage, True)
+            for usage in (
+                "InstanceUsage:db.t3.medium",
+                "InstanceUsageIOOptimized:db.r6g.large",
+                "Multi-AZUsage:db.t3.medium",
+                "MirrorUsage:db.m5.large",
+                "Multi-AZClusterUsage:db.m5d.large",
+                "RDS:GP2-Storage",
+                "RDS:Multi-AZ-GP3-Storage",
+                "RDS:Mirror-PIOPS-Storage",
+                "RDS:Multi-AZCluster-PIOPS",
+                "RDS:PIOPS-Storage-IO2",
+                "RDS:IO2-PIOPS",
+                "RDS:StorageUsage",
+                "Aurora:StorageUsage",
+                "Aurora:IO-OptimizedStorageUsage",
+            )
+        ),
+        (RDS, "RDS:GP3-PIOPS", False),
+        (RDS, "RDS:GP3-Throughput", False),
+        (RDS, "Aurora:StorageIOUsage", False),
+        (RDS, "Aurora:ServerlessV2Usage", False),
+        (RDS, "UnusedBox:db.t3.medium", False),
+        (EC2_OTHER, "EBS:VolumeUsage", True),
+        (EC2_OTHER, "EBS:VolumeP-IOPS.io2.tier2", True),
+        (EC2_OTHER, "EBS:VolumeP-Throughput.gp3", True),
+        (EC2_OTHER, "EBS:VolumeIOUsage", False),
+        (COMPUTE, "BoxUsage", True),
+        (COMPUTE, "UnusedBox:m5.large", False),
+        ("Amazon S3 Glacier Deep Archive", "TimedStorage-GDA-ByteHrs", True),
+        (S3, "TimedStorage-Future", False),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["", "APS3-", "EU-"])
+def test_which_usage_the_items_stand_for(
+    prefix: str, service: str, usage: str, analysed: bool
+) -> None:
+    plan = move(cost=bill(line(service, prefix + usage, "5")))
+    assert plan.bill is not None
+    assert (len(plan.services), len(plan.bill.not_analysed)) == ((1, 0) if analysed else (0, 1))
 
 
 def test_the_share_also_counts_money_and_not_only_servers() -> None:
@@ -762,7 +941,7 @@ def test_the_share_also_counts_money_and_not_only_servers() -> None:
 def test_what_is_billed_apart_does_not_lower_the_share() -> None:
     servers = (server(), server(2, lifecycle="spot"), server(3, tenancy="host"))
     row = total(move(servers=servers, cost=BILL), Service.SERVERS)
-    assert (row.priced_share, row.estimated_target) == (D(1), D("100.00"))
+    assert (row.priced_share, amount(row)) == (D(1), D("100.00"))
 
 
 @pytest.mark.parametrize(
@@ -800,7 +979,7 @@ def test_a_bucket_without_its_region_stops_the_estimate_for_buckets() -> None:
 
 
 def blocker(**changes: Any) -> Blocker:
-    base = Blocker(BlockerKind.SERVER_TYPE, MUMBAI, "m5.large", "RunInstances", ("i",), None)
+    base = Blocker(BlockerKind.SERVER_TYPE, MUMBAI, "m5.large", "RunInstances", ("i",), None, ())
     return replace(base, **changes)
 
 
@@ -823,6 +1002,8 @@ def test_a_type_the_target_does_not_list_is_a_blocker_with_the_closest_alternati
         ("m5d.large", "2 8 x86_64 yes", None),  # its local disk would be lost
         ("m5.metal", "2 8 x86_64 yes", None),
         ("p5.xlarge", "2 8 x86_64 yes", None),  # its accelerator would be lost
+        ("m1.large", "2 8 x86_64 no", None),  # an old family with a local disk
+        ("r3.large", "2 8 x86_64 yes", None),
         ("m6g.large", "2 8 arm64 yes", "m7g.large"),
         ("m6g.large", "2 8 - yes", None),
         ("m6g.large", "2 - arm64 yes", None),
@@ -836,6 +1017,26 @@ def test_an_alternative_is_never_smaller_or_of_another_kind(
     body["ec2"][kind] = {"RunInstances": ec2_row("0.1"), "size": size}
     plan = move(prices=PRICES | {MUMBAI: parsed(body)}, servers=(server(type=kind),))
     assert [(b.name, b.alternative) for b in plan.blockers] == [(kind, alternative)]
+
+
+@pytest.mark.parametrize(
+    ("other", "size", "chosen"),
+    [
+        ("m6i.large", "2 8 x86_64 yes", True),
+        ("m6i.large", "2 8 x86_64 -", True),
+        ("m6i.large", "2 8 x86_64 no", False),  # AWS calls it a previous generation
+        ("m4.large", "2 8 x86_64 yes", False),  # AWS does not, but it is
+        ("m7i-flex.large", "2 8 x86_64 yes", False),
+        ("m6i.metal", "2 8 x86_64 yes", False),
+        ("m6i.large", "2 7 x86_64 yes", False),
+        ("m6i.large", "1 8 x86_64 yes", False),
+    ],
+)
+def test_which_types_can_be_an_alternative(other: str, size: str, chosen: bool) -> None:
+    body = without(document(SINGAPORE), "ec2", "m5.large")
+    body["ec2"][other] = {"RunInstances": ec2_row("0.01"), "size": size}  # the cheapest
+    plan = move(prices=PRICES | {SINGAPORE: parsed(body)}, servers=(server(),))
+    assert plan.blockers[0].alternative == (other if chosen else "m7i.large")
 
 
 def test_the_alternative_is_sold_with_the_same_operating_system() -> None:
@@ -878,8 +1079,49 @@ def test_a_database_class_is_blocked_for_its_engine_and_deployment() -> None:
             detail="mysql, single",
             resources=("orders",),
             alternative="db.m6i.large",
+            notes=(BlockerNote.ENGINE_VERSION_NOT_CHECKED,),
         ),
     )
+
+
+def test_a_blocker_without_an_alternative_has_no_note() -> None:
+    prices = target_file("databases", "db.t3.medium", "0002 multi")
+    plan = move(prices=prices, databases=(database(multi_az=True),))
+    assert [(b.alternative, b.notes) for b in plan.blockers] == [(None, ())]
+
+
+def sql_server(**changes: Any) -> Database:
+    return database("sql", **{"engine": "sqlserver-se", "licence": "license-included"} | changes)
+
+
+@pytest.mark.parametrize("whole_class", [True, False])
+def test_a_licence_billed_apart_does_not_hide_the_blocker_of_another_engine(
+    whole_class: bool,
+) -> None:
+    body = document(SINGAPORE, 2)
+    without(body, "databases", "db.t3.medium", *(() if whole_class else ("0002 single",)))
+    gap = {"item": "databases db.t3.medium 0012", "reason": "licence is billed separately"}
+    body["coverage_gaps"].append(gap)
+    prices = PRICES | {SINGAPORE: parsed(body)}
+    plan = move(prices=prices, databases=(database(), sql_server()))
+    assert [(b.name, b.resources) for b in plan.blockers] == [("db.t3.medium", ("orders",))]
+    # Another edition without a price today: the class is sold there, so nothing is proved.
+    plan = move(prices=prices, databases=(sql_server(engine="sqlserver-ee"),))
+    assert plan.blockers == ()
+
+
+def test_sql_server_mirrors_have_their_own_storage_price() -> None:
+    label = "mirror gp3_gb_month"
+    source = document(MUMBAI)
+    source["units"]["database"][label] = [["0", "0.2"]]
+    source["databases"]["db.t3.medium"]["0012 multi"] = db_row("0.5")
+    target = document(SINGAPORE)
+    target["databases"]["db.t3.medium"]["0012 multi"] = db_row("0.5")
+    target["coverage_gaps"].append({"item": f"database {label}", "reason": "not in price list"})
+    prices = PRICES | {MUMBAI: parsed(source), SINGAPORE: parsed(target)}
+    plan = move(prices=prices, databases=(sql_server(multi_az=True),))
+    assert only(plan).today == D("375.00")  # 365 + 50 x 0.2
+    assert [b.kind for b in plan.blockers] == [BlockerKind.DATABASE_STORAGE]
 
 
 def test_a_database_class_whose_licence_is_billed_apart_is_not_blocked() -> None:
@@ -1148,6 +1390,18 @@ def estate(seed: int, prices: ServicePrices, size: int) -> dict[str, Any]:
 
 
 BOTH = (MUMBAI, LONDON)
+
+
+def test_a_real_class_that_only_sql_server_has_at_the_target_is_a_blocker() -> None:
+    name, osaka = "db.m7i.12xlarge", "ap-northeast-3"
+    prices = {MUMBAI: committed(MUMBAI), osaka: committed(osaka)}
+    if prices[osaka].database_on_demand(name, "mysql", None, Deployment.SINGLE_AZ):
+        pytest.skip("AWS sells it there now")
+    plan = move(
+        prices=prices, databases=(database(class_name=name),), to=choices(target_region=osaka)
+    )
+    assert only(plan).reasons == (Reason.NOT_OFFERED,)
+    assert [b.name for b in plan.blockers] == [name]
 
 
 @pytest.mark.parametrize("target", [SINGAPORE, "me-central-1"])
