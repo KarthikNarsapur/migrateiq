@@ -10,7 +10,7 @@ vulnerability and [CLAUDE.md](CLAUDE.md) for the engineering rules.
 
 ## Status
 
-Pilot (Phase 0, on-premises to AWS) in development on a single dev account. On
+Pilot (Phase 0, on-premises to AWS) closed 2026-12-22 on a single dev account. On
 `main`: the backend (RVTools/CSV parser, sizing, AWS Price List snapshot pricing,
 TCO, PDF and CSV reports, asynchronous processing through SQS, assessment
 deletion), the React frontend with Cognito sign-in and self sign-up, the
