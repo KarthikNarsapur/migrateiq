@@ -11,7 +11,7 @@ Sizing and TCO read prices through the `PricingProvider` interface. Two sources 
 | Source | Used for | Customer facing |
 |--------|----------|-----------------|
 | `fixture` | Unit tests and development. Synthetic numbers, not AWS prices. | Never |
-| `aws-price-list` | The real AWS Price List provider (not yet written). | Yes |
+| `aws-price-list` | Real AWS Price List rates, read from the committed snapshot `core/price_snapshot.json`. | Yes |
 
 `TcoResult.customer_presentable` is true only for `aws-price-list`. Any other source, including
 an unknown one, is not presentable (CLAUDE.md rule 13).
