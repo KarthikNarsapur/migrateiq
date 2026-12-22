@@ -11,7 +11,7 @@ item as not priced.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -248,6 +248,10 @@ class ServicePrices(VerifiedSnapshot):
 
     # -- EC2, by instance type and UsageOperation, USD per hour -------------
 
+    def ec2_types(self) -> Iterable[str]:
+        """Every instance type with a price in this Region."""
+        return self._ec2_sizes.keys()
+
     def ec2_size(self, instance_type: str) -> Size | None:
         return self._ec2_sizes.get(instance_type)
 
@@ -267,6 +271,10 @@ class ServicePrices(VerifiedSnapshot):
         return _reserved(self._ec2, instance_type, operation, EC2_COLUMNS, years, payment)
 
     # -- RDS and Aurora, by class, engine and licence as RDS names them -----
+
+    def database_classes(self) -> Iterable[str]:
+        """Every database class with a price in this Region."""
+        return self._database_sizes.keys()
 
     def database_size(self, db_class: str) -> Size | None:
         """The size of one server of the class, whatever the deployment."""

@@ -1,0 +1,92 @@
+# Moving AWS to another Region or account
+
+`backend/src/migrateiq/core/aws_move.py` compares what a customer runs today with the same things at the
+target. It is a pure calculation: `plan_move(inventory, prices, choices)` returns a `MovePlan`. No service, API or
+page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
+
+- `inventory`: the file of `docs/aws-inventory-format.md`, already read.
+- `prices`: the price files (`docs/aws-service-prices.md`) of the target and of every source Region with something in it.
+- `choices`: the source Regions, the target Region, same or other account, and the days of running both sides.
+
+## Rules
+
+**Prices**
+
+- **No price is never zero.** An item without a price has a reason. Zero is used only when there is nothing to pay:
+  a stopped server, a deleted disk, an empty bucket, or a server that is priced with its cluster.
+- Totals compare only items with a price on both sides. The others are counted beside the total.
+- List prices are on demand, for a month of 730 hours. Amounts are rounded once, at the end, so a total can differ by
+  a cent from the sum of its lines.
+- S3 tiers count all storage of a Region together, and each bucket gets its share. At the target, the buckets
+  of all source Regions count together. Buckets that are already there are not counted, which can make the
+  target a little too high.
+- A Multi-AZ cluster is priced once, on the cluster. Aurora has its servers on the instances and its storage on the
+  cluster.
+
+**The real bill**
+
+- AWS gives the real cost per service, not per resource. The estimate at the target is the real cost times the ratio
+  of the two list prices, for each service and source Region. **It is always an estimate.** It assumes the
+  same discounts at the target, so read it together with the list of commitments.
+- Only usage that we price is carried over: server hours, disk size and performance, database hours and storage, and
+  S3 storage. All other cost, also inside EC2, RDS and S3, is listed as not analysed.
+- Real cost + not analysed + Regions that stay = the total of the bill. Nothing is dropped.
+- Net cost (after discounts) is used if every line has it. Credits, refunds and taxes are apart.
+
+**Blockers**
+
+- "Not offered" means: the source Region has it, the target Region's price list does not, and our price file does
+  not name a problem with it. A price that we left out (two prices, or a licence billed apart) is "not
+  priced", and is not a blocker. The price list is our only source. AWS can list a type that is sold out, or sell it in only
+  some zones.
+- The alternative has at least the same vCPU and memory, the same architecture, and a price for the same operating
+  system, or engine and deployment. The smallest one wins, then the cheapest. It is never burstable or "flex" unless today's type is, and never
+  without a local disk if today's type has one. GPU, storage-optimised and Mac types get no
+  alternative. Processor generation, network speed and disk speed are not
+  compared, so it can be an older and slower type.
+- Disk types and storage classes get no alternative.
+
+**Data and one-time cost**
+
+- Every disk in full, each database once, and all S3 data. It is an upper estimate for one copy, except for the items in
+  `unknown_sizes`. Read replicas are counted again, because the file does not show them.
+- The transfer is priced from each source Region with its own tiers, as if all of it moves in one month.
+- In the same Region there is no charge for transfer between Regions. Other costs of the copy are named and not priced.
+- Running both sides is the target's list price for those days. `not_priced` counts what is left out.
+
+**Commitments**
+
+- Reserved Instances and EC2 Instance Savings Plans are tied to their Region. Compute and SageMaker plans are not.
+- In a move to another account, every commitment stays with the old account. In one AWS organisation it can still
+  apply to the new account, if sharing is on. The file does not show this.
+- We name the commitment and its end date, and give no cost for it.
+
+## Constants
+
+| Name | Value | Why |
+|---|---|---|
+| `HOURS_PER_MONTH` | 730 | Shared with the migration assessment |
+| `DAYS_PER_MONTH` | 730 / 24 = 30.42 | The same month, for running both sides |
+| `MIN_PRICED_SHARE` | 0.8 | The rest is taken to follow the same ratio. If that is wrong by a quarter for the missing fifth, the estimate is wrong by 5%. It is the smaller of two shares: by number (servers, databases) or GB (disks, buckets), and by list price |
+| `MAX_BOTH_SIDES_DAYS` | 365 | A limit for the input |
+| `GP3_IOPS`, `GP3_MIBPS` | 3,000 and 125 | Included in every EBS gp3 volume |
+| `BYTES_PER_GB` | 2^30 | AWS bills storage and transfer in this unit |
+
+## Known limits
+
+- Not priced: Spot, dedicated servers, images with SQL Server and similar, Aurora Serverless hours, RDS `gp3` performance
+  above 3,000 IOPS or 125 MiB/s, and requests to magnetic disks and Aurora Standard. The item or its note says so.
+- The inventory is of today and the bill is of last month. A server that was stopped or deleted since then is in the bill only.
+- A bucket without a reported size is usually empty, but it can be too new to be measured. It does not lower the
+  priced share. A bucket without its Region is in no total, and stops the estimate for S3.
+- The price of a bucket is None if one of its storage classes has no price.
+- `customer_presentable` checks the source of the prices. Their age is checked when they are loaded.
+
+## What a real account must confirm
+
+1. The service names and usage types in Cost Explorer, such as `EC2 - Other` with `EBS:VolumeUsage.gp3`, and whether
+   Glacier Deep Archive has its own service name. A wrong name moves cost to "not analysed" and never loses it.
+2. That the real cost of on-demand servers, disks and databases is close to our list price for them.
+3. The storage type of Aurora I/O-Optimized (`aurora-iopt1`), and the names of Savings Plan types (`EC2Instance`).
+4. The storage size that a Multi-AZ cluster reports on the cluster and on its instances.
+5. That a type without a price in the target Region really cannot be started there.
