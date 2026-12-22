@@ -39,7 +39,7 @@ from migrateiq.core.price_snapshot import (  # noqa: E402
     SnapshotRefusedError,
     seal,
 )
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE  # noqa: E402
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, Architecture  # noqa: E402
 from migrateiq.core.regions import REGION_NAMES  # noqa: E402
 from migrateiq.core.service_prices import (  # noqa: E402
     DATABASE_COLUMNS,
@@ -48,6 +48,7 @@ from migrateiq.core.service_prices import (  # noqa: E402
     EC2_OPERATIONS,
     ITEMS,
     S3_USAGE,
+    SIZE_KEY,
     load_service_prices,
     parse_service_prices,
 )
@@ -57,13 +58,20 @@ WORKERS = 3
 
 _PRICE_COLUMNS = {"SKU", "TermType", "Unit", "PricePerUnit", "Currency", "usageType", "operation"}
 _PLACE_COLUMNS = {"Location Type", "Region Code", "StartingRange", "EndingRange"}
+_SIZE_COLUMNS = {
+    "vCPU",
+    "Memory",
+    "Physical Processor",
+    "Processor Architecture",
+    "Current Generation",
+}
 _RESERVED_ROW_COLUMNS = {"LeaseContractLength", "PurchaseOption", "OfferingClass"}
 # Offer (the last part of its address), the offer code inside the file, the columns we rely on.
 _OFFERS: dict[str, tuple[str, str, set[str]]] = {
     "AmazonEC2": (
         prices.EC2_BASE,
         "AmazonEC2",
-        prices._COLUMNS | _PRICE_COLUMNS | _PLACE_COLUMNS | _RESERVED_ROW_COLUMNS,
+        prices._COLUMNS | _PRICE_COLUMNS | _PLACE_COLUMNS | _RESERVED_ROW_COLUMNS | _SIZE_COLUMNS,
     ),
     "AmazonRDS": (
         "/offers/v1.0/aws/AmazonRDS",
@@ -71,6 +79,7 @@ _OFFERS: dict[str, tuple[str, str, set[str]]] = {
         _PRICE_COLUMNS
         | _PLACE_COLUMNS
         | _RESERVED_ROW_COLUMNS
+        | _SIZE_COLUMNS
         | {"Product Family", "Instance Type"},
     ),
     "AmazonS3": ("/offers/v1.0/aws/AmazonS3", "AmazonS3", _PRICE_COLUMNS | _PLACE_COLUMNS),
@@ -107,6 +116,10 @@ _DEPLOYMENT = {
     "Multi-AZClusterUsage": "cluster",
     "InstanceUsageIOOptimized": "io_optimized",
 }
+_SIZE_PARTS = ("vCPU", "memory", "architecture", "generation")
+_MEMORY = re.compile(r"([0-9]+(?:\.[0-9]+)?)(?: GiB)?", re.ASCII)
+_WHOLE = re.compile(r"[1-9][0-9]*", re.ASCII)
+_X86_ONLY = {"x86", "32-bit or 64-bit"}  # "64-bit" is said of both
 _HOURS = {"Hrs", "Hours"}
 _GB_MONTH = {"GB-Mo", "GB-month"}
 _DISK_USAGE = {
@@ -185,10 +198,17 @@ class _Table:
     def __init__(self, columns: tuple[str, ...]) -> None:
         self.columns = columns
         self.rows: dict[tuple[str, str], dict[str, str | None]] = defaultdict(dict)
+        self.sizes: dict[str, dict[str, str]] = defaultdict(dict)
 
     def add(self, row: tuple[str, str], column: str, usd: str | None) -> None:
         if self.rows[row].setdefault(column, usd) != usd:
             self.rows[row][column] = None
+
+    def add_size(self, name: str, row: Row) -> None:
+        """A product may leave a value out, but two products must not disagree."""
+        for column, value in _size(row).items():
+            if value is not None and self.sizes[name].setdefault(column, value) != value:
+                raise BuildError(f"{prices._safe(name)} has two values for {column}")
 
     def finish(self, label: str, gaps: dict[str, str]) -> dict[str, dict[str, str]]:
         found: dict[str, dict[str, str]] = defaultdict(dict)
@@ -207,6 +227,12 @@ class _Table:
         for name, terms in missing.items():
             if terms:  # a "-" in the row says exactly which
                 gaps[f"{label} {name}"] = f"some rows lack: {' and '.join(sorted(terms))}"
+        for name, entry in found.items():
+            size = [self.sizes[name].get(column) for column in _SIZE_PARTS]
+            unknown = [c for c, value in zip(_SIZE_PARTS, size, strict=True) if value is None]
+            if unknown:
+                gaps[prices._safe(f"{label} {name} size")] = f"not stated: {' and '.join(unknown)}"
+            entry[SIZE_KEY] = " ".join(value or "-" for value in size)
         if not found:
             raise BuildError(f"no usable {label} prices")
         return dict(found)
@@ -250,6 +276,25 @@ class _Units:
         return found if len(found) == len(tiers) else None
 
 
+def _size(row: Row) -> dict[str, str | None]:
+    vcpu, current = row["vCPU"], row["Current Generation"]
+    # Some RDS rows leave "GiB" out.
+    memory = _MEMORY.fullmatch(row["Memory"].replace(",", ""))
+    processor = row["Physical Processor"]
+    architecture = None
+    if "Graviton" in processor:
+        architecture = Architecture.ARM64
+    elif re.search("Intel|AMD", processor) or row["Processor Architecture"] in _X86_ONLY:
+        architecture = Architecture.X86_64
+    values = (
+        vcpu if _WHOLE.fullmatch(vcpu) else None,
+        prices._normalise(memory.group(1)) if memory and float(memory.group(1)) else None,
+        architecture,
+        {"Yes": "yes", "No": "no"}.get(current),
+    )
+    return dict(zip(_SIZE_PARTS, values, strict=True))
+
+
 def _positive(price: str, currency: str) -> str | None:
     usd = prices._usd({"PricePerUnit": price, "Currency": currency})
     return None if usd is None or Decimal(usd) == 0 else usd
@@ -279,6 +324,7 @@ def _add_hourly(table: _Table, key: tuple[str, str], row: Row) -> None:
     if row["TermType"] == "OnDemand":
         usd = _positive(row["PricePerUnit"], row["Currency"]) if row["Unit"] in _HOURS else None
         table.add(key, "on_demand", usd)
+        table.add_size(key[0], row)
         return
     if row["TermType"] != "Reserved" or row["OfferingClass"] != "standard":
         return

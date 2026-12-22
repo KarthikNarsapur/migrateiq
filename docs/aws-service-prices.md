@@ -11,7 +11,7 @@ page. The migration assessment keeps its own files (`core/price_snapshots`), whi
 python3 scripts/build_service_prices.py
 ```
 
-No AWS account is needed. It downloads about 11 GB and keeps only the results (about 20 MB; about 5 MB
+No AWS account is needed. It downloads about 11 GB and keeps only the results (about 21 MB; about 5 MB
 compressed). The files are sealed, carry the source `aws-price-list`, and are refused 35 days after
 `generated_at`, by the same code as the price snapshots. Refresh both together. Never edit one by hand.
 
@@ -20,6 +20,7 @@ compressed). The files are sealed, carry the source `aws-price-list`, and are re
 | Data | Found by | Unit |
 |---|---|---|
 | EC2 on demand, every type sold in the Region, shared tenancy | Instance type and `UsageOperation`: `RunInstances` (Linux), `:0002` (Windows), `:0010` (RHEL), `:000g` (SUSE) | Hour |
+| Size: vCPU, memory in GiB, `x86_64` or `arm64`, current generation or not | EC2 type or RDS class | For one server |
 | Compute and EC2 Instance Savings Plans, 1 and 3 years, all three payments | The same | Hour of use |
 | Standard Reserved Instances, EC2 and RDS, 1 and 3 years | The same, or the database key | Upfront for the term, plus hour |
 | RDS and Aurora on demand | Class, engine, licence, deployment (single, Multi-AZ, cluster, Aurora I/O-Optimized) | Hour. Multi-AZ and cluster prices cover all servers |
@@ -35,6 +36,8 @@ An EBS `gp3` volume includes 3,000 IOPS and 125 MiBps. The price is for what is 
 - **`None` means not priced.** Show the item as not priced, never as zero.
 - **A commitment can cost more than on demand.** This is real in the price list for some RHEL and SUSE servers
   and SQL Server databases. Compare before recommending one.
+- **"Current generation" is AWS's own label, and it is generous:** EC2 `t2`, `m4` and `c4` are marked current. Do not
+  use it alone to decide what to upgrade.
 - The first 100 GB a month to the internet are free for the whole account. They are not taken off.
 - S3 tiers count the account's total in the Region. The `io2` tiers count each volume.
 
@@ -45,6 +48,9 @@ lists two prices for one thing, neither is used. The ones to know:
 
 - **SQL Server on newer RDS classes** (such as `db.m7i`, `db.r7i`): AWS bills the licence separately, per vCPU, so
   the class price alone would be too low. It is left out.
+- **The size of a class is that of the engines priced here.** SQL Server on the newer classes has half the vCPU.
+- The architecture of some RDS classes, such as `db.m8gd` and `db.r8gd`, is not in the price list. It is `None`,
+  not guessed from the name.
 - EC2 images with SQL Server, RHEL with HA, Ubuntu Pro or a customer's own Windows licence; dedicated servers.
 - RDS Custom, Db2 through AWS Marketplace, SQL Server with the customer's own media, RDS Extended Support.
 - RDS storage in a few Regions where the price differs by engine, such as Multi-AZ magnetic storage in London.

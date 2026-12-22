@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from migrateiq.core.price_snapshot import MAX_SNAPSHOT_AGE, SnapshotRefusedError, seal
+from migrateiq.core.pricing import Architecture
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.service_prices import (
     EC2_COLUMNS,
@@ -24,6 +25,7 @@ from migrateiq.core.service_prices import (
     Plan,
     Reserved,
     ServicePrices,
+    Size,
     TieredPrice,
     load_service_prices,
     parse_service_prices,
@@ -71,6 +73,15 @@ def row(usage: str, usd: str, unit: str = "GB-Mo", **extra: str) -> dict[str, st
     }
 
 
+SIZE = {
+    "vCPU": "2",
+    "Memory": "4 GiB",
+    "Physical Processor": "Intel Xeon Family",
+    "Processor Architecture": "64-bit",
+    "Current Generation": "No",
+}
+
+
 def ec2(
     name: str, usd: str, operation: str = LINUX, os: str = "Linux", unit: str = "Hrs", **extra: str
 ) -> dict[str, str]:
@@ -83,6 +94,7 @@ def ec2(
         "MarketOption": "OnDemand",
         "License Model": "No License required",
         "Pre Installed S/W": "NA",
+        **SIZE,
         **extra,
     }
     return row(f"BoxUsage:{name}", usd, unit, **columns)
@@ -104,6 +116,7 @@ def database(
         "Product Family": "Database Instance",
         "operation": f"CreateDBInstance:{code}",
         "Instance Type": name,
+        **SIZE,
         **extra,
     }
     return row(f"{usage}:{name}", usd, unit, **columns)
@@ -234,6 +247,76 @@ def test_ec2_prices_by_type_and_operation(builder: Any) -> None:
         Decimal(100), Decimal("0.01")
     )
     assert prices.ec2_reserved("t2.medium", LINUX, 1, full) == Reserved(Decimal(190), Decimal(0))
+
+
+@pytest.mark.parametrize(
+    ("stated", "size"),
+    [
+        ({}, Size(2, Decimal(4), Architecture.X86_64, False)),
+        (
+            {"Physical Processor": "AWS Graviton4 Processor", "Current Generation": "Yes"},
+            Size(2, Decimal(4), Architecture.ARM64, True),
+        ),
+        ({"Memory": "6,144.0 GiB"}, Size(2, Decimal(6144), Architecture.X86_64, False)),
+        ({"Memory": "0.5"}, Size(2, Decimal("0.5"), Architecture.X86_64, False)),
+        (
+            {"Physical Processor": "", "Processor Architecture": "x86"},
+            Size(2, Decimal(4), Architecture.X86_64, False),
+        ),
+    ],
+)
+def test_the_size_of_a_type_and_of_a_class(
+    builder: Any, stated: dict[str, str], size: Size
+) -> None:
+    files = offers()
+    files["AmazonEC2"].append(ec2("m9.huge", "1", **stated))
+    files["AmazonRDS"].append(database("db.m9.huge", "1", "0002", **stated))
+    prices = built(builder, files)
+    assert prices.ec2_size("m9.huge") == size
+    assert prices.database_size("db.m9.huge") == size
+    assert prices.ec2_size("m9.tiny") is None
+    assert prices.database_size("m9.huge") is None
+    assert prices.ec2_on_demand("m9.huge", "size") is None  # a size is never read as a price
+
+
+def test_a_size_that_is_not_stated_is_none_and_a_named_gap(builder: Any) -> None:
+    files = offers()
+    unknown = {"vCPU": "0", "Memory": "NA", "Physical Processor": "", "Current Generation": ""}
+    files["AmazonEC2"].append(ec2("m9.huge", "1", **unknown))
+    prices = built(builder, files)
+    assert prices.ec2_size("m9.huge") == Size(None, None, None, None)
+    reason = "not stated: vCPU and memory and architecture and generation"
+    assert gaps(prices)["ec2 m9.huge size"] == reason
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"vCPU": "4"},
+        {"Memory": "8 GiB"},
+        {"Physical Processor": "AWS Graviton2"},
+        {"Current Generation": "Yes"},
+    ],
+)
+def test_two_products_that_disagree_on_a_size_stop_the_region(
+    builder: Any, other: dict[str, str]
+) -> None:
+    for offer, extra in (
+        ("AmazonEC2", ec2("t2.medium", "0.06", "RunInstances:0010", "RHEL", **other)),
+        ("AmazonRDS", database("db.m5.large", "0.3", "0014", **other)),
+    ):
+        files = offers()
+        files[offer].append(extra)
+        with pytest.raises(builder.BuildError, match="two values"):
+            build(builder, files)
+
+
+def test_a_product_that_leaves_a_size_out_does_not_disagree(builder: Any) -> None:
+    files = offers()
+    blank = {"Physical Processor": "", "Memory": "4.0"}
+    files["AmazonRDS"].append(database("db.m5.large", "0.3", "0014", **blank))
+    size = built(builder, files).database_size("db.m5.large")
+    assert size == Size(2, Decimal(4), Architecture.X86_64, False)
 
 
 def test_a_missing_price_is_none_and_never_zero(builder: Any) -> None:
@@ -478,6 +561,7 @@ def test_a_stale_or_future_file_is_refused(builder: Any) -> None:
             parse_service_prices(document, now=now)
 
 
+SIZED = {"size": "2 4 x86_64 no"}
 ROW = " ".join(["0.1", *["-"] * (len(EC2_COLUMNS) - 1)])
 
 
@@ -494,13 +578,19 @@ ROW = " ".join(["0.1", *["-"] * (len(EC2_COLUMNS) - 1)])
         {"ec2": {}},
         {"ec2": []},
         {"ec2": {"t2.medium": {}}},
-        {"ec2": {"t2.medium": {"RunInstances:0006": ROW}}},
-        {"ec2": {"../x": {LINUX: ROW}}},
-        {"ec2": {"t2.medium": {LINUX: ROW[:-2]}}},
-        {"ec2": {"t2.medium": {LINUX: ROW.replace("0.1", "-")}}},
-        {"ec2": {"t2.medium": {LINUX: ROW.replace("0.1", "0.0")}}},
-        {"ec2": {"t2.medium": {LINUX: ROW.replace("0.1", "1e3")}}},
-        {"ec2": {"t2.medium": {LINUX: 5}}},
+        {"ec2": {"t2.medium": SIZED}},
+        {"ec2": {"t2.medium": {LINUX: ROW}}},
+        *(
+            {"ec2": {"t2.medium": {"size": size, LINUX: ROW}}}
+            for size in ("0 4 x86_64 no", "2 0 x86_64 no", "2 4 mips no", "2 4 x86_64 1", "2 4", 2)
+        ),
+        {"ec2": {"t2.medium": {**SIZED, "RunInstances:0006": ROW}}},
+        {"ec2": {"../x": {**SIZED, LINUX: ROW}}},
+        {"ec2": {"t2.medium": {**SIZED, LINUX: ROW[:-2]}}},
+        {"ec2": {"t2.medium": {**SIZED, LINUX: ROW.replace("0.1", "-")}}},
+        {"ec2": {"t2.medium": {**SIZED, LINUX: ROW.replace("0.1", "0.0")}}},
+        {"ec2": {"t2.medium": {**SIZED, LINUX: ROW.replace("0.1", "1e3")}}},
+        {"ec2": {"t2.medium": {**SIZED, LINUX: 5}}},
         {"units": {}},
         {"units": {"disk": {"gp9": [["0", "1"]]}, "database": {}, "bucket": {}, "transfer": {}}},
         *(
@@ -520,6 +610,19 @@ ROW = " ".join(["0.1", *["-"] * (len(EC2_COLUMNS) - 1)])
 def test_a_malformed_file_is_refused_even_when_sealed(builder: Any, change: Any) -> None:
     with pytest.raises(SnapshotRefusedError):
         parse_service_prices(seal({**build(builder), **change}), now=NOW)
+
+
+def test_the_sealed_rows_of_the_malformed_cases_are_otherwise_accepted(builder: Any) -> None:
+    good = {"ec2": {"t2.medium": {**SIZED, LINUX: ROW}}}
+    prices = parse_service_prices(seal({**build(builder), **good}), now=NOW)
+    assert prices.ec2_on_demand("t2.medium", LINUX) == Decimal("0.1")
+
+
+def test_an_edited_size_is_refused(builder: Any) -> None:
+    document = build(builder)
+    document["ec2"]["t2.medium"]["size"] = "4 4 x86_64 no"
+    with pytest.raises(SnapshotRefusedError, match="hash"):
+        parse_service_prices(document, now=NOW)
 
 
 def test_it_cannot_be_constructed_or_subclassed() -> None:

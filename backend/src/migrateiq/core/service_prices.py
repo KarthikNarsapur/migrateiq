@@ -28,6 +28,7 @@ from migrateiq.core.price_snapshot import (
     refusing,
     verify_envelope,
 )
+from migrateiq.core.pricing import Architecture
 from migrateiq.core.regions import REGION_NAMES
 
 
@@ -165,6 +166,12 @@ _BODY_KEYS = {"region", "currency", "columns", "offer_versions", "ec2", "databas
 # More than zero: a zero in the price list means "not sold like this", never "free".
 _PRICE_TEXT = r"(?=[0-9.]*[1-9])[0-9]{1,9}(?:\.[0-9]{1,10})?"
 _PRICE = re.compile(_PRICE_TEXT, re.ASCII)
+# vCPU, memory in GiB, architecture, current generation. "-" is a value AWS does not state.
+SIZE_KEY: Final = "size"
+_SIZE = re.compile(
+    rf"(?:-|[1-9][0-9]{{0,3}}) (?:-|{_PRICE_TEXT}) (?:-|{'|'.join(Architecture)}) (?:-|yes|no)",
+    re.ASCII,
+)
 _START = re.compile(r"0|[1-9][0-9]{0,11}", re.ASCII)
 _EC2_TYPE = re.compile(r"[a-z0-9\-]{1,24}\.[a-z0-9\-]{1,24}", re.ASCII)
 _DATABASE_CLASS = re.compile(r"db(?:\.[a-z0-9\-]{1,24}){2,4}", re.ASCII)
@@ -172,6 +179,16 @@ _OFFER_VERSION = re.compile(r"[0-9]{14}", re.ASCII)
 _OFFERS = {"AmazonRDS", "AmazonS3", "AmazonS3GlacierDeepArchive", "AWSDataTransfer", "SavingsPlans"}
 _EC2_KEYS = frozenset(EC2_OPERATIONS)
 _DATABASE_KEYS = frozenset(f"{o} {d}" for o in DATABASE_OPERATIONS for d in Deployment)
+
+
+@dataclass(frozen=True, slots=True)
+class Size:
+    """What an instance type or database class is. None is a value that AWS does not state."""
+
+    vcpu: int | None
+    memory_gib: Decimal | None
+    architecture: Architecture | None
+    current_generation: bool | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,18 +225,25 @@ type _Rows = Mapping[str, Mapping[str, str]]
 class ServicePrices(VerifiedSnapshot):
     """Construct it only through `load_service_prices`."""
 
-    __slots__ = ("_databases", "_ec2", "_units")
+    __slots__ = ("_database_sizes", "_databases", "_ec2", "_ec2_sizes", "_units")
 
     def __init__(self, token: object, **fields: Any) -> None:
         super().__init__(token, **fields)
-        self._ec2: _Rows = fields["ec2"]
-        self._databases: _Rows = fields["databases"]
+        self._ec2: _Rows
+        self._ec2_sizes: Mapping[str, Size]
+        self._ec2, self._ec2_sizes = fields["ec2"]
+        self._databases: _Rows
+        self._database_sizes: Mapping[str, Size]
+        self._databases, self._database_sizes = fields["databases"]
         self._units: Mapping[str, Mapping[str, TieredPrice]] = fields["units"]
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         raise TypeError("the service prices cannot be subclassed")
 
     # -- EC2, by instance type and UsageOperation, USD per hour -------------
+
+    def ec2_size(self, instance_type: str) -> Size | None:
+        return self._ec2_sizes.get(instance_type)
 
     def ec2_on_demand(self, instance_type: str, operation: str) -> Decimal | None:
         return _cell(self._ec2, instance_type, operation, EC2_COLUMNS, "on_demand")
@@ -237,6 +261,10 @@ class ServicePrices(VerifiedSnapshot):
         return _reserved(self._ec2, instance_type, operation, EC2_COLUMNS, years, payment)
 
     # -- RDS and Aurora, by class, engine and licence as RDS names them -----
+
+    def database_size(self, db_class: str) -> Size | None:
+        """The size of one server of the class, whatever the deployment."""
+        return self._database_sizes.get(db_class)
 
     def database_on_demand(
         self, db_class: str, engine: str, licence: str | None, deployment: Deployment
@@ -322,19 +350,36 @@ def _database_key(engine: str, licence: str | None, deployment: Deployment) -> s
 
 def _parse_rows(
     value: object, name: re.Pattern[str], keys: frozenset[str], columns: tuple[str, ...]
-) -> _Rows:
+) -> tuple[_Rows, Mapping[str, Size]]:
     # The first column, on demand, is always there.
     row_pattern = re.compile(
         rf"{_PRICE_TEXT}(?: (?:-|{_PRICE_TEXT})){{{len(columns) - 1}}}", re.ASCII
     )
     if not isinstance(value, dict) or not value:
         raise SnapshotRefusedError("service prices have no rows")
-    for entry, rows in value.items():
-        if not name.fullmatch(entry) or not isinstance(rows, dict) or not rows:
+    found: dict[str, Mapping[str, str]] = {}
+    sizes: dict[str, Size] = {}
+    for entry, cells in value.items():
+        if not name.fullmatch(entry) or not isinstance(cells, dict) or len(cells) < 2:
             raise SnapshotRefusedError("service prices have a malformed entry")
+        # Kept apart from the prices, so that no key can read a size as a price.
+        rows = {key: row for key, row in cells.items() if key != SIZE_KEY}
+        found[entry], sizes[entry] = rows, _parse_size(cells[SIZE_KEY])
         if not rows.keys() <= keys or not all(map(row_pattern.fullmatch, rows.values())):
             raise SnapshotRefusedError("service prices have a malformed row")
-    return value
+    return found, sizes
+
+
+def _parse_size(value: str) -> Size:
+    if not _SIZE.fullmatch(value):
+        raise SnapshotRefusedError("service prices have a malformed size")
+    vcpu, memory, architecture, current = value.split(" ")
+    return Size(
+        vcpu=None if vcpu == "-" else int(vcpu),
+        memory_gib=None if memory == "-" else Decimal(memory),
+        architecture=None if architecture == "-" else Architecture(architecture),
+        current_generation=None if current == "-" else current == "yes",
+    )
 
 
 def _parse_tiers(value: object) -> TieredPrice:
