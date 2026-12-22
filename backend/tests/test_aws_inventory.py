@@ -245,6 +245,16 @@ def test_a_valid_file_is_read() -> None:
         (("cost", "lines", 0, "region"), "NoRegion"),
         (("databases", 0), database(kind="cluster", cpu=None, **{"class": None})),
         (("servers",), []),
+        (("servers", 0, "name"), "icon \uf8ff"),
+        (("servers", 0, "name"), "new emoji \U0001fae9"),
+        (("servers", 0, "cpu"), usage(average=100, p95=100, maximum=100)),
+        (("disks", 0, "size_gib"), 65_536),
+        (("databases", 0, "storage_gib"), 65_536),
+        (("buckets", 0, "objects"), 0),
+        (("buckets", 0, "storage"), [{"class": "StandardStorage", "size_bytes": 0}] * 50),
+        (("cost", "lines", 0, "net_amortized"), "-0.5"),
+        (("commitments", 0, "ends_at"), None),
+        (("commitments", 0, "ends_at"), "2026-12-22T10:00:01Z"),
         (("commitments", 0), commitment(kind="reserved_server", hourly_commitment=None, count=2)),
         (("buckets",), [bucket(), bucket()]),
     ],
@@ -267,8 +277,38 @@ def test_an_instance_and_a_cluster_may_share_an_identifier() -> None:
     accept(changed("databases", to=[database(), cluster]))
 
 
-def test_the_same_server_id_may_appear_in_two_regions() -> None:
-    accept(changed("servers", to=[server(), server(region="us-east-1")]))
+@pytest.mark.parametrize(
+    ("name", "build"), [("servers", server), ("disks", disk), ("databases", database)]
+)
+def test_the_same_id_may_appear_in_two_regions(name: str, build: Any) -> None:
+    accept(changed(name, to=[build(), build(region="us-east-1")]))
+
+
+@pytest.mark.parametrize(
+    ("collected_at", "month", "accepted"),
+    [
+        ("2026-12-01T00:00:00Z", "2026-11", True),
+        ("2026-12-31T23:59:59Z", "2026-11", True),
+        ("2027-01-01T00:00:00Z", "2026-12", True),
+        ("2027-01-31T23:59:59Z", "2026-11", False),
+        ("2027-01-15T00:00:00Z", "2027-01", False),
+        ("2027-01-15T00:00:00Z", "2027-12", False),
+        ("2026-12-22T10:00:00Z", "2026-10", False),
+        ("2026-12-22T10:00:00Z", "2025-11", False),
+        ("2026-12-22T10:00:00Z", "2019-01", False),
+        ("2026-12-22T10:00:00Z", "0000-01", False),
+        ("0001-01-01T00:00:00Z", "2026-11", False),
+    ],
+)
+def test_the_cost_month_is_the_last_full_month(
+    collected_at: str, month: str, accepted: bool
+) -> None:
+    document = changed("cost", "month", to=month) | {"collected_at": collected_at}
+    if accepted:
+        assert accept(document).cost.month == month
+    else:
+        error = refuse(encode(document))
+        assert (error.code, error.where) == ("inconsistent", "cost.month")
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +463,10 @@ def test_every_object_has_exactly_the_fields_of_the_contract(
         (("servers", 0, "cpu"), usage(hours=1.0), "wrong_type"),
         (("servers", 0, "cpu"), usage(average=-0.1), "out_of_range"),
         (("servers", 0, "cpu"), usage(maximum=100.1), "out_of_range"),
+        (("servers", 0, "cpu"), usage(average=500), "out_of_range"),
+        (("servers", 0, "cpu"), usage(p95=500), "out_of_range"),
+        (("servers", 0, "cpu"), usage(average=61.27), "inconsistent"),
+        (("servers", 0, "cpu"), usage(p95=61.27), "inconsistent"),
         (("servers", 0, "cpu"), usage(average="4.5"), "wrong_type"),
         (("servers", 0, "cpu"), usage(average=70), "inconsistent"),
         (("servers", 0, "cpu"), usage(p95=70), "inconsistent"),
@@ -444,9 +488,12 @@ def test_every_object_has_exactly_the_fields_of_the_contract(
         (("databases", 0, "kind"), "cluster", "inconsistent"),
         (("databases", 0), database(kind="cluster", cpu=None, cluster_id="c"), "inconsistent"),
         (("buckets", 0, "storage"), None, "wrong_type"),
+        (("buckets", 0, "storage"), bucket()["storage"] * 51, "too_many_items"),
         (("buckets", 0, "objects"), -1, "out_of_range"),
         (("commitments", 0, "region"), "eu-west-1", "unknown_region"),
         (("commitments", 0, "count"), 0, "out_of_range"),
+        (("commitments", 0, "ends_at"), "2026-12-22T10:00:00Z", "inconsistent"),
+        (("commitments", 0, "ends_at"), "2025-06-01T00:00:00Z", "inconsistent"),
         (("commitments", 0, "hourly_commitment"), "-1", "out_of_range"),
         (("commitments", 0, "hourly_commitment"), None, "inconsistent"),
         (("commitments", 0, "kind"), "reserved_server", "inconsistent"),
@@ -656,6 +703,17 @@ def test_summary_of_the_valid_file() -> None:
     assert summary.unread == {"us-east-1": ("memory", "databases")}
     assert summary.incomplete
     assert not summary.without_real_cost
+
+
+def test_costs_are_listed_highest_first() -> None:
+    lines = [
+        line(region="a", service="A", amortized="1"),
+        line(region="b", service="B", amortized="3"),
+        line(region="c", service="C", amortized="2"),
+    ]
+    summary = summarise(accept(changed("cost", "lines", to=lines)))
+    assert list(summary.cost_by_service) == ["B", "C", "A"]
+    assert list(summary.cost_by_region) == ["b", "c", "a"]
 
 
 @pytest.mark.parametrize("status", ["not_enabled", "denied", "no_data", "error"])

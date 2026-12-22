@@ -29,8 +29,9 @@ VERSION = 1
 
 MAX_BYTES = 10 * 1024 * 1024
 # Checked before json.loads builds anything. The deepest valid value is
-# buckets > bucket > storage > entry. A valid file of MAX_BYTES stays below both counts, because
-# its shortest objects are about 40 bytes and its fields about 17.
+# buckets > bucket > storage > entry. A file near MAX_BYTES with real AWS names stays below both
+# counts. One that follows the format can still exceed them with unrealistically short texts, such
+# as storage classes of one character, and is refused.
 MAX_DEPTH = 5
 MAX_CONTAINERS = 300_000
 MAX_COMMAS = 600_000
@@ -266,7 +267,9 @@ class _BadValueError(Exception):
         self.where = where
 
 
-_FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+# Unlike core/inventory.py, private-use (Co) and unassigned (Cn) characters are accepted: an icon,
+# or an emoji newer than Python's Unicode tables, must not cost the customer the whole file.
+_FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 # Letters or digits on either side mean a resource ID or a hash, not an account ID.
 _ACCOUNT_ID = re.compile(r"(?<![0-9A-Za-z])[0-9]{12}(?![0-9A-Za-z])")
 _ACCOUNT = "ACCOUNT"
@@ -287,7 +290,7 @@ def _string(value: Any) -> str:
 
 
 def _clean(value: Any, limit: int) -> str:
-    """NFC-normalised and trimmed as in core/inventory.py, without account IDs."""
+    """NFC-normalised and trimmed, without account IDs."""
     text = _string(value)
     if len(text) > limit:
         raise _BadValueError("text_too_long")
@@ -638,10 +641,15 @@ def _build_inventory(**fields: Any) -> AwsInventory:
     # RDS lets an instance and a cluster share an identifier.
     _require_unique("databases", ((d.region, d.kind, d.id) for d in inventory.databases))
     # Bucket names may repeat: the contract says so, because of the replaced account IDs.
-    # The month must be over, or the cost would be a part of a month shown as a full one.
-    month = inventory.cost.month
-    if month is not None and month >= inventory.collected_at.isoformat()[:7]:
-        raise _BadValueError("inconsistent", ".cost.month")
+    for index, commitment in enumerate(inventory.commitments):
+        if commitment.ends_at is not None and commitment.ends_at <= inventory.collected_at:
+            raise _BadValueError("inconsistent", f".commitments[{index}].ends_at")
+    if inventory.cost.month is not None:
+        # The last full month. Counted in months, because year 1 has no month before it.
+        year, month = map(int, inventory.cost.month.split("-"))
+        collected = inventory.collected_at
+        if year * 12 + month != collected.year * 12 + collected.month - 1:
+            raise _BadValueError("inconsistent", ".cost.month")
     return inventory
 
 
