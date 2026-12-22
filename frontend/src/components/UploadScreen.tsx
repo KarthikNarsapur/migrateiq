@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState, type Dispatch, type DragEvent, type FormEvent, type ReactNode, type SetStateAction } from "react";
-import type { AppConfig } from "../config";
-import { requestUpload, uploadFile } from "../api/assessments";
 import {
   ArrowRightIcon,
   CheckIcon,
@@ -16,8 +14,10 @@ import {
 import { checkFile, MAX_CSV_BYTES, MAX_XLSX_BYTES, normaliseMonthlyCost, XLSX_TYPE } from "../upload/guard";
 import { UPLOAD_GUARD_MESSAGES } from "../messages";
 import { carriesFiles } from "../shell/fileDrag";
+import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { ErrorNotice } from "./ErrorNotice";
 import { Notice } from "./Notice";
+import { RunningPanel } from "./RunningPanel";
 
 type Phase = "idle" | "checking" | "requesting" | "uploading";
 
@@ -76,7 +76,7 @@ const REPORT_CONTENTS: readonly Item[] = [
 const STEPS: readonly Item[] = [
   {
     title: "Malware scan",
-    text: "The uploaded file is scanned first. Nothing reads it until the scan is clean.",
+    text: "The uploaded file is scanned first. Nothing reads it until the scan is clean. You can use other pages meanwhile, but keep this tab open until the scan is done.",
     icon: <ScanIcon />,
   },
   {
@@ -100,24 +100,25 @@ export interface UploadDraft {
 export const EMPTY_DRAFT: UploadDraft = { file: null, cost: "" };
 
 export function UploadScreen({
-  config,
+  tracker,
+  assessments,
   draft: { file, cost },
   onDraft,
   onUploaded,
-  onFailedAway,
 }: {
-  readonly config: AppConfig;
+  readonly tracker: AssessmentTracker;
+  readonly assessments: readonly TrackedAssessment[];
   readonly draft: UploadDraft;
   readonly onDraft: Dispatch<SetStateAction<UploadDraft>>;
-  /** `stillShown` is false when the user left this screen while the upload ran. */
-  readonly onUploaded: (assessmentId: string, currentMonthlyCost: string, stillShown: boolean) => void;
-  /** The upload failed after the user left this screen, which can no longer say so itself. */
-  readonly onFailedAway: (error: unknown) => void;
+  /** The file is up. Not called once the user has left this screen: the tracker carries on alone. */
+  readonly onUploaded: (assessmentId: string) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [problem, setProblem] = useState<{ field: "file" | "cost"; text: string } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [dragging, setDragging] = useState(false);
+  /** The tracker's key of what this form is uploading: the form itself says so. */
+  const [uploading, setUploading] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const costInput = useRef<HTMLInputElement>(null);
   const busy = phase !== "idle";
@@ -192,25 +193,30 @@ export function UploadScreen({
       setPhase("checking");
       const checked = await checkFile(file);
       if (!checked.ok) {
-        if (!shown.current) onFailedAway(null);
+        if (!shown.current) tracker.uploadFailedAway(null);
         setProblem({ field: "file", text: UPLOAD_GUARD_MESSAGES[checked.reason] });
         return;
       }
       setPhase("requesting");
-      const ticket = await requestUpload(config, {
-        fileName: checked.fileName,
-        size: file.size,
-        contentType: checked.contentType,
-      });
-      setPhase("uploading");
-      await uploadFile(ticket, file, checked.contentType);
-      onUploaded(ticket.assessmentId, monthlyCost, shown.current);
+      const assessmentId = await tracker.submit(
+        {
+          option: "on-prem-to-aws",
+          file,
+          fileName: checked.fileName,
+          contentType: checked.contentType,
+          currentMonthlyCost: monthlyCost,
+        },
+        setUploading,
+        () => setPhase("uploading"),
+      );
+      if (shown.current) onUploaded(assessmentId);
     } catch (caught) {
       if (shown.current) setError(caught);
-      else onFailedAway(caught);
+      else tracker.uploadFailedAway(caught);
     } finally {
       submitting.current = false;
       setPhase("idle");
+      setUploading(null);
     }
   }
 
@@ -225,6 +231,8 @@ export function UploadScreen({
           what you pay today.
         </p>
       </header>
+
+      <RunningPanel option="on-prem-to-aws" assessments={assessments} except={uploading} />
 
       <div className="start-grid">
         <section className="lp-card start-form" aria-labelledby="upload-heading">

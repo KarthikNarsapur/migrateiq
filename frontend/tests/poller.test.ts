@@ -40,7 +40,7 @@ describe("pollAssessment", () => {
     expect(outcome).toEqual({ kind: "settled", state: { status: "COMPLETED", result: RESULT } });
     expect(seen).toEqual(["PENDING", "PENDING", "QUEUED", "QUEUED", "COMPLETED"]);
     expect(d.start).toHaveBeenCalledTimes(3);
-    expect(d.start).toHaveBeenCalledWith(config, ID, "100");
+    expect(d.start).toHaveBeenCalledWith(config, ID, "100", undefined);
   });
 
   it("goes back to start when the worker returns the item to pending", async () => {
@@ -79,6 +79,26 @@ describe("pollAssessment", () => {
     expect(clock.t).toBe((MAX_CONSECUTIVE_UNAVAILABLE - 1) * 7000);
   });
 
+  it("retries a 429 and a network failure in the same way", async () => {
+    for (const error of [new ApiError(429, null, 9), new TypeError("Failed to fetch")]) {
+      const clock = { t: 0 };
+      const d = deps([{ status: "REJECTED" }], [], clock);
+      vi.mocked(d.start).mockRejectedValueOnce(error);
+      await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toMatchObject({ kind: "settled" });
+      expect(clock.t).toBe(error instanceof ApiError ? 9000 : 5000);
+    }
+  });
+
+  it("reports nothing that arrives after an abort", async () => {
+    const controller = new AbortController();
+    const seen = vi.fn();
+    const d = deps([{ status: "REJECTED" }], []);
+    const polling = pollAssessment(config, ID, "5", seen, controller.signal, d);
+    controller.abort();
+    await expect(polling).rejects.toThrow(/Abort/);
+    expect(seen).not.toHaveBeenCalled();
+  });
+
   it("does not retry other errors such as 404 or 410", async () => {
     for (const status of [404, 410, 400]) {
       const d = {
@@ -100,6 +120,32 @@ describe("pollAssessment", () => {
     };
     await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
     expect(clock.t).toBeGreaterThanOrEqual(MAX_POLL_MS);
+  });
+
+  it("does not count a sleep of the computer, and gives the queue its own time", async () => {
+    const clock = { t: 0 };
+    let sleeps = 0;
+    const queue: AssessmentState[] = [{ status: "PENDING" }, { status: "PENDING" }, { status: "QUEUED" }];
+    const d = {
+      ...deps(queue, [], clock),
+      get: vi.fn(async (): Promise<AssessmentState> => ({ status: "QUEUED" })),
+      sleep: async (ms: number) => {
+        sleeps += 1;
+        clock.t += sleeps === 1 || sleeps === 5 ? 25 * 60_000 : ms;
+      },
+    };
+    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    // Two sleeps, and nearly the whole bound awake after the start.
+    expect(clock.t).toBeGreaterThan(2 * 25 * 60_000 + MAX_POLL_MS - 3 * 60_000);
+  });
+
+  it("restarts the bound for the queue once only", async () => {
+    const clock = { t: 0 };
+    let n = 0;
+    const answer = async (): Promise<AssessmentState> => ({ status: (n += 1) % 2 === 0 ? "QUEUED" : "PENDING" });
+    const d = { ...deps([], [], clock), start: vi.fn(answer), get: vi.fn(answer) };
+    await expect(pollAssessment(config, ID, "5", () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    expect(clock.t).toBeLessThan(MAX_POLL_MS + 60_000);
   });
 
   it("stops when aborted", async () => {

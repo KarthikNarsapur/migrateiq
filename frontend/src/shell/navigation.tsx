@@ -9,6 +9,7 @@
 import type { ReactNode } from "react";
 import { AwsToAwsIcon, AzureToAwsIcon, GcpToAwsIcon, MigrateIcon } from "../landing/icons";
 import type { Route } from "../router";
+import type { OptionId } from "../tracker/tracker";
 
 export interface NavEntry {
   readonly label: string;
@@ -17,7 +18,7 @@ export interface NavEntry {
 }
 
 export interface NavOption {
-  readonly id: string;
+  readonly id: OptionId;
   readonly label: string;
   readonly icon: ReactNode;
   /** The option's own page. */

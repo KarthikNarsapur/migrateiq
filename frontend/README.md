@@ -19,9 +19,9 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 | Step | Call | Notes |
 |------|------|-------|
 | Upload | `POST /assessments/upload-url` `{file_name, size, content_type}` | Returns a **pre-signed POST form** (not a PUT). The browser posts the signed fields, then the file last, to the uploads bucket. The form's `Content-Type` must equal the file's type and its origin must equal `VITE_UPLOAD_ORIGIN`, or the app refuses it. No token is sent to S3. |
-| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50"}` | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (retried up to 5 times). |
+| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50"}` | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (given up after 5 tries in a row). |
 | List | `GET /assessments` | The last 7 days for History: file name, date, status and server count, newest first, at most 200. |
-| Status | `GET /assessments/{id}` | Polled every 3 s for a minute, then every 10 s, for at most 20 minutes. 404 not found (or another tenant's), 410 result expired, 503 not presentable. |
+| Status | `GET /assessments/{id}` | Polled every 3 s for a minute, then every 10 s, for at most 20 minutes (slower in the background: see "Running assessments"). A 503, a 429 or a network failure is tried again, and given up after 5 tries in a row. 404 not found (or another tenant's), 410 result expired, 503 not presentable. |
 | Report | `GET /assessments/{id}/report/{pdf,csv}` | `{assessment_id, format, url, expires_in}` (`docs/reports.md`); 404, 409 (not completed or `report_not_available`), 410, 503 get generic messages. The link must be on exactly the configured reports origin, with no credentials, the key `results/<tenant>/<id>/<attempt uuid>.<format>`, a signature, and the echoed id and format must match. The download window is opened synchronously in the click (no popup blocking), its opener is cut, and its location is set after the link is checked. |
 
 Results are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
@@ -84,9 +84,8 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 - "On-Prem to AWS" itself opens the overview (`components/OverviewScreen.tsx`) and its list. Its copy
   must stay true of the backend: tests tie the limits, CSV columns and region to the backend's.
 - What a user leaves behind is kept in memory by `SignedInApp` (`src/App.tsx`), which exists only
-  while there is a session: the unsent upload form, the typed costs by assessment, and notices. An
-  upload that finishes after the user left its screen never navigates: `shell/ShellNotices.tsx`
-  shows a link to the assessment, or that the upload failed. A finished deletion navigates only from
+  while there is a session: the unsent upload form and the tracker (next section). An upload that
+  finishes after the user left its screen never navigates. A finished deletion navigates only from
   that assessment's page.
 - The option that holds the current page starts open. Narrowed to icons, the lists are closed and
   choosing an option widens the sidebar.
@@ -105,12 +104,60 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 - Amounts and counts get thousands separators from the digits of the API's decimal strings
   (`components/format.ts`), never through a floating-point number.
 - History (`components/HistoryScreen.tsx`) shows `GET /assessments`: the last 7 days, newest first, no
-  costs. It loads when opened and on Refresh, never by itself, and keeps nothing afterwards. A
+  costs. It loads when opened
+  and on Refresh, never by itself, and keeps nothing afterwards; the status of an assessment that the
+  tracker follows is live. A
   malformed row is left out and the page says so; a malformed answer is an error, never an empty
   list. Every status links to its assessment: one that was never started asks for the monthly cost,
   and the failed ones say what happened and can be deleted.
 - To check it by hand: open History with no assessments (it offers a new one), run one, press
   Refresh, open it from its file name, delete it and open History again (it is gone).
+
+## Running assessments
+
+`src/tracker/tracker.ts` owns every assessment of the session from the submitted upload to its final
+state, whatever page is shown. Pages only look at it (`useSyncExternalStore`), so leaving one stops
+nothing, and there is one poller per assessment.
+
+- **Why the tab matters.** The repeated start call is what takes an assessment from the malware scan to
+  the queue, so the tab must stay open and signed in until the scan is done. From then on the backend
+  finishes alone. The upload form, the overview and the assessment page say so.
+- **Where it shows.** "Running" beside the option in the sidebar on every page (open, closed or
+  narrowed; on small screens also a mark on the menu button, named in its label), a panel on the
+  overview and the upload page (`components/RunningPanel.tsx`), and the status in History.
+- **Notices** (`shell/ShellNotices.tsx`), only while the user is not on that assessment's page: complete,
+  did not complete, longer than expected (the 20 minute bound), progress could not be checked, or needs
+  its monthly cost again (the service put a restored one back). Two show at a time. Opening the
+  assessment takes its notice away and asks again if the polling stopped.
+- **The bound** counts time awake: one round counts for at most two minutes, so a computer that slept does
+  not use it up. It starts again, once, when the scan is done and the assessment is queued.
+- **Going on by itself.** What stopped without an end is taken up again when the browser is online again,
+  when the tab is shown again, or when a fresh list says `QUEUED`. One after the other, 3 s apart, and
+  after an `online` or a shown tab each at most every 30 s. Each such event is good for one more go per
+  assessment, also when its last try was still under way; without an event nothing is tried again. The
+  next answer takes back "could not be checked"; if it fails again, nothing is said twice.
+- **Request volume.** The assessment on the page polls at the normal pace. The others wait that time
+  multiplied by the number of assessments being polled. In a hidden tab nobody polls more often than
+  every 30 s; showing the tab catches up. A change of the number applies to waits already under way.
+- **After a reload or sign-in** the memory is empty, so the list (`GET /assessments`) is asked for once
+  (History shares that request). `QUEUED` ones under 2 hours old are followed again, read-only, at
+  most 10. `PENDING` ones under 60 minutes old, at most 10, are shown as "Not started" and never
+  polled: starting needs the cost, which only the browser that uploaded the file had. The backend
+  expires them after about 60 minutes, so older ones are left out (`PENDING_MAX_AGE_MS`; a test keeps it
+  equal to `pending_max_age_minutes` of the dev stack). If the list fails, nothing is said.
+- **A failed upload** leaves a `PENDING` record that the service cannot tell from one to start. This
+  session remembers it: it is left out of the panel, and History says "Upload may not have finished". After a
+  reload that is forgotten, and it is listed as "Not started" until it expires; its page says what to do
+  if the file did not finish uploading.
+- **Limit: a second tab.** Tabs share nothing (memory only). Another tab shows what the list said when it
+  was opened or History was last loaded there: one that still waits for its scan in the first tab is "Not
+  started" in the second, and asks for the cost. Starting it there too is harmless, since the start call
+  can be repeated.
+- **The end of the session** (sign-out, expiry, a 401, another user) aborts every call and forgets
+  everything; an answer that is still on its way changes nothing, and a file still being checked is not
+  sent. A 404 or 410 removes the entry.
+- Entries carry their migration option (`OptionId`), so another option can use the tracker: pass its
+  ID to `submit`, `watch` and the panel. The list does not name the option yet: `adopt` assumes On-Prem.
 
 ## Sign-in (CLAUDE.md rule 1)
 

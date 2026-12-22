@@ -272,7 +272,10 @@ Actions:
 
 1. Choose "New assessment" in the sidebar, under "On-Prem to AWS" (it is there on every page). On the
    upload screen choose the sample file and enter a current monthly cost of `5000.00`.
-2. Submit. The app requests the upload form, posts the file to S3, then calls start and polls.
+2. Submit. The app requests the upload form, posts the file to S3, then calls start and polls. While it
+   is still scanning, open "AWS to AWS" in the sidebar. Expected: "On-Prem to AWS" says "Running", the
+   Network tab still shows `start` calls, "New assessment" lists the file under "Running now", and a
+   notice appears when it ends; follow its link. Keep the tab open until the scan is done.
 3. Note the assessment ID from the address bar (`<app-url>/assessments/<assessment-a-id>`).
 4. Repeat 1 to 3 with the same file and a monthly cost of `1.00` (a deliberately low figure: it
    makes the savings negative, which step 2c uses). Note this second ID as `<assessment-a2-id>`;

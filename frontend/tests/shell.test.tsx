@@ -15,7 +15,7 @@ import { signOut } from "../src/auth/oauth";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { MAX_SERVERS } from "../src/components/UploadScreen";
 import { resetThemeChoice } from "../src/landing/theme";
-import { priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
+import { pageRequests, priceSnapshotRegion, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -176,8 +176,8 @@ describe("progress stages", () => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     try {
       const answers = [{ status: "QUEUED", assessment_id: ID }, { status: "COMPLETED", assessment_id: ID }];
-      vi.spyOn(window, "fetch").mockImplementation(() => {
-        const body = answers.shift();
+      vi.spyOn(window, "fetch").mockImplementation((input) => {
+        const body = String(input).endsWith(ID) ? answers.shift() : undefined;
         return body ? Promise.resolve(new Response(JSON.stringify(body))) : new Promise(() => undefined);
       });
       const view = render({ path: `/assessments/${ID}` });
@@ -313,7 +313,7 @@ describe("upload screen", () => {
     await submit(view);
     expect(get(view, "[role=alert]").textContent).toContain("Choose an RVTools .xlsx export or a .csv file.");
     expect(get(view, "input[type=file]").getAttribute("aria-invalid")).toBe("true");
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(pageRequests(fetchMock.mock.calls)).toEqual([]);
   });
 
   it("refuses several files at once", () => {

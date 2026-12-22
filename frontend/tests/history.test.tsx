@@ -361,7 +361,8 @@ describe("stale answers", () => {
     const view = render();
     press(view, "Refresh");
     press(view, "Refresh");
-    expect(calls.map((call) => call.signal?.aborted)).toEqual([true, true, false]);
+    // The first one belongs to the session, not to the page: it goes on, but the page ignores it.
+    expect(calls.map((call) => call.signal?.aborted)).toEqual([false, true, false]);
     await answer(2, body([item(3)]));
     await answer(0, body([item(1)]));
     await answer(1, {}, 500);
@@ -379,14 +380,16 @@ describe("stale answers", () => {
 
   it("after leaving: ignored, and opening the page again asks again", async () => {
     const view = render();
-    act(() => navigate({ name: "overview" }));
-    expect(calls[0]?.signal?.aborted).toBe(true);
     await answer(0, body([item(1)]));
+    press(view, "Refresh");
+    act(() => navigate({ name: "overview" }));
+    expect(calls[1]?.signal?.aborted).toBe(true);
+    await answer(1, body([item(1)]));
     expect(get(view, "h1").textContent).toBe("On-Prem to AWS");
     act(() => navigate({ name: "history" }));
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(view.querySelector("table")).toBeNull();
-    await answer(1, body([item(2)]));
+    await answer(2, body([item(2)]));
     expect(files(view)).toEqual(["estate-2.csv"]);
   });
 
@@ -418,8 +421,7 @@ describe("stale answers", () => {
 });
 
 describe("an assessment opened from the history while its file is still uploading", () => {
-  /** Up to the opened assessment, whose first GET answers with one(). */
-  async function openWhileUploading(): Promise<HTMLElement> {
+  it("says so, asks nothing about it, and starts with the typed cost once the upload finishes", async () => {
     const view = render("/on-prem/new");
     const drop = new Event("drop", { bubbles: true, cancelable: true });
     const dropped = [new File(["a,b\n"], "estate.csv", { type: "text/csv" })];
@@ -432,71 +434,56 @@ describe("an assessment opened from the history while its file is still uploadin
     await wait();
     act(() => navigate({ name: "history" }));
     await answer(0, body([item(1, { status: "PENDING", servers_total: null })]));
+    expect(get(view, ".history-status").textContent).toBe("Uploading the file");
     act(() => get(view, "tbody a").click());
     await wait();
+    expect(main(view)).toContain("Uploading the file");
+    expect(view.querySelector("#resume-cost")).toBeNull();
+    expect(others).toEqual([]);
+    finishUpload();
+    await wait();
+    expect(others).toEqual([["POST", `${LIST}/${id(1)}/start`]]);
+    expect(main(view)).toContain("Assessing the inventory");
+    expect(get(view, ".app-notices").textContent).toBe("");
+  });
+});
+
+describe("starting one that was not started", () => {
+  async function openPending(): Promise<HTMLElement> {
+    const view = render(`/assessments/${id(1)}`);
+    await wait();
+    const cost = get<HTMLInputElement>(view, "#resume-cost");
+    cost.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(cost, "12500");
+    act(() => void cost.dispatchEvent(new Event("input", { bubbles: true })));
     return view;
   }
 
-  it("shows no error of the first look beside the progress", async () => {
-    one = () => jsonResponse(500, {});
-    const view = await openWhileUploading();
-    expect(view.querySelector("main [role=alert]")).not.toBeNull();
-    finishUpload();
-    await wait();
-    expect(view.querySelector("main [role=alert]")).toBeNull();
-    expect(main(view)).toContain("Assessing the inventory");
-  });
-
-  it("ignores a first look that is answered after the start", async () => {
-    let late: (response: Response) => void = () => undefined;
-    one = () => new Promise((done) => (late = done));
-    const view = await openWhileUploading();
-    finishUpload();
-    await wait();
-    expect(main(view)).toContain("Assessing the inventory");
-    late(jsonResponse(200, { status: "PENDING" }));
-    await wait();
-    expect(main(view)).toContain("Assessing the inventory");
-    expect(view.querySelector("#resume-cost")).toBeNull();
-  });
-
   it("takes the focus from the cost form to the status", async () => {
-    const view = await openWhileUploading();
-    get(view, "#resume-cost").focus();
-    finishUpload();
+    const view = await openPending();
+    press(view, "Start");
     await wait();
+    expect(view.querySelector("#resume-cost")).toBeNull();
     expect(document.activeElement).toBe(get(view, ".status-card"));
   });
 
   it("does so too when the window went to the background with the focus in the form", async () => {
-    const view = await openWhileUploading();
+    const view = await openPending();
     const field = get(view, "#resume-cost");
-    field.focus();
     // Another window comes to the front: the field gets a blur but stays the active element.
     act(() => void field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
     expect(document.activeElement).toBe(field);
-    finishUpload();
+    act(() => get<HTMLFormElement>(view, ".resume-form").requestSubmit());
     await wait();
     expect(document.activeElement).toBe(get(view, ".status-card"));
   });
 
   it("leaves the focus alone when it is not in the cost form", async () => {
-    const view = await openWhileUploading();
-    get(view, "#resume-cost").focus();
+    const view = await openPending();
     button(view, "New assessment").focus();
-    finishUpload();
+    act(() => get<HTMLFormElement>(view, ".resume-form").requestSubmit());
     await wait();
-    expect(document.activeElement).toBe(button(view, "New assessment"));
-  });
-
-  it("starts with the typed cost once the upload finishes, without a notice", async () => {
-    const view = await openWhileUploading();
-    expect(view.querySelector("#resume-cost")).not.toBeNull();
-    finishUpload();
-    await wait();
-    expect(others.at(-1)).toEqual(["POST", `${LIST}/${id(1)}/start`]);
     expect(view.querySelector("#resume-cost")).toBeNull();
-    expect(main(view)).toContain("Assessing the inventory");
-    expect(get(view, ".app-notices").textContent).toBe("");
+    expect(document.activeElement).toBe(button(view, "New assessment"));
   });
 });

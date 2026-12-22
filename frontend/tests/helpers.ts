@@ -64,6 +64,12 @@ export function fakePolicy(): string {
   return Buffer.from(JSON.stringify({ expiration: "" })).toString("base64");
 }
 
+/** The requests a page made, without the list that the tracker asks for once at the start of a session. */
+export function pageRequests(calls: ReadonlyArray<readonly unknown[]>): string[] {
+  const list = `${testConfig().apiBaseUrl}/assessments`;
+  return calls.map(([url]) => String(url)).filter((url) => url !== list);
+}
+
 /** The region every price in the backend's snapshot is for. */
 export function priceSnapshotRegion(): string {
   const path = resolve(import.meta.dirname, "../../backend/src/migrateiq/core/price_snapshot.json");

@@ -131,8 +131,9 @@ export async function apiRequest(
   const response = await fetchImpl(`${config.apiBaseUrl}${options.path}`, init);
   const body = await readBody(response);
   if (response.status === 401) {
-    // The authorizer refused the token (expired, revoked or not an ID token): sign in again.
-    clearSession();
+    // The authorizer refused the token (expired, revoked or not an ID token): sign in again. Not when
+    // the answer is late and belongs to a session that has already been replaced.
+    if (getSession() === session) clearSession();
     throw new SessionExpiredError();
   }
   if (!response.ok) {

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AppConfig } from "../config";
-import { HISTORY_DAYS, listAssessments, type AssessmentState, type History, type HistoryRow } from "../api/assessments";
+import { HISTORY_DAYS, type AssessmentState, type History, type HistoryRow } from "../api/assessments";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ClockIcon, GaugeIcon, RefreshIcon } from "../landing/icons";
 import { RouteLink } from "../shell/RouteLink";
+import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { ErrorNotice } from "./ErrorNotice";
 import { grouped } from "./format";
 import { Notice } from "./Notice";
@@ -26,6 +26,19 @@ const STATUS: Record<AssessmentState["status"], StatusView> = {
   EXPIRED: { text: "Expired before it finished", tone: "error", icon: ALERT },
 };
 
+/** The service lists it as not started: only this session knows that its file did not get there. */
+const UPLOAD_FAILED: StatusView = { text: "Upload may not have finished. Upload the file again.", tone: "error", icon: ALERT };
+
+/** The tracker follows an assessment that the list, loaded once, may show in an earlier state. */
+function statusOf(row: HistoryRow, tracked: TrackedAssessment | undefined, uploadFailed: boolean): StatusView {
+  const listed = uploadFailed && row.status === "PENDING" ? UPLOAD_FAILED : STATUS[row.status];
+  if (tracked === undefined || (row.status !== "PENDING" && row.status !== "QUEUED")) return listed;
+  if (tracked.final !== null) return STATUS[tracked.final];
+  if (tracked.phase === "uploading") return { ...STATUS.QUEUED, text: "Uploading the file" };
+  if (tracked.state !== null && tracked.state.status !== "PENDING") return STATUS.QUEUED;
+  return tracked.running ? { ...STATUS.QUEUED, text: "Waiting for the malware scan" } : listed;
+}
+
 /** The browser's time zone, and a month in letters: no doubt about which number is the day. */
 const LOCAL_TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
@@ -40,8 +53,16 @@ function CellLabel({ children }: { readonly children: string }) {
   );
 }
 
-function Row({ row }: { readonly row: HistoryRow }) {
-  const status = STATUS[row.status];
+function Row({
+  row,
+  tracked,
+  uploadFailed,
+}: {
+  readonly row: HistoryRow;
+  readonly tracked: TrackedAssessment | undefined;
+  readonly uploadFailed: boolean;
+}) {
+  const status = statusOf(row, tracked, uploadFailed);
   // Two uploads can have the same file name.
   const createdId = `created-${row.assessmentId}`;
   return (
@@ -79,9 +100,19 @@ function Row({ row }: { readonly row: HistoryRow }) {
 
 /**
  * The assessments of the last days. Loaded when the page is opened and on Refresh, never by itself,
- * and kept only while the page is shown.
+ * and kept only while the page is shown. The status of an assessment that the tracker follows is live.
  */
-export function HistoryScreen({ config, onNew }: { readonly config: AppConfig; readonly onNew: () => void }) {
+export function HistoryScreen({
+  tracker,
+  assessments,
+  failedUploads,
+  onNew,
+}: {
+  readonly tracker: AssessmentTracker;
+  readonly assessments: readonly TrackedAssessment[];
+  readonly failedUploads: ReadonlySet<string>;
+  readonly onNew: () => void;
+}) {
   const [history, setHistory] = useState<History | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -90,10 +121,11 @@ export function HistoryScreen({ config, onNew }: { readonly config: AppConfig; r
 
   useEffect(() => {
     // Aborted by the next refresh, by leaving the page and by the end of the session: an answer that
-    // still arrives is ignored.
+    // still arrives is ignored. (The session's own first request, which this may share, goes on.)
     const controller = new AbortController();
     const { signal } = controller;
-    listAssessments(config, signal)
+    tracker
+      .history(signal, attempt > 0)
       .then((next) => {
         if (signal.aborted) return;
         setHistory(next);
@@ -105,7 +137,7 @@ export function HistoryScreen({ config, onNew }: { readonly config: AppConfig; r
         setLoading(false);
       });
     return () => controller.abort();
-  }, [config, attempt]);
+  }, [tracker, attempt]);
 
   function refresh(): void {
     setError(null);
@@ -207,7 +239,12 @@ export function HistoryScreen({ config, onNew }: { readonly config: AppConfig; r
             </thead>
             <tbody role="rowgroup">
               {rows.map((row) => (
-                <Row key={row.assessmentId} row={row} />
+                <Row
+                  key={row.assessmentId}
+                  row={row}
+                  tracked={assessments.find((a) => a.assessmentId === row.assessmentId)}
+                  uploadFailed={failedUploads.has(row.assessmentId)}
+                />
               ))}
             </tbody>
           </table>

@@ -16,6 +16,8 @@ export interface MainNavProps {
   readonly route: Route;
   /** The sidebar is narrowed to icons: the lists do not fit and stay closed. */
   readonly rail: boolean;
+  /** The options with an assessment that runs: labelled on every page, open or closed. */
+  readonly running: readonly string[];
   /** Give the sidebar its full width back. */
   readonly onWiden: () => void;
   /** A link was followed, the one of the current page included. */
@@ -27,7 +29,7 @@ function holding(route: Route): readonly string[] {
   return NAV_OPTIONS.filter((option) => option.routes.includes(route.name)).map((option) => option.id);
 }
 
-export function MainNav({ route, rail, onWiden, onFollow }: MainNavProps) {
+export function MainNav({ route, rail, running, onWiden, onFollow }: MainNavProps) {
   const path = pathFor(route);
   const [opened, setOpened] = useState<readonly string[]>(() => holding(route));
   // Another page was opened, from anywhere: show where it is in the menu.
@@ -64,8 +66,15 @@ export function MainNav({ route, rail, onWiden, onFollow }: MainNavProps) {
           const entryIsCurrent = option.entries.some((e) => e.route !== null && pathFor(e.route) === path);
           // The option stands in for a page in its area that no visible entry names.
           const inArea = option.routes.includes(route.name) && !(entryIsCurrent && expanded);
-          const label = <span className={rail ? "visually-hidden" : "app-nav-label"}>{option.label}</span>;
-          const title = rail ? option.label : undefined;
+          const runs = running.includes(option.id);
+          const label = (
+            <>
+              <span className={rail ? "visually-hidden" : "app-nav-label"}>{option.label}</span>
+              {runs && " "}
+              {runs && <span className="app-nav-badge app-nav-running">Running</span>}
+            </>
+          );
+          const title = rail ? `${option.label}${runs ? " (running)" : ""}` : undefined;
           return (
             <li key={option.id}>
               <div className="app-nav-row">

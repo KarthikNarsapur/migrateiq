@@ -1,24 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AppConfig } from "../config";
-import { deleteAssessment, type AssessmentState } from "../api/assessments";
-import { pollAssessment, type PollOutcome } from "../api/poller";
+import { deleteAssessment } from "../api/assessments";
 import { AlertIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
+import { runningText, STAGES, stageOf, STATUS_TEXT } from "../tracker/progress";
+import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { normaliseMonthlyCost } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
 import { Notice } from "./Notice";
 import { ResultsView } from "./ResultsView";
-
-const STATUS_TEXT: Record<AssessmentState["status"], string> = {
-  PENDING: "Waiting for the malware scan to finish…",
-  QUEUED: "Assessing the inventory…",
-  COMPLETED: "Assessment complete.",
-  REJECTED: "The file could not be accepted.",
-  INVALID: "The file could not be read as an inventory.",
-  FAILED: "The assessment could not be completed. Upload the file again to retry.",
-  EXPIRED: "The assessment expired before it finished. Upload the file again to retry.",
-};
-
-const STAGES = ["Malware scan", "Sizing and pricing", "Results"] as const;
 
 /** Where a running assessment is. The status line above it says the same in words. */
 function Stages({ current }: { readonly current: number }) {
@@ -43,29 +32,26 @@ function Stages({ current }: { readonly current: number }) {
   );
 }
 
+/** One assessment, as the tracker sees it. The page asks nothing itself, so leaving it stops nothing. */
 export function AssessmentScreen({
   config,
   assessmentId,
-  initialCost,
+  tracker,
+  assessment,
   onNew,
   onDeleted,
 }: {
   readonly config: AppConfig;
   readonly assessmentId: string;
-  readonly initialCost: string | null;
+  readonly tracker: AssessmentTracker;
+  /** Undefined until the tracker has taken it up. */
+  readonly assessment: TrackedAssessment | undefined;
   readonly onNew: () => void;
   /** Called once the assessment has been deleted: the screen has nothing left to show. */
   readonly onDeleted: () => void;
 }) {
-  const [typedCost, setTypedCost] = useState<string | null>(null);
-  // initialCost can still arrive while the screen is open, when its upload finishes (App.tsx).
-  const cost = typedCost ?? initialCost;
   const [costInput, setCostInput] = useState("");
   const [costProblem, setCostProblem] = useState(false);
-  const [state, setState] = useState<AssessmentState | null>(null);
-  const [outcome, setOutcome] = useState<PollOutcome | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [attempt, setAttempt] = useState(0);
   const [deleteStep, setDeleteStep] = useState<"idle" | "confirm" | "deleting">("idle");
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
@@ -73,13 +59,6 @@ export function AssessmentScreen({
   const asked = useRef(false);
   const statusCard = useRef<HTMLDivElement>(null);
   const inCostForm = useRef(false);
-  // Another cost starts another poll (below): what the last one ended with no longer holds.
-  const [polledCost, setPolledCost] = useState(cost);
-  if (polledCost !== cost) {
-    setPolledCost(cost);
-    setOutcome(null);
-    setError(null);
-  }
 
   // The confirm step takes the focus on its safe choice, so Enter or Space cannot delete by accident;
   // when it closes, the focus goes back to the button that opened it.
@@ -93,35 +72,13 @@ export function AssessmentScreen({
     }
   }, [deleteStep]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // A request that was under way when its poll was replaced can still be answered.
-    const ifCurrent =
-      <T,>(set: (value: T) => void) =>
-      (value: T): void => {
-        if (!controller.signal.aborted) set(value);
-      };
-    pollAssessment(config, assessmentId, cost, ifCurrent(setState), controller.signal)
-      .then(ifCurrent(setOutcome))
-      .catch(ifCurrent(setError));
-    return () => controller.abort();
-  }, [config, assessmentId, cost, attempt]);
-
-  function retry(): void {
-    setOutcome(null);
-    setError(null);
-    setAttempt((n) => n + 1);
-  }
+  useEffect(() => tracker.watch("on-prem-to-aws", assessmentId), [tracker, assessmentId]);
 
   function submitCost(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const value = normaliseMonthlyCost(costInput);
     setCostProblem(value === null);
-    if (value !== null) {
-      setOutcome(null);
-      setError(null);
-      setTypedCost(value);
-    }
+    if (value !== null) tracker.start(assessmentId, value);
   }
 
   function confirmDelete(): void {
@@ -135,9 +92,12 @@ export function AssessmentScreen({
       });
   }
 
-  const settled = outcome?.kind === "settled" ? outcome.state : null;
-  const needsCost = outcome?.kind === "needs_cost";
-  const running = settled === null && outcome === null && error === null;
+  const phase = assessment?.phase ?? "idle";
+  const state = assessment?.state ?? null;
+  const settled = phase === "settled" ? state : null;
+  const needsCost = phase === "needs_cost";
+  const running = assessment?.running === true;
+  const busy = running || phase === "polling" || phase === "idle" || (phase === "settled" && state === null);
 
   // The cost form went away with the focus in it: go on where its result is shown.
   useEffect(() => {
@@ -148,6 +108,14 @@ export function AssessmentScreen({
 
   const statusTone =
     settled === null ? "neutral" : settled.status === "COMPLETED" ? "success" : "error";
+  const statusText =
+    assessment !== undefined && running
+      ? runningText(assessment)
+      : needsCost
+        ? "Not started yet."
+        : busy || state === null
+          ? "Loading…"
+          : STATUS_TEXT[state.status];
   return (
     <div className="screen">
       <header className="page-head">
@@ -209,19 +177,23 @@ export function AssessmentScreen({
         </div>
       )}
 
-      {(state !== null || error === null) && (
+      {(phase !== "failed" || state !== null) && (
         <div ref={statusCard} tabIndex={-1} className={`lp-card status-card status-${statusTone}`}>
           <div className="status-line">
-            {running && <span className="spinner" aria-hidden="true" />}
+            {busy && <span className="spinner" aria-hidden="true" />}
             {statusTone === "success" && <CheckIcon />}
             {statusTone === "error" && <AlertIcon />}
-            <p role="status">
-              {state === null ? "Loading…" : needsCost ? "Not started yet." : STATUS_TEXT[state.status]}
-            </p>
+            <p role="status">{statusText}</p>
           </div>
-          {running && state !== null && (
-            // COMPLETED here means that the full result is still being fetched.
-            <Stages current={state.status === "PENDING" ? 0 : state.status === "QUEUED" ? 1 : 2} />
+          {assessment !== undefined && running && (
+            <>
+              <Stages current={stageOf(assessment)} />
+              {stageOf(assessment) < 1 && (
+                <p className="muted">
+                  You can use other pages meanwhile. Keep this tab open until the malware scan is done.
+                </p>
+              )}
+            </>
           )}
           {settled?.status === "INVALID" && settled.errors.length > 0 && (
             <details className="problems">
@@ -285,20 +257,20 @@ export function AssessmentScreen({
         </form>
       )}
 
-      {outcome?.kind === "timed_out" && (
+      {phase === "timed_out" && (
         <Notice>
           <p>This is taking longer than expected. Check again later.</p>
-          <button type="button" className="lp-btn btn-secondary" onClick={retry}>
+          <button type="button" className="lp-btn btn-secondary" onClick={() => tracker.retry(assessmentId)}>
             Check again
           </button>
         </Notice>
       )}
 
-      {error !== null && (
+      {phase === "failed" && (
         <>
-          <ErrorNotice error={error} />
+          <ErrorNotice error={assessment?.error} />
           <div className="actions">
-            <button type="button" className="lp-btn btn-secondary" onClick={retry}>
+            <button type="button" className="lp-btn btn-secondary" onClick={() => tracker.retry(assessmentId)}>
               Try again
             </button>
           </div>

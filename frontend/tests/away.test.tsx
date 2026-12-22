@@ -109,7 +109,7 @@ describe("an upload", () => {
     expect(cost(view).value).toBe("");
   });
 
-  it("left: stays on the page, tells without taking the focus, and the link hands the cost over", async () => {
+  it("left: stays on the page and starts the assessment with its cost, without a word or the focus", async () => {
     const view = await startUpload();
     go("overview");
     const region = news(view);
@@ -117,10 +117,10 @@ describe("an upload", () => {
     await finish(204);
     expect(window.location.pathname).toBe("/");
     expect(news(view)).toBe(region);
-    expect(region.textContent).toContain("Your upload finished");
+    expect(region.textContent).toBe("");
     expect(document.activeElement).toBe(focused);
-    expect(starts).toEqual([]);
-    act(() => get<HTMLAnchorElement>(region, `a[href="/assessments/${ID}"]`).click());
+    expect(starts).toEqual(STARTED);
+    act(() => navigate({ name: "assessment", assessmentId: ID }));
     await wait();
     expect(window.location.pathname).toBe(`/assessments/${ID}`);
     expect(starts).toEqual(STARTED);
@@ -137,7 +137,7 @@ describe("an upload", () => {
     expect(window.location.pathname).toBe(UPLOAD);
     expect(get(view, ".chosen-file").textContent).toContain("second.csv");
     expect(cost(view).value).toBe("77");
-    expect(news(view).textContent).toContain("Your upload finished");
+    expect(starts).toEqual(STARTED);
   });
 
   it("left and failed: says so in fixed words, and can be dismissed", async () => {
@@ -160,7 +160,7 @@ describe("an upload", () => {
     expect(cost(view).value).toBe("12500.50");
   });
 
-  it("finished behind the open drawer: told once the drawer closes", async () => {
+  it("failed behind the open drawer: told once the drawer closes", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("max-width"),
       addEventListener: () => undefined,
@@ -169,10 +169,10 @@ describe("an upload", () => {
     const view = await startUpload();
     go("overview");
     act(() => get(view, "button[aria-controls=app-sidebar]").click());
-    await finish(204);
+    await finish(403);
     expect(news(view).textContent).toBe("");
     act(() => get(view, "button[aria-label='Close menu']").click());
-    expect(news(view).textContent).toContain("Your upload finished");
+    expect(news(view).textContent).toContain("Your upload did not finish");
   });
 });
 
@@ -188,16 +188,18 @@ describe("the unsent form", () => {
 });
 
 describe("signing out", () => {
-  it("forgets the notice, the cost and the form", async () => {
+  it("forgets the assessment, the cost and the form", async () => {
     const view = await startUpload();
     go("overview");
     await finish(204);
     go("upload");
     fill(view, "second.csv", "77");
+    expect(view.querySelector(".running-panel")).not.toBeNull();
     act(() => clearSession());
+    starts = [];
     act(() => signIn());
     expect(news(view).textContent).toBe("");
-    expect(view.querySelector(".chosen-file")).toBeNull();
+    expect(view.querySelector(".running-panel, .chosen-file")).toBeNull();
     expect(cost(view).value).toBe("");
     act(() => navigate({ name: "assessment", assessmentId: ID }));
     await wait();
