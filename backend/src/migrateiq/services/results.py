@@ -7,7 +7,8 @@ result object is not even read.
 
 An AWS account assessment has its own check, just as strict: the flag must be exactly True and the
 source exactly the customer's own bill, on the item and in the document, and the document must say
-it is of that kind. Neither kind passes the other's check.
+it is of that kind. Neither kind passes the other's check. Its savings and move, if it has any, also
+need the AWS Price List as the source of their prices.
 """
 
 from __future__ import annotations
@@ -33,7 +34,9 @@ from migrateiq.common.tenancy import (
 )
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.core.tco import suppress_unavailable_savings_plan
+from migrateiq.services.aws_advice import OLDER_RESULT, no_advice
 from migrateiq.services.models import (
+    ADVICE_SOURCE,
     COST_EXPLORER_SOURCE,
     KIND_AWS_ACCOUNT,
     MAX_RESULT_BYTES,
@@ -80,6 +83,12 @@ def _aws_account_outcome(assessment_id: str, document: dict[str, Any]) -> Outcom
     account = document.get("aws")
     if not isinstance(account, dict):
         raise InternalError("result_corrupt")
+    # A result stored before savings existed has none of the four fields.
+    account = no_advice(OLDER_RESULT, None) | account
+    if (account["savings"] or account["move"]) and (
+        document.get(ADVICE_SOURCE) != AWS_PRICE_LIST_SOURCE
+    ):
+        raise ServiceUnavailableError("result_not_customer_presentable")
     return Outcome(
         200,
         {

@@ -20,6 +20,9 @@ KIND_AWS_ACCOUNT = "aws_account"
 # The cost source of an AWS account assessment: the customer's own bill, not a price list.
 COST_EXPLORER_SOURCE = "aws-cost-explorer"
 
+# The field of the stored result with the source of the prices for its savings and move.
+ADVICE_SOURCE = "advice_pricing_source"
+
 UPLOAD_EXPIRY_SECONDS = 300
 GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"
 SCAN_CLEAN = "NO_THREATS_FOUND"

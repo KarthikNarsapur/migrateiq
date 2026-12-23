@@ -14,7 +14,7 @@ MAX_SERVERS_SHOWN = 500
 _CENT = Decimal("0.01")
 
 
-def _money(value: Decimal | None) -> str | None:
+def money(value: Decimal | None) -> str | None:
     # Adding zero turns "-0.00" into "0.00".
     return None if value is None else str(value.quantize(_CENT, rounding=ROUND_HALF_UP) + 0)
 
@@ -25,7 +25,7 @@ def _cost_rows(totals: Mapping[str, Decimal]) -> list[dict[str, Any]]:
     shown, others = rows[:MAX_COST_ROWS], rows[MAX_COST_ROWS:]
     if others:
         shown.append(("Other", sum((amount for _, amount in others), Decimal(0))))
-    return [{"name": name, "amount": _money(amount)} for name, amount in shown]
+    return [{"name": name, "amount": money(amount)} for name, amount in shown]
 
 
 def _server_order(server: AwsServer) -> tuple[str, bool, str, str]:
@@ -60,9 +60,9 @@ def aws_account_document(assessment_id: str, inventory: AwsInventory) -> dict[st
                 "status": inventory.cost.status,
                 "month": summary.month,
                 "currency": summary.currency,
-                "total": _money(summary.monthly_cost),
-                "net_total": _money(summary.net_monthly_cost),
-                "credits": _money(summary.credits),
+                "total": money(summary.monthly_cost),
+                "net_total": money(summary.net_monthly_cost),
+                "credits": money(summary.credits),
                 "by_service": _cost_rows(summary.cost_by_service),
                 "by_region": _cost_rows(summary.cost_by_region),
             },
