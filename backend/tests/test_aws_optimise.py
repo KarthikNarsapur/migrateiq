@@ -80,7 +80,6 @@ def check(result: Optimisation) -> None:
         assert one.notes == tuple(note for note in SuggestionNote if note in one.notes)
         assert one.new >= 0
         assert one.saving == one.saving.quantize(D("0.01"))
-        assert one.reason
         assert not (one.in_total and one.kind in (Kind.GRAVITON, Kind.COLD_STORAGE, Kind.STOPPED))
     resources = [s.resource for s in main]
     assert len(resources) == len(set(resources)), "a resource is counted twice"
@@ -138,11 +137,10 @@ def test_no_smaller_size_without_enough_history_or_room(usage: Any) -> None:
     assert (SkipReason.CPU_HISTORY in [s.reason for s in result.skipped]) is short
 
 
-def test_a_peak_that_does_not_fit_makes_it_an_option_with_an_honest_reason() -> None:
+def test_a_peak_that_does_not_fit_makes_it_an_option_with_a_note() -> None:
     result = one_server(cpu=cpu(p95=10, average=6, maximum=100))  # a nightly job
     [found] = pick(result, Kind.SMALLER)
     assert (found.proposed, found.in_total) == ("r5.large", False)
-    assert "nightly job" in found.reason
     assert found.notes == (SuggestionNote.PEAK, SuggestionNote.MEMORY_KEPT)
     assert found.confidence is Confidence.LOW
     # 0.14 * 0.8 an hour, on today's type: 115.20 - 80.64.
@@ -167,12 +165,6 @@ def test_a_full_core_is_not_replaced_by_a_thread_unless_half_is_enough(
     found = [s for s in run(estate, prices).suggestions if s.proposed == "m8i.xlarge"]
     assert all(SuggestionNote.HALF_CORES in one.notes for one in found)
     assert bool(found) is allowed
-
-
-def test_a_change_of_type_names_disk_and_network_limits() -> None:
-    for one in one_server(cpu=IDLE).suggestions:
-        if one.resource.kind == "server":
-            assert "disk and network limits can be lower" in one.reason
 
 
 def test_a_newer_generation_needs_no_history_but_not_an_old_or_slower_type() -> None:
@@ -315,7 +307,6 @@ def test_a_savings_plan_that_is_not_used_up_keeps_servers_out_of_the_total() -> 
     assert result.saving == 0
     [found] = pick(result, Kind.SMALLER)
     assert (found.saving, found.in_total) == (D("50.40"), False)
-    assert "existing Savings Plan is not used up" in found.reason
     assert found.notes == (SuggestionNote.MEMORY_KEPT, SuggestionNote.UNUSED_PLAN)
     assert pick(result, Kind.SAVINGS_PLAN) == []
 
@@ -493,7 +484,6 @@ def test_a_new_server_with_a_discount_may_use_the_plan_first() -> None:
     result = optimise(alone, servers=(windows, new))
     assert (plan_of(result), result.no_plan) == ([], NoPlan.UNBILLED_SERVERS)
     option = max(pick(result, Kind.SAVINGS_PLAN), key=lambda one: "1 year" in one.proposed)
-    assert "not in the bill yet" in option.reason
     assert option.notes == (SuggestionNote.UNBILLED_SERVERS,)
 
 
@@ -590,7 +580,6 @@ def test_a_database_reservation_after_right_sizing() -> None:
     assert one.proposed == "1 Reserved Instance, 1 year, no upfront"
     # 1,800 upfront is 50 a month, and 0.1 * 720.
     assert (three.today, three.new, three.in_total) == (D(180), D(122), False)
-    assert "1800.00 USD is due at the start" in three.reason
     assert (one.upfront, str(three.upfront)) == (None, "1800.00")
     assert (one.notes, three.notes) == ((), (SuggestionNote.THREE_YEARS,))
     assert result.saving == D(108) + D(36)

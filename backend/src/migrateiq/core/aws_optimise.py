@@ -110,7 +110,7 @@ class SkipReason(StrEnum):
 
 
 class SuggestionNote(StrEnum):
-    """What a reader has to know about one suggestion. `Suggestion.reason` has the sentence."""
+    """What a reader has to know about one suggestion."""
 
     PEAK = "too_small_for_the_highest_peak"
     MEMORY_KEPT = "memory_not_reduced"
@@ -121,28 +121,6 @@ class SuggestionNote(StrEnum):
     UNUSED_PLAN = "existing_plan_may_already_pay"
     THREE_YEARS = "instead_of_1_year"
     UNBILLED_SERVERS = "a_new_server_may_use_the_plan"
-
-
-_SENTENCES = {
-    SuggestionNote.PEAK: "But the highest peak needs more than the new type has. Work such as a "
-    "nightly job would take longer, so this is an option and not in the total.",
-    SuggestionNote.MEMORY_KEPT: "Memory was not measured, or is needed, so it is not reduced.",
-    SuggestionNote.HALF_CORES: "Its vCPUs are half a core each, not a full one. The measured use "
-    "still fits.",
-    SuggestionNote.NEEDS_DISCOUNT: "The list price of the new type is not below what is paid "
-    "today. This saves only if today's discount also applies to the new type, so it is not in the "
-    "total.",
-    SuggestionNote.HOURS_UNCLEAR: "The file does not show how long this one ran in a month. Its "
-    "cost here can be too high, so this is not in the total.",
-    SuggestionNote.HOURS_SHARED: "The bill has the hours of all servers of this type together, and "
-    "some ran only part of the month. They do not all get the same change, so this is not in the "
-    "total.",
-    SuggestionNote.UNUSED_PLAN: "An existing Savings Plan is not used up and may already pay for "
-    "this server, so this is not in the total.",
-    SuggestionNote.THREE_YEARS: "Instead of the 1-year offer, not beside it.",
-    SuggestionNote.UNBILLED_SERVERS: "A server that is not in the bill yet may use the plan first, "
-    "and what it costs today is not known, so this is not in the total.",
-}
 
 
 class NoPlan(StrEnum):
@@ -178,7 +156,6 @@ class Suggestion:
     today: Decimal
     new: Decimal
     saving: Decimal
-    reason: str
     confidence: Confidence
     in_total: bool
     notes: tuple[SuggestionNote, ...] = ()  # in the order of the enum
@@ -220,7 +197,6 @@ def _suggest(
     change: tuple[str, str],
     today: Decimal,
     saving: Decimal,
-    reason: str,
     confidence: Confidence,
     *,
     in_total: bool,
@@ -231,32 +207,29 @@ def _suggest(
     today, saving = _cut(today), _cut(saving)
     if not ZERO < saving <= today:
         return []
-    one = Suggestion(
-        kind,
-        resource,
-        *change,
-        today,
-        today - saving,
-        saving,
-        reason,
-        confidence,
-        in_total,
-        upfront=upfront,
-    )
-    return [_noted(one, *notes)]
+    return [
+        Suggestion(
+            kind,
+            resource,
+            *change,
+            today,
+            today - saving,
+            saving,
+            confidence,
+            in_total,
+            _ordered(notes),
+            upfront,
+        )
+    ]
 
 
-def _noted(one: Suggestion, *notes: SuggestionNote) -> Suggestion:
-    """With the sentences of the notes behind its reason."""
-    return replace(
-        one,
-        reason=" ".join([one.reason, *(_SENTENCES[note] for note in notes)]),
-        notes=tuple(note for note in SuggestionNote if note in {*one.notes, *notes}),
-    )
+def _ordered(notes: Iterable[SuggestionNote]) -> tuple[SuggestionNote, ...]:
+    return tuple(sorted(set(notes), key=list(SuggestionNote).index))
 
 
 def _option(one: Suggestion, why: SuggestionNote) -> Suggestion:
-    return replace(_noted(one, why), confidence=Confidence.LOW, in_total=False)
+    notes = _ordered((*one.notes, why))
+    return replace(one, notes=notes, confidence=Confidence.LOW, in_total=False)
 
 
 def _lower(confidence: Confidence) -> Confidence:
@@ -356,7 +329,6 @@ class _Machine:
     types: list[_Type]
     # Whether an existing Savings Plan would cover this type as well as it covers today's.
     plan_follows: Callable[[str], bool]
-    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,23 +417,6 @@ def _change(machine: _Machine, new: _Type) -> tuple[Decimal, _Remaining]:
     return cost.on_demand - remaining, _Remaining(new.name, remaining, share)
 
 
-def _why(machine: _Machine, new: _Type) -> str:
-    parts = []
-    if new.vcpu < machine.vcpu and machine.cpu:
-        parts.append(
-            f"Busy hours use {machine.cpu.p95:.0f} % of {machine.vcpu} vCPUs. "
-            f"The new type has {new.vcpu}."
-        )
-    if new.memory < machine.memory and machine.memory_use:
-        parts.append(f"Memory use never went above {machine.memory_use.maximum:.0f} %.")
-    if not _smaller(machine, new):
-        parts.append("A newer type with at least the same vCPUs and memory for less.")
-    if new.architecture is not machine.architecture:
-        parts.append("It has a Graviton (ARM) processor, so the software must be tested on it.")
-    parts.append("Its disk and network limits can be lower: check them first.")
-    return " ".join([*parts, machine.note]).strip()
-
-
 def _type_notes(
     machine: _Machine, new: _Type, *, peak_fits: bool, sure_price: bool
 ) -> list[SuggestionNote]:
@@ -511,7 +466,6 @@ def _improve(machine: _Machine, basis: Basis) -> tuple[list[Suggestion], _Remain
             (machine.name, new.name),
             cost.total,
             saving,
-            _why(machine, new),
             Confidence.LOW if unsure else Confidence.MEDIUM,
             in_total=in_total,
             notes=_type_notes(machine, new, peak_fits=number != 1, sure_price=sure_price),
@@ -704,7 +658,6 @@ class _Finder:
                 None,
                 self._types[key],
                 lambda _: False,
-                "Check first that the engine version supports the new class.",
             )
             self.name_gaps(machine)
             found, remaining = self.unclear(
@@ -738,8 +691,6 @@ class _Finder:
                     (disk.type, "deleted"),
                     cost,
                     cost,
-                    "Attached to no server. Delete it if nobody needs the data. A snapshot kept "
-                    "first has its own cost, which is not taken off here.",
                     self.level(Confidence.MEDIUM),
                     in_total=True,
                 )
@@ -756,8 +707,6 @@ class _Finder:
                 ("stopped, disks kept", "disks deleted"),
                 cost,
                 cost,
-                "The server is stopped but its disks still cost. Delete both if they are no longer "
-                "needed. A snapshot kept first has its own cost, which is not taken off here.",
                 Confidence.LOW,
                 in_total=False,
             )
@@ -781,7 +730,6 @@ class _Finder:
             ("gp2", f"gp3, {iops} IOPS, {mibps} MiB/s"),
             cost,
             cost * (1 - new / old),
-            "gp3 gives the same IOPS and throughput for less, and changes while the disk is used.",
             self.level(Confidence.HIGH),
             in_total=True,
         )
@@ -822,8 +770,6 @@ class _Finder:
                     ("S3 Standard", "S3 Standard-IA"),
                     cost,
                     cost * (1 - ratio),
-                    "Only for data read less than about once a month, which is not known here. "
-                    "Reading it and moving it there cost extra and are not included.",
                     Confidence.LOW,
                     in_total=False,
                 )
@@ -925,12 +871,6 @@ class _Finder:
         unbilled, known = self._unbilled(years, paid)
         today = _replaced(always, others + unbilled, commitment, month)
         main = years == 1
-        text = (
-            f"Covers {COMMITMENT_SHARE:.0%} of the servers that run all the time, after the "
-            "other changes and existing commitments. It is paid every hour of the term, also when "
-            "nothing uses it. Preferred to Reserved Instances, which do not follow a server to "
-            "another family or Region. An estimate from monthly totals."
-        )
         made = _suggest(
             Kind.SAVINGS_PLAN,
             Resource("account"),
@@ -941,7 +881,6 @@ class _Finder:
             ),
             today,
             today - commitment * self.costs.month_hours,
-            text,
             self.level(Confidence.MEDIUM) if main else Confidence.LOW,
             in_total=main,
             notes=() if main else (SuggestionNote.THREE_YEARS,),
@@ -983,14 +922,7 @@ class _Finder:
             count = len(worth) - int(len(worth) * (1 - COMMITMENT_SHARE))
             today = sum(worth[:count], ZERO)
             main = years == 1 and payment is Payment.NO_UPFRONT
-            text = (
-                f"For {count} of {len(paid)} databases of this class that run all the time, after "
-                "the other changes and existing reservations. It is paid for the whole term, also "
-                "when nothing uses it."
-            )
             due = (offer.upfront * count).quantize(_CENT) if offer.upfront else None
-            if due:
-                text += f" {due} USD is due at the start."
             upfront = "no" if payment is Payment.NO_UPFRONT else payment
             self.found += _suggest(
                 Kind.RESERVATION,
@@ -1002,7 +934,6 @@ class _Finder:
                 ),
                 today,
                 today - monthly * count,
-                text,
                 self.level(Confidence.MEDIUM) if main else Confidence.LOW,
                 in_total=main,
                 notes=() if years == 1 else (SuggestionNote.THREE_YEARS,),

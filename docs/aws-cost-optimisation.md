@@ -66,11 +66,12 @@ commitment. Without CPU data the cost is for a full month, and changes are optio
   gets an equal part, and the change is in the total only if all of them get the same one: only their sum is known.
 - "Newer" means a higher generation number. In `m7a`, `c7a`, `r7a` and later AMD types a vCPU is a full core. Intel types
   and older AMD types need twice as many vCPUs to replace them.
-- Every change of type says that disk and network limits can be lower.
+- With every change of type, a reader has to be told that disk and network limits can be lower.
 - `gp3` gets the IOPS and throughput that the `gp2` volume can reach, bursts included: at least 3,000 IOPS, and 128 MiB/s
   up to 170 GiB or 250 MiB/s above.
-- `notes` has the codes of what must be shown with a suggestion (`SuggestionNote`), and `reason` has the same in
-  sentences. `upfront` is the amount due at the start of a reservation.
+- `notes` has the codes of what must be shown with a suggestion (`SuggestionNote`).
+  `docs/aws-assessment-api.md` has their meaning, and what is true for every suggestion of a kind. `upfront` is the
+  amount due at the start of a reservation.
 - Servers and databases that are not judged are listed in `skipped` with a reason.
 
 **Commitments**
@@ -160,8 +161,8 @@ held down, so its use says too little.
 
 - Only plain `c`, `m`, `r` and `t` types are judged. Types with local disks, more network, GPUs or `flex` are not.
 - A new type can be from another processor maker (`m5` to `m6a`). Network and disk speed limits are not compared.
-- Suggestions do not check Auto Scaling groups, or which database class an engine version supports. The text says so
-  for databases.
+- Suggestions do not check Auto Scaling groups, or which database class an engine version supports. The contract says
+  so for databases.
 - An unattached volume's saving does not take off the cost of a snapshot kept first.
 - Not included: Reserved Instances for servers, Database Savings Plans, Aurora Serverless, RDS storage advice, extra IOPS of RDS `gp3`, backups,
   snapshots and S3 requests. Their cost is in the unmatched part.

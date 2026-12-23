@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 import pytest
 
 from aws_cost_helpers import (
+    RDS,
     REGION,
     bill,
     bucket,
@@ -31,18 +33,30 @@ from aws_cost_helpers import (
     server_bill,
 )
 from migrateiq.common.errors import ServiceUnavailableError
-from migrateiq.core import aws_optimise
-from migrateiq.core.aws_inventory import AwsInventory, RegionStatus
+from migrateiq.core import aws_costs, aws_move, aws_optimise
+from migrateiq.core.aws_inventory import WARNING_PAYMENTS_EXCEED_LINES, AwsInventory, RegionStatus
 from migrateiq.core.price_snapshot import seal
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.service_prices import parse_service_prices
 from migrateiq.services import aws_advice, pricing_source
-from migrateiq.services.aws_advice import NOTE_TEXTS, advice
+from migrateiq.services.aws_advice import advice
 from migrateiq.services.validation import MoveRequest
 
 DOC = Path(__file__).resolve().parents[2] / "docs" / "aws-assessment-api.md"
 TARGET = "ap-southeast-1"
 BIG = {"cpu": cpu(20, 10, 30)}  # a server that is too large
+
+
+ENUMS = [
+    one
+    for module in (aws_costs, aws_optimise, aws_move)
+    for _, one in inspect.getmembers(module, inspect.isclass)
+    if issubclass(one, StrEnum) and one.__module__ == module.__name__
+]
+
+
+def enum_name(one: type[StrEnum]) -> str:
+    return f"{one.__module__.rpartition('.')[2]}.{one.__name__}"
 
 
 class Log:
@@ -120,15 +134,21 @@ class TestContract:
         assert shape({**moving, "blockers": []}) == shape(found)
         assert set(moving) == set(found)
 
-    def test_every_code_of_the_module_is_in_the_document(self) -> None:
-        text = DOC.read_text()
-        codes = {*NOTE_TEXTS.values(), *aws_advice.NOT_INCLUDED.values(), *aws_optimise.Kind}
-        assert [code for code in codes if f"`{code}`" not in text] == []
+    @pytest.mark.parametrize("codes", ENUMS, ids=enum_name)
+    def test_the_document_lists_exactly_the_codes_of_the_calculation(
+        self, codes: type[StrEnum]
+    ) -> None:
+        """Also of an enum that is new: each needs its own heading under "Codes"."""
+        heading = rf"^### .*\(`{re.escape(enum_name(codes))}`\)$"
+        (part,) = re.findall(rf"{heading}\n(.*?)(?=^##)", DOC.read_text(), re.S | re.M)
+        assert re.findall(r"^\| `([^`]+)` \|", part, re.M) == list(codes)
 
-    def test_the_sentences_that_become_codes_are_still_in_the_calculation(self) -> None:
-        source = inspect.getsource(aws_optimise)
-        assert [text for text in NOTE_TEXTS if text not in source] == []
-        assert "USD is due at the start." in source
+    def test_the_document_lists_the_codes_for_a_missing_part(self) -> None:
+        names = ("PRICES_UNAVAILABLE", "NO_RESOURCES", "NOTHING_TO_MOVE", "CALCULATION_FAILED")
+        names += ("RESULT_TOO_LARGE", "OLDER_RESULT")
+        text = DOC.read_text()
+        assert all(f"`{getattr(aws_advice, name)}`" in text for name in names)
+        assert f"`{WARNING_PAYMENTS_EXCEED_LINES}`" in text
 
 
 class TestSavings:
@@ -191,8 +211,7 @@ class TestSavings:
 
     def test_the_payment_at_the_start_and_the_replaced_commitment_are_named(self) -> None:
         one = database(kind="db.r5.large")
-        costs = bill(line("APS3-InstanceUsage:db.r5.large", "180", "720", "Amazon Relational "
-                          "Database Service"))  # fmt: skip
+        costs = bill(line("APS3-InstanceUsage:db.r5.large", "180", "720", RDS))
         savings = run(inventory(costs, databases=(one,)))["savings"]
         (three,) = [r for r in savings["options"] if r["kind"] == "reserved_database"]
         assert three["upfront"] == "1800.00"
@@ -211,6 +230,12 @@ class TestSavings:
         savings = run(estate, load=lambda region: price_file(region, m8i="0.15"))["savings"]
         rows = savings["suggestions"] + savings["options"]
         assert note in {code for row in rows for code in row["notes"]}
+
+    def test_a_class_of_databases_without_a_reservation_is_named(self) -> None:
+        costs = bill(line("InstanceUsage:db.m5.xlarge", "288", "720", RDS))
+        savings = run(inventory(costs, databases=(database(cpu=cpu()),)))["savings"]
+        skipped = {(one["resource_kind"], one["reason"]) for one in savings["skipped"]}
+        assert ("database_class", "no_reservation_is_sold") in skipped
 
     def test_a_plan_with_room_makes_changes_options(self) -> None:
         kind = "m5.xlarge"
@@ -234,7 +259,7 @@ class TestMove:
         assert abs(real + rest - Decimal(found["bill"]["total"])) <= Decimal("0.05")
         assert found["source_regions"] == [REGION] and found["account"] == "same"
         assert found["buckets_without_region"] == 1
-        assert found["not_included"] == list(aws_advice.NOT_INCLUDED.values())[:8]
+        assert found["not_included"] == list(aws_move.NOT_PRICED_NEEDS)
         estimated = [s for s in found["services"] if s["estimated_target"]]
         assert found["estimate"]["today"] == str(sum(Decimal(s["real_today"]) for s in estimated))
         assert found["estimate"]["not_estimated"] == len(found["services"]) - len(estimated)

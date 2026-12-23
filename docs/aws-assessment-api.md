@@ -144,33 +144,18 @@ In every one of these cases the rest of the result is complete.
 - `saving` is the sum of all `suggestions`, also of those above the cap, and never more than `today`.
 - **`options` are never in a total, and must not be added up**: many replace a suggestion or each other.
 - Both lists are sorted by saving, largest first, and hold at most 500. The `_count` fields are the full numbers.
-- `kind`: `smaller_size`, `newer_generation`, `graviton`, `gp2_to_gp3`, `unattached_volume`,
-  `disks_of_a_stopped_server`, `s3_infrequent_access`, `savings_plan`, `reserved_database`.
 - `resource.kind`: `server`, `disk`, `database`, `bucket`, `account` (a Savings Plan; no Region or id) or
   `database_class` (a reservation; its id is class, engine, licence and deployment). `name` is for servers only.
 - `current` and `proposed` are short names to show as they are, such as `gp3, 3000 IOPS, 128 MiB/s`.
-- `confidence`: `high`, `medium`, `low`. `upfront` is what is due at the start of a reservation, or null.
+- `upfront` is what is due at the start for all reservations of the row, or null.
 - The CPU and memory fields are percentages. They are null for other kinds, and when not measured.
 - `no_plan` says why no Savings Plan is in the total. It is null when there is one.
-- `skipped` counts resources by kind and reason. One resource can be there for two reasons.
+- `skipped` counts what is not judged, or only in part, by kind and reason. One resource can be there for two reasons. Its
+  `resource_kind` is `server`, `disk`, `database`, `bucket` or `database_class`.
 - `unmatched` is the part of the bill that belongs to no resource. `rows` has the 50 largest, and `count` all. It is null with
   `list`.
 - `regions_not_priced` are Regions with resources for which there is no price file.
-- The values of `no_plan`, `skipped`, `unmatched.reason` and `limits` are in `docs/aws-cost-optimisation.md` and
-  `core/aws_costs.py`. **Each limit has to be shown with the figures.**
-
-`notes` on a suggestion or option:
-
-| Note | Meaning |
-|---|---|
-| `too_small_for_the_highest_peak` | Work such as a nightly job would take longer |
-| `memory_not_reduced` | Memory was not measured, or is needed |
-| `half_core_vcpus` | A vCPU of the new type is half a core, not a full one |
-| `needs_todays_discount` | Saves only if today's discount also applies to the new type |
-| `hours_not_known` | It may not have run last month, and the cost can be that of a deleted one |
-| `hours_shared` | The bill has the hours of several part-time servers together |
-| `existing_plan_may_already_pay` | A Savings Plan is not used up |
-| `instead_of_1_year` | Replaces the 1-year commitment. Never add the two |
+- **Each entry of `limits`, and each of `notes`, has to be shown with the figures.** All codes are under "Codes".
 
 These follow from the kind, and have no note:
 
@@ -178,7 +163,8 @@ These follow from the kind, and have no note:
   engine version supports the class. For `graviton`, test the software on ARM.
 - `unattached_volume`, `disks_of_a_stopped_server`: a snapshot kept first has its own cost.
 - `s3_infrequent_access`: only for data read less than once a month. Reading and moving it cost extra.
-- `savings_plan`, `reserved_database`: paid for the whole term, also when nothing uses it.
+- `savings_plan`, `reserved_database`: paid for the whole term, also when nothing uses it. They cover about 80 % of what
+  runs all the time, after the other changes and existing commitments.
 
 ## Move
 
@@ -247,11 +233,215 @@ source Regions).
 - `blockers`: most resources first, at most 500, each with at most 20 `resources`. `commitments`: first to end first, at
   most 500. `not_analysed_rows`: the 50 largest.
 - `hourly_commitment` is USD an hour and keeps all its digits.
-- `not_included` is what a move also needs and nothing here prices: `snapshots_and_images`, `network_components`,
-  `data_transfer_at_the_target`, `requests`, `encryption_keys`, `changes_during_the_move`, `tools_and_downtime`,
-  `licences`, and in the same Region `transfer_between_zones`, `object_copy_requests`, `shared_snapshots`,
-  `encryption_again`. It has to be shown.
-- The other codes and their meaning are in `docs/aws-move.md` and `core/aws_move.py`.
+- `not_included` is what a move also needs and nothing here prices. It has to be shown.
+- `bill_warnings` can have `servers_by_payment_exceeds_lines`: AWS changed the bill during the read.
+
+## Codes
+
+Each list is complete, in the order of its enum in `backend/src/migrateiq/core`. A test fails when they differ.
+
+### `savings.basis` (`aws_costs.Basis`)
+
+| Code | Meaning |
+|---|---|
+| `bill` | From the customer's own bill |
+| `list` | Estimated from AWS list prices |
+
+### `savings.limits` (`aws_costs.Limit`)
+
+| Code | Meaning |
+|---|---|
+| `estimated_from_list_prices` | There is no bill |
+| `shared_commitments_not_visible` | Commitments of other accounts are not in the file |
+| `discounts_not_in_the_costs` | The bill has discounts apart, so the costs are before discounts |
+| `bill_changed_while_it_was_read` | AWS changed the bill during the read. Parts may not fit together |
+| `how_servers_were_paid_for_is_not_known` | The bill has no list of payments, so this is a guess from the price |
+| `commitments_not_read_so_none_is_suggested_and_savings_may_be_too_high` | In at least one Region |
+| `monthly_totals_do_not_show_the_hours_of_use` | The hours of the day are not known |
+| `hours_of_part_time_servers_of_one_type_are_shared_out` | Their hours are split in proportion |
+| `a_new_resource_may_have_replaced_a_deleted_one` | It may have got the cost of the old one |
+| `savings_assume_the_new_type_gets_the_same_discount` | As today's type |
+| `some_servers_have_no_cost_in_the_bill` | They are new since the billed month. Their cost and savings are not in the figures |
+| `a_savings_plan_up_to_2_percent_unused_counts_as_used_up` | An existing plan is nearly used up |
+
+### `savings.unmatched`: `reason` (`aws_costs.Reason`)
+
+| Code | Meaning |
+|---|---|
+| `other_service` | Cost shown, savings not analysed |
+| `unknown_usage` | A kind of usage that is not analysed, such as snapshots or requests |
+| `commitment_fee` | The unused part of a commitment |
+| `no_resource` | Deleted, stopped or restarted since, or in a Region that was not read |
+| `cannot_split` | The resources differ, and the file cannot tell them apart |
+
+### `savings.suggestions` and `savings.options`: `kind` (`aws_optimise.Kind`)
+
+| Code | Meaning |
+|---|---|
+| `smaller_size` | A smaller server or database |
+| `newer_generation` | A newer, cheaper type with at least the same vCPU and memory |
+| `graviton` | A type with an ARM processor |
+| `gp2_to_gp3` | A `gp3` disk with the same IOPS and throughput |
+| `unattached_volume` | A disk attached to nothing |
+| `disks_of_a_stopped_server` | The server is stopped and its disks still cost |
+| `s3_infrequent_access` | S3 Standard to Standard-IA |
+| `savings_plan` | A Compute Savings Plan for servers |
+| `reserved_database` | Reserved Instances for databases |
+
+### `confidence` (`aws_optimise.Confidence`)
+
+| Code | Meaning |
+|---|---|
+| `high` | Little can change it |
+| `medium` | Based on two weeks of use and monthly totals |
+| `low` | An option, or little is known |
+
+### `savings.skipped`: `reason` (`aws_optimise.SkipReason`)
+
+| Code | Meaning |
+|---|---|
+| `not_priced_or_not_in_the_bill` | Its cost is not known |
+| `no_list_price` | We have no price for it |
+| `a_commitment_may_already_pay` | So no saving is claimed |
+| `spot` | A Spot server |
+| `scheduled_or_capacity_block` | Bought for a fixed time |
+| `dedicated_hardware` | Dedicated tenancy or host |
+| `special_hardware` | Such as GPUs or local disks. No other type is suggested |
+| `not_enough_cpu_history` | Less than a week. A newer type of the same size can still be suggested |
+| `hours_it_ran_last_month_not_known` | Changes are options outside the total |
+| `not_shown_to_run_all_the_time_so_no_reservation` | A database, or a class of databases |
+| `no_reservation_is_sold` | AWS sells none for this class of databases, or we have no price |
+| `a_reservation_would_not_be_cheaper` | For this class of databases |
+
+### `savings.suggestions` and `savings.options`: `notes` (`aws_optimise.SuggestionNote`)
+
+| Code | Meaning |
+|---|---|
+| `too_small_for_the_highest_peak` | Work such as a nightly job would take longer |
+| `memory_not_reduced` | Memory was not measured, or is needed |
+| `half_core_vcpus` | A vCPU of the new type is half a core, not a full one |
+| `needs_todays_discount` | Saves only if today's discount also applies to the new type |
+| `hours_not_known` | The file does not show how long it ran, so its cost here can be too high |
+| `hours_shared` | The bill has the hours of several part-time servers together |
+| `existing_plan_may_already_pay` | A Savings Plan is not used up |
+| `instead_of_1_year` | Replaces the 1-year commitment. Never add the two |
+| `a_new_server_may_use_the_plan` | A server that is not in the bill yet may use the plan first, and what it costs is not known |
+
+### `savings.no_plan` (`aws_optimise.NoPlan`)
+
+| Code | Meaning |
+|---|---|
+| `commitments_not_read` | In at least one Region |
+| `an_existing_plan_is_not_used_up` | A second one would be a mistake |
+| `no_server_with_on_demand_cost` | That we can price |
+| `no_server_ran_all_month` | A plan is paid for every hour |
+| `existing_commitments_cover_unknown_hours` | The bill does not say in which hours the rest is on demand |
+| `a_server_that_is_not_in_the_bill_may_use_the_plan` | The plan is in `options` |
+| `a_plan_would_not_be_cheaper` | It costs as much as today, or more |
+
+### `move.services`, `move.not_priced` and `move.item_notes`: `service` (`aws_move.Service`)
+
+| Code | Meaning |
+|---|---|
+| `servers` | EC2 |
+| `disks` | EBS |
+| `databases` | RDS and Aurora |
+| `buckets` | S3 |
+
+### `move.not_priced`: `reason` (`aws_move.Reason`)
+
+| Code | Meaning |
+|---|---|
+| `today_not_priced` | No usable price in the source Region |
+| `target_not_priced` | No usable price at the target. It may well be sold there |
+| `not_offered` | Not in the price list of the target Region: see `blockers` |
+| `spot` | A Spot server |
+| `other_lifecycle` | Bought for a fixed time |
+| `tenancy` | Dedicated tenancy or host |
+| `serverless` | Aurora Serverless |
+| `size_unknown` | The file does not say how large it is |
+| `not_measured` | A bucket with no size and no object count. It may be empty |
+| `cluster_not_in_file` | The database is priced with a cluster that is not in the file |
+
+### `move.item_notes`: `note` (`aws_move.Note`)
+
+| Code | Meaning |
+|---|---|
+| `stopped` | Nothing to pay for the server itself |
+| `deleted` | Nothing to pay |
+| `empty` | An empty bucket |
+| `priced_with_cluster` | The price is on the cluster |
+| `requests_not_included` | The price has no disk requests |
+| `performance_not_included` | The price has no extra IOPS or throughput |
+| `cluster_not_in_file` | Aurora: the storage is in no price |
+
+### `move.blockers`: `kind` (`aws_move.BlockerKind`)
+
+| Code | Meaning |
+|---|---|
+| `server_type` | `detail` is the operating system code |
+| `database_class` | `detail` is the engine and deployment |
+| `disk_type` | EBS |
+| `database_storage` | `detail` is the engine and deployment |
+| `storage_class` | S3 |
+
+### `move.blockers`: `notes` (`aws_move.BlockerNote`)
+
+| Code | Meaning |
+|---|---|
+| `engine_version_not_checked` | The alternative may need a newer engine version |
+
+### `estimate.notes` and `estimate_notes` (`aws_move.EstimateNote`)
+
+| Code | Meaning |
+|---|---|
+| `discount_may_not_move` | A commitment stays behind, so the estimate can be too low |
+| `unknown_discount_may_not_move` | The real cost is clearly below list price, and the file does not explain it |
+| `commitments_unread` | There may be a commitment that stays behind |
+
+### `estimate_gap` (`aws_move.EstimateGap`)
+
+| Code | Meaning |
+|---|---|
+| `no_bill` | There is no bill |
+| `part_unread` | This service could not be read in full |
+| `no_real_cost` | The bill has no cost for it |
+| `nothing_to_compare` | No item has a price on both sides |
+| `size_unknown` | Something without a price can be of any size |
+| `share_too_small` | Too little of it has a price on both sides |
+| `bill_far_from_list` | The real cost is far from the list prices of the same things |
+
+### `transfer_status` (`aws_move.TransferStatus`)
+
+| Code | Meaning |
+|---|---|
+| `priced` | `transfer_cost` is there |
+| `not_priced` | We have no price, or no size |
+| `same_region` | No charge for transfer between Regions |
+
+### `tied_to` (`aws_move.TiedTo`)
+
+| Code | Meaning |
+|---|---|
+| `region` | It does not follow to another Region |
+| `account` | It stays with the old account, unless sharing is on in the organisation |
+
+### `move.not_included` (`aws_move.NotIncluded`)
+
+| Code | Meaning |
+|---|---|
+| `snapshots_and_images` | Also backups, and the temporary copies a move makes |
+| `network_components` | Load balancers, NAT gateways, public IP addresses, VPN and Direct Connect |
+| `data_transfer_at_the_target` | To the internet, between zones and to other Regions |
+| `requests` | S3 and disk requests, retrieval from archive classes and early deletion |
+| `encryption_keys` | And copying data that is encrypted with them |
+| `changes_during_the_move` | They are transferred again |
+| `tools_and_downtime` | Also testing and people's time |
+| `licences` | And AWS Marketplace subscriptions, which can be tied to an account |
+| `transfer_between_zones` | Same Region only: when servers or databases copy data directly |
+| `object_copy_requests` | Same Region only: S3 requests for the new account |
+| `shared_snapshots` | Same Region only: and their storage while both exist |
+| `encryption_again` | Same Region only: with a key of the new account |
 
 ## Storage
 

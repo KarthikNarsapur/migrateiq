@@ -7,7 +7,6 @@ or after an error, the part is None and a code says why (CLAUDE.md rule 13).
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -19,8 +18,6 @@ from migrateiq.common.errors import ServiceUnavailableError
 from migrateiq.core.aws_costs import AwsCosts, Basis, Unmatched, compute_costs
 from migrateiq.core.aws_inventory import AwsInventory, Usage
 from migrateiq.core.aws_move import (
-    NOT_PRICED_NEEDS,
-    SAME_REGION_NOT_PRICED,
     AffectedCommitment,
     Bill,
     Blocker,
@@ -46,42 +43,7 @@ CALCULATION_FAILED = "calculation_failed"
 RESULT_TOO_LARGE = "result_too_large"
 OLDER_RESULT = "older_result"
 
-# The calculation explains a suggestion in sentences only. These parts of them are the codes of the
-# contract. A test fails when one is no longer in the calculation.
-NOTE_TEXTS = {
-    "But the highest peak": "too_small_for_the_highest_peak",
-    "so it is not reduced": "memory_not_reduced",
-    "Its vCPUs are half a core each": "half_core_vcpus",
-    "This saves only if today's": "needs_todays_discount",
-    "does not show how long this one ran": "hours_not_known",
-    "all servers of this type together": "hours_shared",
-    "existing Savings Plan is not used up": "existing_plan_may_already_pay",
-    "Instead of the 1-year": "instead_of_1_year",
-}
-UPFRONT = re.compile(r"([0-9]+\.[0-9]{2}) USD is due at the start\.")
 _NEW_TYPE = frozenset({Kind.SMALLER, Kind.NEWER, Kind.GRAVITON})
-
-# The codes of the sentences in core/aws_move.py, in their order.
-NOT_INCLUDED = dict(
-    zip(
-        (*NOT_PRICED_NEEDS, *SAME_REGION_NOT_PRICED),
-        (
-            "snapshots_and_images",
-            "network_components",
-            "data_transfer_at_the_target",
-            "requests",
-            "encryption_keys",
-            "changes_during_the_move",
-            "tools_and_downtime",
-            "licences",
-            "transfer_between_zones",
-            "object_copy_requests",
-            "shared_snapshots",
-            "encryption_again",
-        ),
-        strict=True,
-    )
-)
 
 type _Load = Callable[[str], ServicePrices]
 
@@ -212,7 +174,6 @@ def _describer(inventory: AwsInventory) -> Callable[[Suggestion], dict[str, Any]
         if one.kind in _NEW_TYPE:
             cpu, memory = use.get((resource.kind, resource.region, resource.id), (None, None))
         name = names.get((resource.region or "", resource.id or ""))
-        upfront = UPFRONT.search(one.reason)
         return {
             "kind": one.kind,
             "resource": {
@@ -227,8 +188,8 @@ def _describer(inventory: AwsInventory) -> Callable[[Suggestion], dict[str, Any]
             "after": money(one.new),
             "saving": money(one.saving),
             "confidence": one.confidence,
-            "notes": [code for text, code in NOTE_TEXTS.items() if text in one.reason],
-            "upfront": upfront[1] if upfront else None,
+            "notes": list(one.notes),
+            "upfront": money(one.upfront),
             "cpu_p95": cpu.p95 if cpu else None,
             "cpu_maximum": cpu.maximum if cpu else None,
             "memory_maximum": memory.maximum if memory else None,
@@ -300,7 +261,6 @@ def _move(inventory: AwsInventory, move: MoveRequest, load: _Load) -> dict[str, 
     reasons = Counter((i.service, reason) for i in plan.items for reason in i.reasons)
     notes = Counter((i.service, note) for i in plan.items for note in i.notes)
     gaps = plan.gaps
-    needs = (*gaps.not_priced_needs, *gaps.same_region_not_priced)
     return {
         "target_region": target,
         "account": "same" if move.same_account else "other",
@@ -340,7 +300,7 @@ def _move(inventory: AwsInventory, move: MoveRequest, load: _Load) -> dict[str, 
         "buckets_without_region": len(gaps.buckets_without_region),
         "buckets_not_measured": gaps.buckets_not_measured,
         "bill_warnings": list(gaps.bill_warnings),
-        "not_included": [NOT_INCLUDED[need] for need in needs],
+        "not_included": [*gaps.not_priced_needs, *gaps.same_region_not_priced],
     }
 
 
