@@ -527,6 +527,45 @@ def test_a_server_that_a_new_reservation_covers_in_part_may_use_the_plan_first()
     assert option.notes == (SuggestionNote.COVERED_SERVERS,)
 
 
+@pytest.mark.parametrize(("windows_net", "in_total"), [("259.20", True), ("172.80", False)])
+def test_a_change_that_moves_an_existing_plan_is_an_option_when_discounts_differ(
+    windows_net: str, in_total: bool
+) -> None:
+    """The plan pays for a tenth of t2.medium, and saves less on t3.medium. Linux has 10 % off."""
+    cost = bill(
+        line("APS3-BoxUsage:t2.medium", "34.92", 720, net="31.68"),
+        line("APS3-BoxUsage:m5.xlarge", "288", 720, net=windows_net),
+        payments=(
+            paid("BoxUsage:t2.medium", "32.40", 648),
+            paid("BoxUsage:t2.medium", "2.52", 72, PLANS),
+            paid("BoxUsage:m5.xlarge", "288", 720, operation=WINDOWS),
+        ),
+    )
+    fleet = (server(1, "t2.medium", cpu=IDLE), server(2, operation=WINDOWS, cpu=BUSY))
+    owned = commitment(hourly_commitment=D("0.0035"))
+    result = optimise(cost, servers=fleet, commitments=(owned,))
+    [found] = [one for one in result.suggestions if one.proposed == "t3.medium"]
+    assert (found.in_total, found.saving) == (in_total, D("3.24"))
+    assert (SuggestionNote.PLAN_MOVES in found.notes) is not in_total
+
+
+def test_a_discount_that_is_larger_than_the_linux_cost_does_not_hide_the_plan() -> None:
+    """The line has both systems, so all of its discount can be the one of Linux."""
+    cost = bill(
+        line("APS3-BoxUsage:m5.xlarge", "1584", 4320, net="1425.60"),
+        line("APS3-BoxUsage:m5.large", "216", 2160, net="194.40"),
+        payments=(
+            paid("BoxUsage:m5.xlarge", "144", 720),
+            paid("BoxUsage:m5.xlarge", "1440", 3600, operation=WINDOWS),
+            paid("BoxUsage:m5.large", "216", 2160),
+        ),
+    )
+    fleet = [server(1), *(server(n, operation=WINDOWS) for n in range(2, 7))]
+    fleet += [server(n, "m5.large") for n in range(7, 10)]
+    [found] = plan_of(optimise(cost, servers=tuple(fleet)))
+    assert found.saving > 80
+
+
 def test_a_new_database_does_not_take_the_advice_from_the_others() -> None:
     cost = bill(line("InstanceUsage:db.r5.large", "900", 3600, RDS))
     for count in (5, 6):
@@ -569,6 +608,7 @@ def test_the_codes_that_the_api_shows() -> None:
         "hours_not_known",
         "hours_shared",
         "existing_plan_may_already_pay",
+        "an_existing_plan_may_move_to_another_server",
         "instead_of_1_year",
         "a_new_server_may_use_the_plan",
         "a_server_with_a_commitment_may_use_the_plan",

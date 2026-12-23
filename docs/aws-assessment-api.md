@@ -329,6 +329,7 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `hours_not_known` | The file does not show how long it ran, so its cost here can be too high |
 | `hours_shared` | The bill has the hours of several part-time servers together |
 | `existing_plan_may_already_pay` | A Savings Plan is not used up |
+| `an_existing_plan_may_move_to_another_server` | With the new type the plan may pay for other servers, and the discounts differ, so the total can fall less |
 | `instead_of_1_year` | Replaces the 1-year commitment. Never add the two |
 | `a_new_server_may_use_the_plan` | A server without a cost in the bill may use the plan first, and what it costs is not known |
 | `a_server_with_a_commitment_may_use_the_plan` | The commitment may cover it only in part, and what the rest costs is not known |

@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
-from functools import partial
+from functools import cached_property, partial
 from typing import NamedTuple
 
 from migrateiq.core.aws_costs import (
@@ -52,6 +52,7 @@ MIN_SIZE_SHARE = Decimal("0.25")
 MIN_SAVING_SHARE = Decimal("0.05")
 # A commitment cannot be undone. The rest is room for the options below and for later changes.
 COMMITMENT_SHARE = Decimal("0.8")
+_SAME_RATE = Decimal("0.001")  # rounding in the bill
 # Older types are never suggested, although AWS marks some, such as m4 and t2, as current.
 MIN_GENERATION = 5
 # S3 bills an object in Standard-IA as at least 128 KiB. Small buckets are not worth a test.
@@ -120,6 +121,7 @@ class SuggestionNote(StrEnum):
     HOURS_UNCLEAR = "hours_not_known"
     HOURS_SHARED = "hours_shared"
     UNUSED_PLAN = "existing_plan_may_already_pay"
+    PLAN_MOVES = "an_existing_plan_may_move_to_another_server"
     THREE_YEARS = "instead_of_1_year"
     UNBILLED_SERVERS = "a_new_server_may_use_the_plan"
     COVERED_SERVERS = "a_server_with_a_commitment_may_use_the_plan"
@@ -595,6 +597,12 @@ class _Finder:
                 self.skip(resource, SkipReason.NO_PRICE)
             if self.costs.unused_plans:
                 found = [_option(one, SuggestionNote.UNUSED_PLAN) for one in found]
+            if self.plan_moves(server, cost, remaining.name):
+                found = [
+                    _option(one, SuggestionNote.PLAN_MOVES) if one.in_total else one
+                    for one in found
+                ]
+                remaining = _Remaining(server.type, cost.on_demand, cost.on_demand_share)
             found, remaining = self.unclear(resource, server.type, cost, found, remaining)
             changes.append((server, cost, found, remaining))
 
@@ -624,17 +632,51 @@ class _Finder:
             )
         return self._types[key]
 
+    def _plan_ratio(self, name: str, server: AwsServer) -> Decimal:
+        """AWS uses a plan first where this is lowest. Zero when it is not known."""
+        planned, listed = self._plan_rates(name, server, 1)
+        return planned / listed if listed else ZERO
+
     def plan_follows(self, server: AwsServer, prices: ServicePrices) -> Callable[[str], bool]:
-        def rate(name: str) -> Decimal | None:
-            return prices.ec2_savings_plan(
-                name, server.operation, Plan.COMPUTE, 1, Payment.NO_UPFRONT
-            )
+        old = self._plan_rates(server.type, server, 1)[0]
+        old_ratio = self._plan_ratio(server.type, server)
 
         def follows(name: str) -> bool:
-            old, new = rate(server.type), rate(name)
-            return self.costs.flexible_plans and bool(old and new and new <= old)
+            new = self._plan_rates(name, server, 1)[0]
+            cheaper = ZERO < new <= old and self._plan_ratio(name, server) <= old_ratio
+            return self.costs.flexible_plans and cheaper
 
         return follows
+
+    def plan_moves(self, server: AwsServer, cost: ComputeCost, name: str) -> bool:
+        """Whether an existing plan may pay for other servers when this one gets the type `name`.
+        With one discount for all that costs nothing. Otherwise it can cost more than is saved."""
+        if name == server.type or not self._last_in_plan or not self._discounts_differ:
+            return False
+        new = self._plan_ratio(name, server)
+        if cost.plan_share:
+            return new > self._plan_ratio(server.type, server)
+        return new < self._last_in_plan
+
+    @cached_property
+    def _last_in_plan(self) -> Decimal:
+        """The highest ratio of a server that an existing plan pays for."""
+        pairs = zip(self.inventory.servers, self.costs.servers, strict=True)
+        ratios = (
+            self._plan_ratio(one.type, one) for one, cost in pairs if cost and cost.plan_share
+        )
+        return max(ratios, default=ZERO)
+
+    @cached_property
+    def _discounts_differ(self) -> bool:
+        """Also when the bill does not show one of them."""
+        rates = [
+            self._paid_rate(server, cost)
+            for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True)
+            if cost and self._plan_rates(server.type, server, 1)[1]
+        ]
+        known = [rate for rate in rates if rate is not None]
+        return len(known) < len(rates) or max(known) - min(known) > _SAME_RATE
 
     def databases(self) -> None:
         billed_as = deployments(self.inventory)
@@ -826,11 +868,11 @@ class _Finder:
         if not self._paid:
             for one, known in zip(self.inventory.servers, self.costs.servers, strict=True):
                 listed = self._plan_rates(one.type, one, 1)[1]
-                if known and known.hourly is not None and listed:
+                if known and known.hourly and listed:
                     rate = known.hourly / listed
                     self._paid[one.operation] = min(rate, self._paid.get(one.operation, rate))
         listed = self._plan_rates(server.type, server, 1)[1]
-        if cost and cost.hourly is not None and listed:
+        if cost and cost.hourly and listed:
             return cost.hourly / listed
         return self._paid.get(server.operation)
 
