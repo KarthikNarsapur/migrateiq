@@ -213,7 +213,7 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
     {
       id: "savings",
       title: "Savings",
-      content: <AwsSavingsView savings={savings} unavailable={account.savingsUnavailable} month={month} />,
+      content: <AwsSavingsView account={account} month={month} />,
     },
     // Without a move that was asked for there is nothing to say.
     ...(move !== null || account.moveUnavailable !== null
@@ -255,7 +255,9 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
           <p>
             <strong>Your real cost is not available.</strong> {NO_COST[cost.status]}
           </p>
-          <p>The rest of these results does not depend on it.</p>
+          {(savings !== null || move !== null) && (
+            <p>Savings then use AWS list prices, and a move has no estimate.</p>
+          )}
         </Notice>
       )}
       {(cost.status === "available" || savings !== null || move !== null) && (
@@ -265,7 +267,7 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
               <TileNote>Before credits, refunds and taxes</TileNote>
             </Tile>
           )}
-          {savings !== null && <SavingTile savings={savings} />}
+          {savings !== null && <SavingTile savings={savings} cost={cost} />}
           {move !== null && <EstimateTile move={move} />}
         </dl>
       )}

@@ -21,6 +21,7 @@ import {
   OTHER_LEFT_OUT,
   OTHER_NOTE,
   OTHER_NOT_INCLUDED,
+  OTHER_PLAN,
   OTHER_REASON,
   OTHER_SERVICE,
   OTHER_SYSTEM,
@@ -95,7 +96,7 @@ const serviceRow = (one: MoveService) => [
 
 /** What the move adds to the summary: the estimate, with all that can make it wrong. */
 export function EstimateTile({ move }: { readonly move: Move }) {
-  const { estimate, targetRegion, regionsLeftOut, billWarnings } = move;
+  const { estimate, targetRegion, regionsLeftOut, notIncluded, billWarnings } = move;
   const left = regionsLeftOut.length;
   const warnings = [
     ...sayAll(estimate?.notes ?? [], ESTIMATE_NOTE, OTHER_WARNING),
@@ -107,6 +108,9 @@ export function EstimateTile({ move }: { readonly move: Move }) {
         ]
       : []),
     ...(left > 0 ? [`${grouped(left)} ${left === 1 ? "Region is" : "Regions are"} not in here. The Move tab says why.`] : []),
+    ...(estimate !== null && notIncluded.length > 0
+      ? ["Some costs at the target and of the move are not in here. The Move tab lists them."]
+      : []),
     ...sayAll(billWarnings, BILL_WARNING, OTHER_WARNING),
   ];
   return (
@@ -130,7 +134,7 @@ function Figures({ move: { estimate, services, listToday, listTarget } }: { read
   return (
     <dl className="tiles">
       <Tile title="The same things today, a month" value={usd(estimate?.today ?? null, "Not known")}>
-        <TileNote>From your bill, before credits</TileNote>
+        {estimate !== null && <TileNote>From your bill, before credits</TileNote>}
       </Tile>
       <Tile title="AWS list price at the target, a month" value={usd(listTarget, "Not priced")}>
         <TileNote>{usd(listToday, "Not priced")} at list price today</TileNote>
@@ -228,7 +232,7 @@ function Commitments({ move: { commitments, commitmentsCount } }: { readonly mov
             columns={[{ title: "Commitment" }, { title: "Region" }, { title: "Payment" }, { title: "Ends" }, { title: "Why it may not move" }]}
             rows={commitments.map((one) => [
               <>
-                <bdi className="resource-name">{one.kind === "savings_plan" ? say(one.description, PLAN, one.description) : one.description}</bdi>
+                <bdi className="resource-name">{one.kind === "savings_plan" ? say(one.description, PLAN, OTHER_PLAN) : one.description}</bdi>
                 <span className="cell-detail">
                   {say(one.kind, COMMITMENT, OTHER_COMMITMENT)}
                   {one.count !== null && `, ${grouped(one.count)}`}
@@ -371,10 +375,7 @@ function MoveFigures({ move }: { readonly move: Move }) {
         <Commitments move={move} />
         {move.bill !== null && <Bill bill={move.bill} />}
         <Panel title="Also needed, and not in any figure" wide={move.bill === null}>
-          <details className="more">
-            <summary>Show what it is</summary>
-            <Sentences items={sayAll(move.notIncluded, NOT_INCLUDED, OTHER_NOT_INCLUDED)} />
-          </details>
+          <Sentences items={sayAll(move.notIncluded, NOT_INCLUDED, OTHER_NOT_INCLUDED)} />
         </Panel>
         {gaps.length > 0 && (
           <Panel title="What to know about single items" wide>

@@ -1,6 +1,7 @@
 /** How to pay less for what is in an AWS account. Every name comes from the customer's file. */
 
 import { useState } from "react";
+import type { AwsAccount, AwsCost } from "../api/awsAccount";
 import type { Savings, Suggestion } from "../api/awsAdvice";
 import { Cut, counted, day, regionList, RegionCell, Sentences, StackTable, Tile, TileNote, usd, Warning } from "./AwsParts";
 import {
@@ -145,7 +146,18 @@ function Suggestions({
   );
 }
 
-function NotAnalysed({ savings: { skipped, unmatched } }: { readonly savings: Savings }) {
+/** What the total of the bill is, which the savings are taken from. */
+const discounted = (cost: AwsCost): string =>
+  cost.status === "available" && cost.netTotal !== null ? " after your discounts" : "";
+
+function NotAnalysed({
+  savings: { skipped, unmatched, regionsNotPriced },
+  complete,
+}: {
+  readonly savings: Savings;
+  /** Whether the script could read everything. */
+  readonly complete: boolean;
+}) {
   return (
     <Panel title="What we could not decide or did not analyse" wide>
       <details className="more">
@@ -192,7 +204,11 @@ function NotAnalysed({ savings: { skipped, unmatched } }: { readonly savings: Sa
           </>
         )}
         {skipped.length === 0 && (unmatched === null || unmatched.count === 0) && (
-          <p>Nothing: every server, disk, database and bucket was analysed.</p>
+          <p>
+            {complete && regionsNotPriced.length === 0
+              ? "Nothing: every server, disk, database and bucket was analysed."
+              : "Nothing to list."}
+          </p>
         )}
       </details>
     </Panel>
@@ -200,13 +216,20 @@ function NotAnalysed({ savings: { skipped, unmatched } }: { readonly savings: Sa
 }
 
 /** What the savings add to the summary: the figure. */
-export function SavingTile({ savings: { basis, today, saving } }: { readonly savings: Savings }) {
+export function SavingTile({
+  savings: { basis, today, saving },
+  cost,
+}: {
+  readonly savings: Savings;
+  readonly cost: AwsCost;
+}) {
   const share = saving !== null && today !== null ? shareOf(saving, today) : null;
   return (
     <Tile title="You could save, a month" value={usd(saving, "Not priced")}>
       {share !== null && (
         <TileNote>
           {share} of {usd(today, "Not known")}
+          {basis === "bill" && discounted(cost)}
         </TileNote>
       )}
       <TileNote>{basis === "list" ? "An estimate from AWS list prices, not your bill" : "An estimate from your bill"}</TileNote>
@@ -234,7 +257,15 @@ export function SavingLimits({ savings: { basis, limits, regionsNotPriced } }: {
   );
 }
 
-function SavingsFigures({ savings, month }: { readonly savings: Savings; readonly month: string }) {
+function SavingsFigures({
+  savings,
+  account: { cost, unread },
+  month,
+}: {
+  readonly savings: Savings;
+  readonly account: AwsAccount;
+  readonly month: string;
+}) {
   const { basis, today, after, noPlan } = savings;
   const byList = basis === "list";
   return (
@@ -252,7 +283,7 @@ function SavingsFigures({ savings, month }: { readonly savings: Savings; readonl
       </p>
       <dl className="tiles">
         <Tile title="Today, a month" value={usd(today, "Not priced")}>
-          <TileNote>{byList ? "AWS list prices" : "Your whole bill, before credits"}</TileNote>
+          <TileNote>{byList ? "AWS list prices" : `Your whole bill${discounted(cost)}, before credits`}</TileNote>
         </Tile>
         <Tile title="After the suggestions, a month" value={usd(after, "Not priced")}>
           <TileNote>Without the other options</TileNote>
@@ -288,33 +319,32 @@ function SavingsFigures({ savings, month }: { readonly savings: Savings; readonl
             <Suggestions id="option-kind" label="Other options" rows={savings.options} all={savings.optionsCount} />
           </Panel>
         )}
-        <NotAnalysed savings={savings} />
+        <NotAnalysed savings={savings} complete={unread.length === 0} />
       </div>
     </>
   );
 }
 
 export function AwsSavingsView({
-  savings,
-  unavailable,
+  account,
   month,
 }: {
-  readonly savings: Savings | null;
-  readonly unavailable: string | null;
+  readonly account: AwsAccount;
   /** Of the bill, in words. "" without one. */
   readonly month: string;
 }) {
+  const { savings, savingsUnavailable, cost } = account;
   return (
     <section className="results" aria-labelledby="savings-heading">
       <h2 id="savings-heading">How to pay less</h2>
       {savings !== null ? (
-        <SavingsFigures savings={savings} month={month} />
+        <SavingsFigures savings={savings} account={account} month={month} />
       ) : (
         <Notice>
           <p>
-            <strong>There are no savings to show.</strong> {say(unavailable ?? "", SAVINGS_UNAVAILABLE, OTHER_REASON)}
+            <strong>There are no savings to show.</strong> {say(savingsUnavailable ?? "", SAVINGS_UNAVAILABLE, OTHER_REASON)}
           </p>
-          <p>What you have and what it costs is still shown on this page.</p>
+          <p>What you have {cost.status === "available" && "and what it costs "}is still shown.</p>
         </Notice>
       )}
     </section>

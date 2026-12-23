@@ -235,7 +235,7 @@ describe("the savings", () => {
     expect(rows(view, "Suggestions")[0]?.slice(2, 5)).toEqual(["Not priced", "Not priced", "Not known"]);
     expect(view.textContent).toContain("No server ran for the whole month.");
     expect(view.textContent).toContain("no AWS prices for Middle East (Bahrain), me-south-1");
-    expect(view.textContent).not.toMatch(/USD (0|null)|% of|Other options, not/);
+    expect(view.textContent).not.toMatch(/USD (0|null)|% of USD|Other options, not/);
   });
 
   it.each([
@@ -336,7 +336,7 @@ describe("the move", () => {
 
   it.each([
     ["prices_unavailable", "no current AWS prices"],
-    ["nothing_to_move", "The Regions you chose have no server"],
+    ["nothing_to_move", "The Regions that move have no server"],
     ["calculation_failed", "went wrong on our side"],
     ["result_too_large", "more to compare than the result can hold"],
     [NEW_CODE, "another reason"],
@@ -362,6 +362,82 @@ function unknownCodes(value: unknown, key = ""): unknown {
   return typeof value === "string" && CODES.test(key) ? NEW_CODE : value;
 }
 
+describe("sentences that depend on the rest of the result", () => {
+  const bill = (net: string | null): Json => ({
+    status: "available",
+    month: "2026-11",
+    currency: "USD",
+    total: "5020.75",
+    net_total: net,
+    credits: null,
+    by_service: [],
+    by_region: [],
+  });
+
+  it("without a bill, say what the savings use and that a move has no estimate", () => {
+    const words = "Savings then use AWS list prices, and a move has no estimate.";
+    expect(show(aws()).textContent).toContain(words);
+    unmount();
+    expect(show(aws({ savings: null, savings_unavailable: "older_result", move: null })).textContent).not.toContain(words);
+  });
+
+  it("promise the cost only when there is one", () => {
+    const none = { savings: null, savings_unavailable: "no_resources" };
+    expect(part(show(aws(none)), "savings-heading").textContent).toContain("What you have is still shown.");
+    unmount();
+    expect(part(show(aws({ ...none, cost: bill(null) })), "savings-heading").textContent).toContain(
+      "What you have and what it costs is still shown.",
+    );
+  });
+
+  it("say what the percent is of", () => {
+    let view = show(aws({ cost: bill("4812.50") }));
+    expect(tile(view, "You could save, a month")).toContain("23.1% of USD 4,812.50 after your discounts");
+    expect(tile(view, "Today, a month")).toContain("Your whole bill after your discounts, before credits");
+    unmount();
+    view = show(aws({ cost: bill(null) }));
+    expect(tile(view, "You could save, a month")).not.toContain("discounts");
+    expect(tile(view, "Today, a month")).toContain("Your whole bill, before credits");
+    unmount();
+    expect(tile(show({ ...savings({ basis: "list" }), cost: bill("4812.50") }), "You could save, a month")).not.toContain("discounts");
+  });
+
+  it("claim that everything was analysed only when all was read and priced", () => {
+    const empty = { skipped: [], unmatched: null, regions_not_priced: [] };
+    const all = "every server, disk, database and bucket was analysed";
+    expect(show(savings(empty)).textContent).toContain(all);
+    for (const partly of [
+      savings({ ...empty, regions_not_priced: ["me-south-1"] }),
+      { ...savings(empty), complete: false, unread: [{ region: "eu-north-1", parts: ["servers"] }] },
+    ]) {
+      unmount();
+      const view = show(partly);
+      expect(view.textContent).not.toContain(all);
+      expect(view.textContent).toContain("Nothing to list.");
+    }
+  });
+
+  it("show what no figure includes, and say so beside the estimate", () => {
+    const view = show(aws());
+    const item = [...view.querySelectorAll("li")].find((li) => li.textContent?.startsWith("Load balancers"));
+    expect(item).toBeDefined();
+    expect(item?.closest("details")).toBeNull();
+    const note = "Some costs at the target and of the move are not in here.";
+    expect(tile(view, "Estimate at the target, a month")).toContain(note);
+    expect(tile(view, "The same things today, a month")).toContain("From your bill");
+    unmount();
+    const none = show(move({ estimate: null }));
+    expect(tile(none, "Estimate at the target, a month")).not.toContain(note);
+    expect(tile(none, "The same things today, a month")).toBe("The same things today, a monthNot known");
+  });
+
+  it("say how much a commitment covers", () => {
+    const found = rows(show(aws()), "Suggestions");
+    expect(found[0]?.[5]).toContain("about 80% of what runs all the time");
+    expect(found[2]?.[5]).toContain("about 80% of what runs all the time");
+  });
+});
+
 describe("the words", () => {
   it("never show a code that is not known, and still warn about it", () => {
     const view = show(aws({ savings: unknownCodes(SAVINGS), move: unknownCodes(MOVE) }));
@@ -369,6 +445,13 @@ describe("the words", () => {
     expect(view.textContent).toContain(words.OTHER_WARNING);
     expect(view.textContent).toContain(words.OTHER_KIND);
     expect(tile(view, "Estimate at the target, a month")).toContain(words.OTHER_WARNING);
+    expect(words.databaseText(`postgres, ${NEW_CODE}`)).toBe("postgres, another setup");
+    expect(words.databaseText("postgres, multi")).toBe("postgres, Multi-AZ");
+    expect(words.databaseText("postgres")).toBe("postgres");
+    unmount();
+    const plan = { ...(MOVE.commitments as Json[])[1], description: NEW_CODE };
+    const plans = rows(show(move({ commitments: [plan], commitments_count: 1 })), "Commitments that may not move");
+    expect(plans[0]?.[0]).toBe("Other Savings PlanSavings Plan");
     expect(words.say("constructor", words.LIMIT, "neutral")).toBe("neutral");
   });
 

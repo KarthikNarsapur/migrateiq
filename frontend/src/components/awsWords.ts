@@ -31,7 +31,7 @@ export const SAVINGS_UNAVAILABLE: Words = {
 
 export const MOVE_UNAVAILABLE: Words = {
   prices_unavailable: `${NO_PRICES} ${NEW_UPLOAD}`,
-  nothing_to_move: "The Regions you chose have no server, disk, database or bucket to move.",
+  nothing_to_move: "The Regions that move have no server, disk, database or bucket to move.",
   calculation_failed: `Something went wrong on our side. ${NEW_UPLOAD}`,
   result_too_large: "This account has more to compare than the result can hold.",
 };
@@ -51,6 +51,7 @@ export const OTHER_KIND = "Other change";
 
 const LIMITS_CAN_BE_LOWER = "Check the disk and network limits: they can be lower.";
 const SNAPSHOT = "A snapshot that you keep has its own cost, which is not taken off here.";
+const COVERS = "This covers about 80% of what runs all the time.";
 const WHOLE_TERM = "You pay for the whole term, also when nothing uses it.";
 
 export const KIND_REASON: Words = {
@@ -62,8 +63,8 @@ export const KIND_REASON: Words = {
   disks_of_a_stopped_server: `The server is stopped, but its disks still cost money. Delete both if nobody needs them. ${SNAPSHOT}`,
   s3_infrequent_access:
     "Only for data that is read less than once a month. We do not know how often yours is read. Reading it and moving it cost extra.",
-  savings_plan: `Servers cost less when you commit to an amount per hour. ${WHOLE_TERM}`,
-  reserved_database: `Databases that always run cost less when you reserve them. ${WHOLE_TERM}`,
+  savings_plan: `Servers cost less when you commit to an amount per hour. ${COVERS} ${WHOLE_TERM}`,
+  reserved_database: `Databases that always run cost less when you reserve them. ${COVERS} ${WHOLE_TERM}`,
 };
 /** Added for a database that gets another class. */
 export const CHECK_ENGINE = "Check that your database version supports the new class.";
@@ -227,9 +228,9 @@ const DEPLOYMENT: Words = {
   cluster: "Multi-AZ cluster",
   io_optimized: "Aurora I/O-Optimized",
 };
-/** "db.r5.large, postgres, multi" with words for the last part, where it is known. */
+/** "db.r5.large, postgres, multi" with words for the last part. */
 export const databaseText = (text: string): string =>
-  text.replace(/[^ ,]+$/, (last) => say(last, DEPLOYMENT, last));
+  text.replace(/, [^,]+$/, (last) => `, ${say(last.slice(2), DEPLOYMENT, "another setup")}`);
 
 /** AWS's names for the types of Savings Plans. */
 export const PLAN: Words = {
@@ -237,6 +238,7 @@ export const PLAN: Words = {
   EC2Instance: "EC2 Instance Savings Plan",
   SageMaker: "SageMaker Savings Plan",
 };
+export const OTHER_PLAN = "Other Savings Plan";
 
 export const LEFT_OUT: Words = {
   not_in_file: "the file has nothing about this Region",
