@@ -19,12 +19,15 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 | Step | Call | Notes |
 |------|------|-------|
 | Upload | `POST /assessments/upload-url` `{file_name, size, content_type}` | Returns a **pre-signed POST form** (not a PUT). The browser posts the signed fields, then the file last, to the uploads bucket. The form's `Content-Type` must equal the file's type and its origin must equal `VITE_UPLOAD_ORIGIN`, or the app refuses it. No token is sent to S3. |
-| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50", region: "eu-west-1"}` | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (given up after 5 tries in a row). |
-| List | `GET /assessments` | The last 7 days for History: file name, date, status and server count, newest first, at most 200. |
+| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50", region: "eu-west-1"}`, or `{}` for the file of an AWS account | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (given up after 5 tries in a row). |
+| List | `GET /assessments` | The last 7 days for History: file name, kind, date, status and server count, newest first, at most 200. |
 | Status | `GET /assessments/{id}` | Polled every 3 s for a minute, then every 10 s, for at most 20 minutes (slower in the background: see "Running assessments"). A 503, a 429 or a network failure is tried again, and given up after 5 tries in a row. 404 not found (or another tenant's), 410 result expired, 503 not presentable. |
 | Report | `GET /assessments/{id}/report/{pdf,csv}` | `{assessment_id, format, url, expires_in}` (`docs/reports.md`); 404, 409 (not completed or `report_not_available`), 410, 503 get generic messages. The link must be on exactly the configured reports origin, with no credentials, the key `results/<tenant>/<id>/<attempt uuid>.<format>`, a signature, and the echoed id and format must match. The download window is opened synchronously in the click (no popup blocking), its opener is cut, and its location is set after the link is checked. |
 
-Results are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
+An AWS account assessment has `kind: "aws_account"` and its own body (`docs/aws-assessment-api.md`), checked in
+`api/awsAccount.ts`. It has no reports, so the page offers none.
+
+Results of a server list are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
 "aws-price-list"` (CLAUDE.md rule 13, checked again on this side). Errors are shown as fixed,
 generic messages with the correlation ID only (rule 7). The API exposes `X-Correlation-Id` and
 `Retry-After` to the browser (`Access-Control-Expose-Headers`, in the Lambda responses and the
@@ -35,8 +38,9 @@ API Gateway error responses). React escapes all text; there is no
 |------|--------|
 | `/` | Overview of On-Prem to AWS (signed in) or the landing page (signed out) |
 | `/on-prem/new` | Upload an inventory; also where a deletion leads |
-| `/on-prem/history` | The assessments of the last 7 days |
-| `/aws-to-aws`, `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
+| `/on-prem/history` | The assessments of the last 7 days, of both kinds |
+| `/aws-to-aws` | The steps for an AWS account: the collector script, and the upload of its file |
+| `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
 
@@ -77,7 +81,7 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   `route` is `null` is plain text marked "Coming soon". To turn one on, add its route to
   `router.ts`, set it on the entry and add its name to the option's `routes`.
 - Each option's name is a link that opens its page and its list; the chevron beside it only opens
-  and closes the list. AWS, Azure and GCP to AWS share `components/PlannedScreen.tsx`: the
+  and closes the list. Azure and GCP to AWS share `components/PlannedScreen.tsx`: the
   overview's steps and outcomes in planned wording (`planned` beside each text in
   `OverviewScreen.tsx`), and that the option is not available. The inventory format and export tool
   are not decided, so it must not name any.
@@ -210,6 +214,13 @@ A missing or invalid configuration shows a configuration error page; the app doe
 | `logoutUri` | derived from the redirect URI | `https://<app>/` |
 | `uploadOrigin` | `VITE_UPLOAD_ORIGIN` | `https://<uploads-bucket>.s3.ap-south-1.amazonaws.com` |
 | `reportsOrigin` | `VITE_REPORTS_ORIGIN` | `https://<reports-bucket>.s3.ap-south-1.amazonaws.com` (report links must point exactly here) |
+
+## Collector script
+
+`collector.plugin.ts` copies `collector/migrateiq_collect.py`, from the root of the repository, to
+`assets/migrateiq_collect.py` in the build and gives the AWS to AWS page its address and SHA-256. The
+build fails if the script is missing or if its checksum is not the one in the page. Never commit a copy here. What the page says
+about the script must stay true of it; `tests/aws.test.tsx` ties the command, names, limits and permissions.
 
 ## CSP (CLAUDE.md rule 10)
 

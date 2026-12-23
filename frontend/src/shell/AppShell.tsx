@@ -23,6 +23,8 @@ import "../landing/fonts";
 
 export interface AppShellProps {
   readonly route: Route;
+  /** The option of the assessment on the page, if there is one. */
+  readonly assessmentOption: OptionId;
   /** Display only. */
   readonly email: string | null;
   readonly onSignOut: () => void;
@@ -50,7 +52,7 @@ function Account({ email, onSignOut }: Pick<AppShellProps, "email" | "onSignOut"
   );
 }
 
-export function AppShell({ route, email, onSignOut, running, notices, onNoticeDone, children }: AppShellProps) {
+export function AppShell({ route, assessmentOption, email, onSignOut, running, notices, onNoticeDone, children }: AppShellProps) {
   const [theme, toggleTheme] = useTheme();
   const compact = useCompact();
   const [collapsed, setCollapsed] = useState(false);
@@ -178,6 +180,7 @@ export function AppShell({ route, email, onSignOut, running, notices, onNoticeDo
           )}
           <MainNav
             route={route}
+            assessmentOption={assessmentOption}
             rail={rail}
             running={running}
             onWiden={() => setCollapsed(false)}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type DragEvent, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import {
   ArrowRightIcon,
   CheckIcon,
@@ -8,38 +8,23 @@ import {
   ScaleIcon,
   ScanIcon,
   ServerIcon,
-  SheetIcon,
-  UploadIcon,
 } from "../landing/icons";
-import { checkFile, MAX_CSV_BYTES, MAX_XLSX_BYTES, normaliseMonthlyCost, XLSX_TYPE } from "../upload/guard";
+import { MAX_CSV_BYTES, MAX_XLSX_BYTES, normaliseMonthlyCost, SERVER_LIST_TYPES, XLSX_TYPE } from "../upload/guard";
 import { UPLOAD_GUARD_MESSAGES } from "../messages";
-import { carriesFiles } from "../shell/fileDrag";
 import { isRegionCode } from "../regions";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { ErrorNotice } from "./ErrorNotice";
+import { FileField } from "./FileField";
 import { Notice } from "./Notice";
 import { REGION_PROBLEM, RegionField } from "./RegionField";
 import { RunningPanel } from "./RunningPanel";
-
-type Phase = "idle" | "checking" | "requesting" | "uploading";
-
-const PHASE_TEXT: Record<Phase, string> = {
-  idle: "",
-  checking: "Checking the file…",
-  requesting: "Preparing the upload…",
-  uploading: "Uploading…",
-};
+import { useUpload } from "./useUpload";
 
 const MIB = 1024 * 1024;
 export const XLSX_LIMIT = `${MAX_XLSX_BYTES / MIB} MiB`;
 export const CSV_LIMIT = `${MAX_CSV_BYTES / MIB} MiB`;
 /** For display: the parser's MAX_ROWS (backend core/inventory.py). A test keeps them equal. */
 export const MAX_SERVERS = 5000;
-
-function sizeText(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  return bytes < MIB ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / MIB).toFixed(1)} MiB`;
-}
 
 interface Item {
   readonly title: string;
@@ -109,30 +94,14 @@ export function UploadScreen({
   readonly assessments: readonly TrackedAssessment[];
   readonly draft: UploadDraft;
   readonly onDraft: Dispatch<SetStateAction<UploadDraft>>;
-  /** The file is up. Not called once the user has left this screen: the tracker carries on alone. */
   readonly onUploaded: (assessmentId: string) => void;
 }) {
-  const [phase, setPhase] = useState<Phase>("idle");
   const [problem, setProblem] = useState<{ field: "file" | "cost" | "region"; text: string } | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [dragging, setDragging] = useState(false);
-  /** The tracker's key of what this form is uploading: the form itself says so. */
-  const [uploading, setUploading] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const costInput = useRef<HTMLInputElement>(null);
   const regionSelect = useRef<HTMLSelectElement>(null);
-  const busy = phase !== "idle";
-  const shown = useRef(false);
-  const submitting = useRef(false);
-
-  useEffect(() => {
-    shown.current = true;
-    return () => {
-      shown.current = false;
-      // What is being uploaded is no draft any more: the next form starts empty.
-      if (submitting.current) onDraft(EMPTY_DRAFT);
-    };
-  }, [onDraft]);
+  const clearDraft = useCallback(() => onDraft(EMPTY_DRAFT), [onDraft]);
+  const { busy, status, error, clearError, uploading, upload } = useUpload(tracker, clearDraft, onUploaded);
 
   // After a refused submit, go to the field to correct (once it is enabled again).
   useEffect(() => {
@@ -145,37 +114,10 @@ export function UploadScreen({
     setProblem((current) => (current?.field === "file" ? null : current));
   }
 
-  function clearInput(): void {
-    // So that choosing the same file again later still counts as a change.
-    if (fileInput.current !== null) fileInput.current.value = "";
-  }
-
-  function remove(): void {
-    clearInput();
-    choose(null);
-    fileInput.current?.focus();
-  }
-
-  /** A dropped file only becomes the chosen file: submit() checks it like a picked one. */
-  function drop(event: DragEvent<HTMLDivElement>): void {
-    setDragging(false);
-    if (!carriesFiles(event.dataTransfer)) return;
-    event.preventDefault();
-    const files = event.dataTransfer.files;
-    const dropped = files[0];
-    if (busy || dropped === undefined) return;
-    if (files.length > 1) {
-      setProblem({ field: "file", text: "Drop one file at a time." });
-      return;
-    }
-    clearInput();
-    choose(dropped);
-  }
-
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setProblem(null);
-    setError(null);
+    clearError();
     if (file === null) {
       setProblem({ field: "file", text: "Choose a file to upload." });
       return;
@@ -192,39 +134,10 @@ export function UploadScreen({
       setProblem({ field: "region", text: REGION_PROBLEM });
       return;
     }
-    submitting.current = true;
-    try {
-      setPhase("checking");
-      const checked = await checkFile(file);
-      if (!checked.ok) {
-        if (!shown.current) tracker.uploadFailedAway(null);
-        setProblem({ field: "file", text: UPLOAD_GUARD_MESSAGES[checked.reason] });
-        return;
-      }
-      setPhase("requesting");
-      const assessmentId = await tracker.submit(
-        {
-          option: "on-prem-to-aws",
-          file,
-          fileName: checked.fileName,
-          contentType: checked.contentType,
-          input: { currentMonthlyCost: monthlyCost, region },
-        },
-        setUploading,
-        () => setPhase("uploading"),
-      );
-      if (shown.current) onUploaded(assessmentId);
-    } catch (caught) {
-      if (shown.current) setError(caught);
-      else tracker.uploadFailedAway(caught);
-    } finally {
-      submitting.current = false;
-      setPhase("idle");
-      setUploading(null);
-    }
+    const failure = await upload(file, SERVER_LIST_TYPES, "on-prem-to-aws", { currentMonthlyCost: monthlyCost, region });
+    if (failure !== null) setProblem({ field: "file", text: UPLOAD_GUARD_MESSAGES[failure] });
   }
 
-  const fileProblem = problem?.field === "file" ? problem.text : null;
   const costProblem = problem?.field === "cost" ? problem.text : null;
   return (
     <div className="start">
@@ -247,72 +160,17 @@ export function UploadScreen({
                 1
               </span>
               <div className="form-step-body">
-                <label id="inventory-label" className="field-label" htmlFor="inventory">
-                  Inventory file
-                </label>
-                <p id="inventory-hint" className="field-hint">
-                  An RVTools export (.xlsx, up to {XLSX_LIMIT}) or a CSV inventory (up to {CSV_LIMIT}).
-                </p>
-                <div
-                  className={dragging && !busy ? "dropzone dropzone-over" : "dropzone"}
-                  onDragOver={(event) => setDragging(carriesFiles(event.dataTransfer))}
-                  onDragLeave={(event) => {
-                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-                  }}
-                  onDrop={drop}
-                >
-                  <input
-                    ref={fileInput}
-                    id="inventory"
-                    className="visually-hidden"
-                    type="file"
-                    accept={`.xlsx,.csv,${XLSX_TYPE},text/csv`}
-                    disabled={busy}
-                    aria-labelledby="inventory-label"
-                    aria-describedby="inventory-hint inventory-chosen inventory-problem"
-                    aria-invalid={fileProblem !== null}
-                    onChange={(event) => choose(event.target.files?.[0] ?? null)}
-                  />
-                  {file === null && (
-                    <label className="dropzone-empty" htmlFor="inventory">
-                      <span className="lp-icon-tile">
-                        <UploadIcon />
-                      </span>
-                      <span className="dropzone-title">Drag and drop your file here</span>
-                      <span className="field-hint">or</span>
-                      <span className="lp-btn btn-secondary">Choose file</span>
-                    </label>
-                  )}
-                  <div id="inventory-chosen" aria-live="polite">
-                    {file !== null && (
-                      <div className="chosen-file">
-                        <span className="lp-icon-tile">
-                          <SheetIcon />
-                        </span>
-                        <p className="chosen-file-text">
-                          <bdi className="chosen-file-name">{file.name}</bdi>{" "}
-                          <span className="field-hint">{sizeText(file.size)}</span>
-                        </p>
-                        <div className="chosen-file-actions">
-                          {!busy && (
-                            <label className="lp-btn btn-ghost" htmlFor="inventory">
-                              Replace
-                            </label>
-                          )}
-                          <button type="button" className="lp-btn btn-ghost" disabled={busy} onClick={remove}>
-                            Remove
-                            <span className="visually-hidden"> file</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-                {fileProblem !== null && (
-                  <Notice tone="error" id="inventory-problem">
-                    <p>{fileProblem}</p>
-                  </Notice>
-                )}
+                <FileField
+                  label="Inventory file"
+                  hint={`An RVTools export (.xlsx, up to ${XLSX_LIMIT}) or a CSV inventory (up to ${CSV_LIMIT}).`}
+                  accept={`.xlsx,.csv,${XLSX_TYPE},text/csv`}
+                  file={file}
+                  problem={problem?.field === "file" ? problem.text : null}
+                  disabled={busy}
+                  inputRef={fileInput}
+                  onChoose={choose}
+                  onProblem={(text) => setProblem({ field: "file", text })}
+                />
               </div>
             </div>
 
@@ -381,7 +239,7 @@ export function UploadScreen({
                 {!busy && <ArrowRightIcon className="icon icon-sm" />}
               </button>
               <p className="form-status" role="status">
-                {PHASE_TEXT[phase]}
+                {status}
               </p>
             </div>
             {error !== null && <ErrorNotice error={error} />}

@@ -4,6 +4,7 @@
  *   POST /assessments/upload-url        {file_name, size, content_type}
  *        -> 200 {assessment_id, upload: {url, fields}, expires_in}   (pre-signed S3 POST form)
  *   POST /assessments/{id}/start        {current_monthly_cost: "1234.56", region: "eu-west-1"}
+ *                                       or {} for the file of an AWS account (docs/aws-assessment-api.md)
  *        -> 202 {status: "PENDING"}            scan not finished: call start again later
  *        -> 202 {status: "QUEUED", assessment_id}
  *        -> 200 terminal state                  COMPLETED / REJECTED / INVALID / FAILED / EXPIRED
@@ -14,7 +15,7 @@
  *        -> 410 the result expired;  503 the result is not customer presentable (rule 13)
  *   GET  /assessments
  *        -> 200 {window_days: 7, truncated, assessments: [{assessment_id, file_name, created_at,
- *               status, servers_total}]}   newest first, at most 200; no cost figures
+ *               status, servers_total, kind}]}   newest first, at most 200; no cost figures
  *   DELETE /assessments/{id}
  *        -> 200 {assessment_id, deleted: true}   item, upload, result and reports removed
  *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
@@ -26,6 +27,8 @@
 
 import type { AppConfig } from "../config";
 import type { UploadContentType } from "../upload/guard";
+import { parseAwsAccount, type AwsAccount } from "./awsAccount";
+import { isRecord, isUtcTimestamp } from "./check";
 import { apiRequest } from "./client";
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -56,12 +59,18 @@ export interface UploadTicket {
   readonly expiresIn: number;
 }
 
-/** What an assessment is started with. The first start decides; a repeat with other values is no error. */
-export interface StartInput {
+/** What a server list assessment is started with. */
+export interface ServerListStart {
   readonly currentMonthlyCost: string;
   /** The code of the AWS Region whose prices are used. */
   readonly region: string;
 }
+
+/**
+ * What an assessment is started with. The first start decides; a repeat with other values is no error.
+ * The file of an AWS account needs no answers from the user.
+ */
+export type StartInput = ServerListStart | "aws_account";
 
 export type Cell = string | number | boolean | null;
 
@@ -95,6 +104,7 @@ export interface PricingRegion {
 }
 
 export interface AssessmentResult {
+  readonly kind?: undefined;
   readonly summary: Readonly<Record<string, Cell>>;
   readonly tco: Readonly<Record<string, Cell>>;
   readonly servers: ReadonlyArray<Readonly<Record<string, Cell | readonly string[]>>>;
@@ -109,15 +119,11 @@ export interface AssessmentResult {
 export type AssessmentState =
   | { readonly status: "PENDING" }
   | { readonly status: "QUEUED" }
-  | { readonly status: "COMPLETED"; readonly result: AssessmentResult | null }
+  | { readonly status: "COMPLETED"; readonly result: AssessmentResult | AwsAccount | null }
   | { readonly status: "REJECTED" }
   | { readonly status: "INVALID"; readonly errors: readonly string[] }
   | { readonly status: "FAILED" }
   | { readonly status: "EXPIRED" };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function assessmentPath(assessmentId: string, suffix = ""): string {
   if (!UUID.test(assessmentId)) throw new Error("invalid assessment id");
@@ -283,7 +289,12 @@ function parseBlocks(body: Record<string, unknown>): Partial<AssessmentResult> {
   return out;
 }
 
-function parseResult(body: Record<string, unknown>): AssessmentResult | null {
+function parseResult(body: Record<string, unknown>): AssessmentResult | AwsAccount | null {
+  if (body.kind !== undefined) {
+    const account = body.kind === "aws_account" ? parseAwsAccount(body.aws) : null;
+    if (account === null) throw new UnexpectedResponseError("result");
+    return account;
+  }
   if (!("tco" in body) && !("servers" in body)) return null;
   const tco = flatRecord(body.tco, "result");
   // Rule 13, again on this side: no figure is shown unless it came from the real price list.
@@ -335,7 +346,8 @@ export async function startAssessment(
   const response = await apiRequest(config, {
     method: "POST",
     path: assessmentPath(assessmentId, "/start"),
-    body: { current_monthly_cost: input.currentMonthlyCost, region: input.region },
+    body:
+      input === "aws_account" ? {} : { current_monthly_cost: input.currentMonthlyCost, region: input.region },
     ...(signal && { signal }),
   });
   return parseState(response.body);
@@ -357,7 +369,6 @@ export async function getAssessment(
 export const HISTORY_DAYS = 7;
 const MAX_HISTORY_ROWS = 200;
 const MAX_FILE_NAME_LENGTH = 255;
-const UTC_SECONDS = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 const STATUSES: ReadonlySet<unknown> = new Set<AssessmentState["status"]>([
   "PENDING",
   "QUEUED",
@@ -377,6 +388,7 @@ export interface HistoryRow {
   readonly status: AssessmentState["status"];
   /** Null when not known. */
   readonly serversTotal: number | null;
+  readonly kind: "servers" | "aws_account";
 }
 
 export interface History {
@@ -387,17 +399,13 @@ export interface History {
   readonly skipped: number;
 }
 
-/** An exact UTC timestamp of a date that exists (no 30 February). */
-function isUtcTimestamp(value: unknown): value is string {
-  if (typeof value !== "string" || !UTC_SECONDS.test(value)) return false;
-  const time = Date.parse(value);
-  return !Number.isNaN(time) && new Date(time).toISOString() === value.replace("Z", ".000Z");
-}
-
 function historyRow(value: unknown): HistoryRow | null {
   if (!isRecord(value)) return null;
   const { assessment_id: id, file_name: name, created_at: createdAt, status, servers_total: servers } = value;
+  // A backend from before AWS account assessments does not say it, and has server lists only.
+  const { kind = "servers" } = value;
   if (typeof id !== "string" || !UUID.test(id) || !isUtcTimestamp(createdAt) || !STATUSES.has(status)) return null;
+  if (kind !== "servers" && kind !== "aws_account") return null;
   // Counted in code points, as the backend does.
   if (typeof name !== "string" || name === "" || [...name].length > MAX_FILE_NAME_LENGTH) return null;
   if (servers !== null) {
@@ -410,6 +418,7 @@ function historyRow(value: unknown): HistoryRow | null {
     createdAt,
     status: status as AssessmentState["status"],
     serversTotal: servers,
+    kind,
   };
 }
 

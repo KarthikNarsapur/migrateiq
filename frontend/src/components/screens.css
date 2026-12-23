@@ -524,6 +524,94 @@
   }
 }
 
+/* The steps of the AWS to AWS page. The form is only the last of them. */
+.aws-steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-6);
+  margin-top: var(--mq-space-5);
+}
+
+.app-shell .aws-steps form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: none;
+  gap: var(--mq-space-2);
+  margin-top: 0;
+}
+
+.aws-steps form .field-label {
+  min-height: 0;
+  padding: 0;
+}
+
+.aws-steps .form-submit {
+  margin-top: var(--mq-space-4);
+}
+
+.app-shell .aws-steps p:not(.field-hint, .form-status, .chosen-file-text) {
+  margin: 0;
+  color: var(--mq-color-text);
+  font-size: var(--mq-font-size-md);
+}
+
+.aws-steps .form-step-body > .lp-btn {
+  justify-self: start;
+}
+
+.command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mq-space-2) var(--mq-space-3);
+}
+
+.command code {
+  flex: 1 1 14rem;
+  min-width: 0;
+  padding: var(--mq-space-3);
+  border: var(--mq-border-width) solid var(--mq-color-border);
+  border-radius: var(--mq-radius-md);
+  background: var(--mq-color-surface-alt);
+  color: var(--mq-color-text);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.command code span {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.command [role="status"]:empty {
+  position: absolute;
+}
+
+.more summary {
+  min-height: var(--mq-touch-target);
+  align-content: center;
+  color: var(--mq-color-link);
+  font-weight: var(--mq-font-weight-medium);
+  cursor: pointer;
+}
+
+.more[open] {
+  display: grid;
+  gap: var(--mq-space-2);
+}
+
+.more .column-list {
+  margin-block: var(--mq-space-2);
+}
+
+.more .command {
+  margin-block: var(--mq-space-2);
+}
+
+.start-side .check-list + h3 {
+  margin-top: var(--mq-space-5);
+}
+
 .side-list,
 .check-list {
   display: grid;
@@ -794,12 +882,36 @@
   background: linear-gradient(135deg, var(--mq-color-band-start), var(--mq-color-band-end));
 }
 
-.tile-main dt {
+.tile-main dt,
+.tile-main .tile-note {
   color: var(--mq-color-band-words-end);
 }
 
-.tile-main dd {
+.tile-main dd:not(.tile-note) {
   color: var(--mq-color-on-band);
+}
+
+.account-label {
+  color: var(--mq-color-heading);
+  font-weight: var(--mq-font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.unread {
+  display: grid;
+  gap: var(--mq-space-1);
+  margin-block: var(--mq-space-2);
+  padding-left: var(--mq-space-5);
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
+
+.data-table.cost-table .num {
+  white-space: nowrap;
+}
+
+.cost-table tbody th {
+  overflow-wrap: anywhere;
 }
 
 .panels {
@@ -1079,7 +1191,7 @@
   }
 
   .history-table .history-file {
-    width: 45%;
+    width: 38%;
   }
 
   .history-table time {

@@ -159,7 +159,8 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
       <p>
         An RVTools export in .xlsx format, or a CSV file with one row per server, up to 5,000
         servers. Files up to 10&nbsp;MiB (.xlsx) or 5&nbsp;MiB (CSV) are accepted. A file that
-        contains any formula or macro is rejected as a whole.
+        contains any formula or macro is rejected as a whole. For an existing AWS account, it is the
+        .json file that our read-only script writes, up to 10&nbsp;MiB.
       </p>
     ),
   },
@@ -168,8 +169,9 @@ const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <p>
         The pilot covers on-premises and VMware servers moving to AWS. You choose the AWS Region
-        when you start an assessment, from the commercial AWS Regions; GovCloud and the China
-        Regions are not covered. Prices come from the AWS Price List.
+        when you start such an assessment, from the commercial AWS Regions; GovCloud and the China
+        Regions are not covered. Prices come from the AWS Price List. For an existing AWS account,
+        MigrateIQ shows what is in it and what it costs.
       </p>
     ),
   },
@@ -511,7 +513,7 @@ export function LandingPage({ onSignIn, onSignUp, selfSignUpEnabled, error }: La
             </ul>
             <p className="lp-security-note">
               <ShieldIcon className="icon icon-sm" />
-              Uploaded files are never executed; only their cell values are read.
+              Uploaded files are never executed; only the values in them are read.
             </p>
           </div>
         </section>

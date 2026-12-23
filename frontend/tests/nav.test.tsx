@@ -16,7 +16,7 @@ const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
 const UPLOAD = "/on-prem/new";
 const HISTORY = "/on-prem/history";
 const OPTIONS = ["On-Prem to AWS", "AWS to AWS", "Azure to AWS", "GCP to AWS"];
-const LATER = OPTIONS.slice(1);
+const LATER = OPTIONS.slice(2);
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 let fetchMock: ReturnType<typeof vi.spyOn>;
@@ -117,7 +117,7 @@ describe("menu", () => {
       expect(get(item, ".app-nav-link").textContent).toBe(OPTIONS[index]);
       const names = [...get(item, "ul").children].map((li) => li.textContent);
       expect(names).toEqual(
-        index === 0 ? ["New assessment", "History"] : ["New assessment Coming soon", "History Coming soon"],
+        index < 2 ? ["New assessment", "History"] : ["New assessment Coming soon", "History Coming soon"],
       );
     });
   });
@@ -160,7 +160,7 @@ describe("menu", () => {
       expect(entries(view, label).querySelector("a, button")).toBeNull();
     }
     const soon = [...view.querySelectorAll<HTMLElement>(".app-nav-soon")];
-    expect(soon).toHaveLength(6);
+    expect(soon).toHaveLength(4);
     for (const entry of soon) {
       expect(entry.closest("a, button, [tabindex]")).toBeNull();
       expect(entry.textContent).toContain("Coming soon");
@@ -285,7 +285,6 @@ describe("menu on small screens", () => {
 
 describe("the options that are not available yet", () => {
   const PLANNED = [
-    ["AWS to AWS", "/aws-to-aws", "existing AWS"],
     ["Azure to AWS", "/azure-to-aws", "existing Azure"],
     ["GCP to AWS", "/gcp-to-aws", "existing Google Cloud"],
   ] as const;
@@ -363,16 +362,16 @@ describe("the options that are not available yet", () => {
 
   it("Back and Forward show the right option", async () => {
     const view = render();
-    act(() => link(view, "/aws-to-aws").click());
+    act(() => link(view, "/gcp-to-aws").click());
     act(() => link(view, "/azure-to-aws").click());
     expect(h1(view)).toBe("Azure to AWS");
     await go(() => window.history.back());
-    expect(h1(view)).toBe("AWS to AWS");
-    expect(current(view)).toEqual([["AWS to AWS", "page"]]);
+    expect(h1(view)).toBe("GCP to AWS");
+    expect(current(view)).toEqual([["GCP to AWS", "page"]]);
     await go(() => window.history.back());
     expect(h1(view)).toBe("On-Prem to AWS");
     await go(() => window.history.forward());
-    expect(current(view)).toEqual([["AWS to AWS", "page"]]);
+    expect(current(view)).toEqual([["GCP to AWS", "page"]]);
   });
 
   it.each(PLANNED)("%s: on a small screen the menu closes and the page gets the focus", (label, path) => {

@@ -73,6 +73,10 @@ function Row({
         </RouteLink>
       </th>
       <td role="cell">
+        <CellLabel>Type</CellLabel>
+        {row.kind === "aws_account" ? "AWS account" : "Server list"}
+      </td>
+      <td role="cell">
         <CellLabel>Created</CellLabel>
         <time id={createdId} dateTime={row.createdAt}>{LOCAL_TIME.format(new Date(row.createdAt))}</time>
       </td>
@@ -165,8 +169,8 @@ export function HistoryScreen({
         <div className="page-head-text">
           <h1>History</h1>
           <p className="muted">
-            On-Prem to AWS assessments from the last {HISTORY_DAYS} days. Times are in your local time
-            zone.
+            On-Prem to AWS and AWS to AWS assessments from the last {HISTORY_DAYS} days. Times are in
+            your local time zone.
           </p>
         </div>
         <div className="actions">
@@ -227,6 +231,9 @@ export function HistoryScreen({
                   File
                 </th>
                 <th role="columnheader" scope="col">
+                  Type
+                </th>
+                <th role="columnheader" scope="col">
                   Created
                 </th>
                 <th role="columnheader" scope="col">
@@ -257,7 +264,7 @@ export function HistoryScreen({
             <ClockIcon />
           </span>
           {!incomplete && <h2>No assessments in the last {HISTORY_DAYS} days</h2>}
-          <p>Upload a server inventory to get a sized and priced AWS plan. It is then listed here.</p>
+          <p>Your assessments are listed here once you have uploaded a file.</p>
           <button type="button" className="lp-btn lp-btn-primary" onClick={onNew}>
             Start a new assessment
             <ArrowRightIcon className="icon icon-sm" />
