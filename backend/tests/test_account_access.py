@@ -139,6 +139,16 @@ class TestTheListOfCalls:
         (statement,) = json.loads(SESSION_POLICY)["Statement"]
         assert statement == {"Effect": "Allow", "Action": list(READ_ACTIONS), "Resource": "*"}
         assert not any("*" in action for action in READ_ACTIONS)
+
+    def test_the_customers_role_allows_exactly_that(self) -> None:
+        page = ROOT / "frontend" / "src" / "connect"
+        assert json.loads((page / "readActions.json").read_text("utf-8")) == list(READ_ACTIONS)
+        role = (page / "role.ts").read_text("utf-8")
+        assert f'ROLE_NAME = "{ROLE_NAME}"' in role
+        assert '{ Effect: "Allow", Action: READ_ACTIONS, Resource: "*" }' in role
+        assert '{ Effect: "Deny", NotAction: READ_ACTIONS, Resource: "*" }' in role
+
+    def test_the_session_policy_fits(self) -> None:
         assert len(SESSION_POLICY) <= 2048
 
 

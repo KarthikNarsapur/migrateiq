@@ -3,7 +3,7 @@
  *
  *   POST /connections {account_id, label}   -> 201 one connection; 409 the account is already in the
  *                                              list, or the list is full
- *   GET  /connections                       -> 200 {connections: [...]}   newest first, at most 10
+ *   GET  /connections                       -> 200 {connections: [...]}   newest first
  *   DELETE /connections/{id}                -> 200 {connection_id, deleted: true}
  */
 
