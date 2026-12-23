@@ -105,7 +105,7 @@ variable "pending_max_age_minutes" {
 }
 
 variable "reserved_concurrency" {
-  description = "Reserved concurrency per function key (upload_url, assessment_start, assessment_get, assessment_list, assessment_delete, assessment_worker, report_url). Empty by default (no function reserves any). The apply role may set it on dev functions (lambda:PutFunctionConcurrency in infra/bootstrap/apply_deploy.tf). Stage throttling and the worker mapping's maximum_concurrency bound load meanwhile."
+  description = "Reserved concurrency per function key (upload_url, assessment_start, assessment_get, assessment_list, assessment_delete, assessment_worker, report_url, connections). Empty by default (no function reserves any). The apply role may set it on dev functions (lambda:PutFunctionConcurrency in infra/bootstrap/apply_deploy.tf). Stage throttling and the worker mapping's maximum_concurrency bound load meanwhile."
   type        = map(number)
   default     = {}
 }

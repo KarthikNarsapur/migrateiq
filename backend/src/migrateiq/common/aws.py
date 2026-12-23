@@ -6,12 +6,16 @@ it. Tests clear the cache between runs because moto patches clients when they ar
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import boto3
 from botocore.config import Config
 
+from migrateiq.common.errors import InternalError
 from migrateiq.common.settings import Settings
+
+_FUNCTION_ARN = re.compile(r"arn:aws[a-z\-]*:lambda:[a-z0-9\-]+:([0-9]{12}):function:", re.ASCII)
 
 _CONFIG = Config(
     connect_timeout=2,
@@ -48,6 +52,14 @@ def dynamodb_table(settings: Settings) -> Any:
     if key not in _cache:
         _cache[key] = boto3.resource("dynamodb", config=_CONFIG).Table(settings.table_name)
     return _cache[key]
+
+
+def own_account_id(context: Any) -> str:
+    """The AWS account this function runs in, from its own ARN. Fails closed."""
+    match = _FUNCTION_ARN.match(str(getattr(context, "invoked_function_arn", "")))
+    if match is None:
+        raise InternalError("own_account_unknown")
+    return match[1]
 
 
 def clear_caches() -> None:

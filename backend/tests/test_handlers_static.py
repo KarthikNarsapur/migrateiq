@@ -154,6 +154,7 @@ def test_the_expected_handlers_exist_and_expose_a_handler_function() -> None:
         "assessment_worker.py",
         "report_url.py",
         "assessment_delete.py",
+        "connections.py",
     }
     for name in (
         "upload_url",
@@ -163,6 +164,7 @@ def test_the_expected_handlers_exist_and_expose_a_handler_function() -> None:
         "assessment_worker",
         "report_url",
         "assessment_delete",
+        "connections",
     ):
         tree = ast.parse((SRC / "handlers" / f"{name}.py").read_text(encoding="utf-8"))
         functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}

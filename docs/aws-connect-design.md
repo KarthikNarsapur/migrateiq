@@ -191,8 +191,8 @@ Customers who prefer the terminal get the same template with one CloudShell comm
 
 ## Cost
 
-- **For us:** about 0.02 USD for each reading of the full 14 minutes, and about 0.10 to 0.30 USD a month for
-  alarms. No new key, table or bucket. That is below the 2 USD limit for a stage.
+- **For us:** about 0.02 USD for each reading of the full 14 minutes, and about 0.60 to 1 USD a month for
+  alarms (two for each new function, and the queues). No new key, table or bucket. That is below the 2 USD limit for a stage.
 - **For the customer:** 0.01 USD for each cost request and for each 1,000 metrics. The collector's caps keep it
   at about 1 USD. Metric requests that AWS makes us repeat are not counted, so it can be slightly more.
 
