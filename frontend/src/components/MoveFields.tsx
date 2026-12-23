@@ -119,14 +119,6 @@ export function MoveFields({
       </Choice>
       {wanted && (
         <>
-          {connected && (
-            <Notice>
-              <p>
-                Keep this tab open until your account has been read. If you close it or sign out before that, your
-                results come without the move.
-              </p>
-            </Notice>
-          )}
           <div className="move-field">
             <RegionField
               id={`${id}-target`}

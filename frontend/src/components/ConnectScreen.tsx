@@ -92,8 +92,8 @@ function ReadQuestion({
           <strong>AWS charges your account for some of the reads:</strong> about 1 USD at most for one reading.
         </li>
         <li>
-          <strong>It can take up to 15 minutes.</strong>
-          {!move.wanted && " You can close the page meanwhile: you will find the assessment in History."}
+          <strong>It can take up to 15 minutes.</strong> You can close the page meanwhile: you will find the
+          assessment in History.
         </li>
       </ul>
       <MoveFields

@@ -18,7 +18,7 @@
  *        -> 410 the result expired;  503 the result is not customer presentable (rule 13)
  *   GET  /assessments
  *        -> 200 {window_days: 7, truncated, assessments: [{assessment_id, file_name, created_at,
- *               status, servers_total, kind}]}   newest first, at most 200; no cost figures
+ *               status, servers_total, kind, connected}]}   newest first, at most 200; no cost figures
  *   DELETE /assessments/{id}
  *        -> 200 {assessment_id, deleted: true}   item, upload, result and reports removed
  *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
@@ -413,6 +413,8 @@ export interface HistoryRow {
   /** Null when not known. */
   readonly serversTotal: number | null;
   readonly kind: "servers" | "aws_account";
+  /** Read through a connection, not from an uploaded file. */
+  readonly connected: boolean;
 }
 
 export interface History {
@@ -426,10 +428,12 @@ export interface History {
 function historyRow(value: unknown): HistoryRow | null {
   if (!isRecord(value)) return null;
   const { assessment_id: id, file_name: name, created_at: createdAt, status, servers_total: servers } = value;
+  const { connected } = value;
   // A backend from before AWS account assessments does not say it, and has server lists only.
   const { kind = "servers" } = value;
   if (typeof id !== "string" || !UUID.test(id) || !isUtcTimestamp(createdAt) || !STATUSES.has(status)) return null;
   if (kind !== "servers" && kind !== "aws_account") return null;
+  if (typeof connected !== "boolean" || (connected && kind !== "aws_account") || (status === "READING" && !connected)) return null;
   // Counted in code points, as the backend does.
   if (typeof name !== "string" || name === "" || [...name].length > MAX_FILE_NAME_LENGTH) return null;
   if (servers !== null) {
@@ -443,6 +447,7 @@ function historyRow(value: unknown): HistoryRow | null {
     status: status as AssessmentState["status"],
     serversTotal: servers,
     kind,
+    connected,
   };
 }
 

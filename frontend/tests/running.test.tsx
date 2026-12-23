@@ -176,6 +176,7 @@ const row = (n: number, status: string, ageMs: number, name = `old-${n}.csv`, ki
   created_at: new Date(Date.now() - ageMs).toISOString().replace(/\.\d+Z/, "Z"),
   status,
   servers_total: null,
+  connected: false,
   kind,
 });
 

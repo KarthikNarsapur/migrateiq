@@ -232,11 +232,7 @@ export function AssessmentScreen({
             <p role="status">{statusText}</p>
           </div>
           {running && state?.status === "READING" && (
-            <p className="muted">
-              {assessment?.withMove === true
-                ? "Keep this tab open until your account has been read, so that the move is compared too. You can use other pages meanwhile."
-                : "You can close this page; you will find it in History."}
-            </p>
+            <p className="muted">You can close this page; you will find it in History.</p>
           )}
           {assessment !== undefined && running && state?.status !== "READING" && (
             <>

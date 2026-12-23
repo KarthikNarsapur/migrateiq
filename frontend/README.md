@@ -75,12 +75,10 @@ connection's external ID, both checked again right before use. The 13 allowed ca
   (`follow`), and the assessment's page opens. There is no second flow: the tracker repeats the start call, which
   answers `READING`, then as for an upload.
 - **`READING`** is polled every 10 s, for at most 65 minutes; the time for the scan and the queue starts after it.
-  The page does not count on a move being stored before the account has been read, so it says to keep the tab open when
-  one was chosen, and otherwise that the page can be closed.
+  The first start call goes out at once, and the service stores its move while it still answers `READING`, so the page
+  can be closed.
 - **After a reload** a reading is taken up from the list, and one that has been read is started with `{}`, up to 27 hours
-  after it began. The list does not say how an account was read: an uploaded file always ends in `.json`, so any
-  other name of an `aws_account` row is a connection's label (`isConnected` in `tracker.ts`). A connection with a label
-  that ends in `.json` waits for a click on Start if nobody was here when its reading ended.
+  after it began. `connected` in each row of the list tells it from an uploaded file, which waits for a click on Start.
 - **`FAILED` with a `code`**: the words are in `tracker/progress.ts`. An unknown code gets the general sentence.
 - **Limits.** A 429 with the code `limit_reached` is a used up limit (10 tests an hour, 5 readings a day). API Gateway's
   own 429 has another body and keeps the words "Too many requests". If it is not known whether a reading started (no

@@ -64,8 +64,6 @@ export interface TrackedAssessment {
   readonly fileName: string | null;
   /** Read from a connected account, as far as is known: there is no file of the user's, and nothing to ask before the start. */
   readonly connected: boolean;
-  /** Started with a move, which the service does not know until the account has been read. */
-  readonly withMove: boolean;
   /** The service is working on it, or this session is bringing it there. */
   readonly running: boolean;
   /** Ran, or could have been started, in this session: not just a page that was opened. */
@@ -134,13 +132,6 @@ interface Entry {
 
 /** An address does not say what its assessment is. The list says it, together with the file name. */
 export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !== null;
-
-/**
- * The list does not say how an account was read. An uploaded file of an account always ends in .json (the
- * service refuses others), so any other name is the label of a connection. One with a label that ends in .json
- * is taken for an upload once it has been read: it then asks for a click on Start.
- */
-const isConnected = (row: HistoryRow): boolean => row.kind === "aws_account" && !/\.json$/i.test(row.fileName);
 
 /** The option of an assessment, once the list or its result has said it. */
 export const knownOption = (view: TrackedAssessment | undefined): OptionId | null =>
@@ -246,7 +237,6 @@ export class AssessmentTracker {
       assessmentId,
       fileName: label,
       connected: true,
-      withMove: input !== "aws_account",
       tracked: true,
       state: { status: "READING" },
     });
@@ -429,9 +419,8 @@ export class AssessmentTracker {
     const added: Entry[] = [];
     let resumed = 0;
     for (const row of rows) {
-      const { assessmentId, fileName, status } = row;
+      const { assessmentId, fileName, status, connected } = row;
       const option: OptionId = row.kind === "aws_account" ? "aws-to-aws" : "on-prem-to-aws";
-      const connected = status === "READING" || isConnected(row);
       this.listed.set(assessmentId, { option, fileName, connected });
       const known = this.find(assessmentId);
       if (known !== undefined && !kindKnown(known.view)) {
@@ -675,7 +664,6 @@ export class AssessmentTracker {
       assessmentId: null,
       fileName: null,
       connected: false,
-      withMove: false,
       running: false,
       tracked: false,
       phase: "idle",

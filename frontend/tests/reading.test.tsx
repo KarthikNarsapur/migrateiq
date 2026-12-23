@@ -45,13 +45,14 @@ const connection = (n: number, over: Record<string, unknown> = {}): Record<strin
   ...over,
 });
 const CONNECTED = { status: "CONNECTED", tested_at: "2026-12-22T09:15:00Z" };
-const row = (status: string, ageMs = MINUTE, name = "Account 1") => ({
+const row = (status: string, ageMs = MINUTE, name = "Account 1", connected = true) => ({
   assessment_id: A,
   file_name: name,
   created_at: new Date(Date.now() - ageMs).toISOString().replace(/\.\d+Z/, "Z"),
   status,
   servers_total: null,
   kind: "aws_account",
+  connected,
 });
 
 const immediate = setImmediate;
@@ -316,11 +317,11 @@ describe("reading an account", () => {
     expect(log).toEqual([`GET /assessments/${A}`]);
   });
 
-  it("compares a move, and says that this tab must then stay open", async () => {
+  it("sends a move at once, while the account is still being read, so the page can be closed", async () => {
     await ask();
     act(() => view.querySelector<HTMLInputElement>("input[name=read-move-wanted]")?.click());
-    expect(view.querySelector("[role=alertdialog]")?.textContent).toContain("Keep this tab open until your account has been read.");
-    expect(view.querySelector("[role=alertdialog]")?.textContent).not.toMatch(/close the page|file/);
+    expect(view.querySelector("[role=alertdialog]")?.textContent).toContain("You can close the page meanwhile");
+    expect(view.querySelector("[role=alertdialog]")?.textContent).not.toMatch(/tab open|file/);
     await press("Yes, read it");
     expect(log).toEqual([]);
     expect(document.activeElement?.id).toBe("read-move-target");
@@ -328,11 +329,19 @@ describe("reading an account", () => {
     await press("Yes, read it");
     const move = { move: { target_region: "eu-west-1", account: "same", both_sides_days: 30 } };
     expect(bodies).toEqual([{}, move]);
-    expect(main()).toContain("Keep this tab open until your account has been read");
-    expect(main()).not.toContain("You can close this page");
-    state = { status: "PENDING" };
-    await pass(10_000);
-    expect(bodies.at(-1)).toEqual(move);
+    expect(main()).toContain("You can close this page");
+  });
+
+  it("sends the move again when the first start call got no answer", async () => {
+    await ask();
+    act(() => view.querySelector<HTMLInputElement>("input[name=read-move-wanted]")?.click());
+    choose(view.querySelector("#read-move-target") as HTMLSelectElement, "eu-west-1");
+    const started = jsonResponse(202, { assessment_id: A, status: "READING" });
+    vi.mocked(window.fetch).mockResolvedValueOnce(started).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await press("Yes, read it");
+    expect(bodies).toEqual([]);
+    await pass(5_000);
+    expect(bodies).toEqual([{ move: { target_region: "eu-west-1", account: "same", both_sides_days: 30 } }]);
   });
 
   it("goes on when the page was left before the answer, without coming back to it", async () => {
@@ -390,9 +399,9 @@ describe("a reading, later", () => {
     expect(view.querySelector(".history-table tbody")?.textContent).toContain("In progress");
   });
 
-  it("read while nobody was here, up to a day ago: starts by itself, on its page and anywhere else", async () => {
+  it.each(["Account 1", "estate.json"])("%s, read while nobody was here, up to a day ago: starts by itself, on its page and anywhere else", async (label) => {
     state = { status: "PENDING" };
-    rows = [row("PENDING", 20 * 60 * MINUTE)];
+    rows = [row("PENDING", 20 * 60 * MINUTE, label)];
     await open(PAGE);
     expect(log).toContain(`POST /assessments/${A}/start`);
     expect(view.querySelector("form")).toBeNull();
@@ -415,9 +424,9 @@ describe("a reading, later", () => {
     expect(alerts()).toEqual([]);
   });
 
-  it("an uploaded file that was left waiting still waits for a click", async () => {
+  it.each(["migrateiq-aws-inventory.json", "inventory"])("the uploaded file %s that was left waiting still waits for a click", async (name) => {
     state = { status: "PENDING" };
-    rows = [row("PENDING", MINUTE, "migrateiq-aws-inventory.JSON")];
+    rows = [row("PENDING", MINUTE, name, false)];
     await open(PAGE);
     await pass(MINUTE);
     expect(log).toEqual([`GET /assessments/${A}`]);
@@ -450,7 +459,7 @@ describe("a reading, later", () => {
   });
 
   it("an uploaded file that failed is told to be uploaded again, as before", async () => {
-    rows = [row("FAILED", MINUTE, "migrateiq-aws-inventory.json")];
+    rows = [row("FAILED", MINUTE, "migrateiq-aws-inventory.json", false)];
     state = { status: "FAILED", message: "server text" };
     await open(PAGE);
     expect(view.querySelector(".status-card")?.textContent).toBe("The assessment could not be completed. Upload the file again to retry.");
