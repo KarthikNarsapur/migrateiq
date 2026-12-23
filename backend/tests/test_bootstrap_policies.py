@@ -8,6 +8,7 @@ the apply role must have no path to modify or pass `migrateiq-apigw-cloudwatch`.
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -300,6 +301,24 @@ def test_project_services_are_scoped_to_the_project_prefix() -> None:
                 continue
             else:
                 assert PREFIX in tail, f"{s.document}/{s.sid}: {resource} is not project scoped"
+
+
+def test_the_pipeline_policies_say_openly_which_roles_they_reach() -> None:
+    """The next test and the one for the account reader compare names, so nothing may hide a name.
+    The pipeline roles do not carry the boundary, so they must not get any sts right either."""
+    checked = 0
+    for s in _allows():
+        if not s.document.startswith(("apply", "plan")) or s.document.endswith("_trust"):
+            continue
+        checked += 1
+        raw = "\n".join(_strip_comment(line) for line in s.raw.splitlines())
+        assert "not_actions" not in raw and "not_resources" not in raw, f"{s.document}/{s.sid}"
+        assert not re.search(r"\baws_iam_role\.", raw), f"{s.document}/{s.sid}: role by reference"
+        assert s.actions, f"{s.document}/{s.sid}: actions not readable for these tests"
+        if any(a.startswith("iam:") for a in s.actions):
+            assert s.resources, f"{s.document}/{s.sid}: resources not readable for these tests"
+        assert not [a for a in s.actions if a.startswith("sts:")], f"{s.document}/{s.sid}: sts"
+    assert checked > 50
 
 
 def test_apply_role_cannot_modify_or_pass_the_apigw_cloudwatch_role() -> None:
@@ -699,3 +718,319 @@ def test_tagged_dev_keys_can_lose_their_alias_and_the_state_key_stays_protected(
     assert deny.effect == "Deny"
     assert {"kms:DeleteAlias", "kms:ScheduleKeyDeletion", "kms:PutKeyPolicy"} <= set(deny.actions)
     assert "aws_kms_alias.state.arn" in deny.raw and "aws_kms_key.state.arn" in deny.raw
+
+
+# --- Managed policy sizes -------------------------------------------------------------------------
+
+# IAM counts a managed policy without whitespace and refuses more than this.
+MANAGED_POLICY_LIMIT = 6144
+# Values that the text scan cannot read. The account is a placeholder of the right length.
+_ACCOUNT = "0" * 12
+_STATE_BUCKET = f"arn:aws:s3:::{PREFIX}-tfstate-{_ACCOUNT}-ap-south-1"
+_KNOWN_REFERENCES = {
+    "var.project_prefix": PREFIX,
+    "var.aws_region": "ap-south-1",
+    "local.partition": "aws",
+    "local.account_id": _ACCOUNT,
+    "aws_s3_bucket.state.arn": _STATE_BUCKET,
+    "aws_s3_bucket.logs.arn": _STATE_BUCKET.replace("-tfstate-", "-tfstate-logs-"),
+    "aws_kms_alias.state.name": f"alias/{PREFIX}-tfstate",
+}
+
+
+def _bootstrap_code() -> str:
+    lines: list[str] = []
+    for path in sorted(BOOTSTRAP.glob("*.tf")):
+        lines += [_strip_comment(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    return "\n".join(lines)
+
+
+def _values(expr: str, code: str) -> list[str]:
+    """Every string of a Terraform list or string expression, with its references filled in.
+
+    A reference that is not known raises, so a size can never be too small without notice.
+    """
+
+    def reference(name: str) -> list[str]:
+        if name in _KNOWN_REFERENCES:
+            return [_KNOWN_REFERENCES[name]]
+        assert name.startswith("local."), f"unknown reference {name}"
+        definition = re.search(
+            rf"^  {name.removeprefix('local.')}\s*=\s*(\[.*?^  \]|.*?$)", code, re.M | re.S
+        )
+        assert definition, f"unknown reference {name}"
+        return _values(definition.group(1), code)
+
+    out: list[str] = []
+    for quoted, name in re.findall(r'"([^"]*)"|((?:local|var|aws_\w+)\.[\w.]+)', expr):
+        if name:
+            out += reference(name)
+        else:
+            out.append(re.sub(r"\$\{([\w.]+)\}", lambda m: reference(m.group(1))[0], quoted))
+    return out
+
+
+def _rendered(document: str) -> dict[str, object]:
+    """The policy JSON as the AWS provider writes it: a list of one value becomes a string."""
+
+    def compact(values: list[str]) -> object:
+        return values[0] if len(values) == 1 else values
+
+    code = _bootstrap_code()
+    statements = []
+    for s in _by_sid(document).values():
+        raw = "\n".join(_strip_comment(line) for line in s.raw.splitlines())
+        rendered: dict[str, object] = {
+            "Sid": s.sid,
+            "Effect": s.effect,
+            "Action": compact(_values(_attr(raw, "actions"), code)),
+            "Resource": compact(_values(_attr(raw, "resources"), code)),
+        }
+        condition: dict[str, dict[str, object]] = {}
+        for block in re.findall(r"condition \{(.*?)\n    \}", raw, re.DOTALL):
+            test, variable = (
+                re.search(rf'{key}\s*=\s*"([^"]+)"', block)[1]  # type: ignore[index]
+                for key in ("test", "variable")
+            )
+            condition.setdefault(test, {})[variable] = compact(
+                _values(block[block.index("values") :], code)
+            )
+        if condition:
+            rendered["Condition"] = condition
+        statements.append(rendered)
+    return {"Version": "2012-10-17", "Statement": statements}
+
+
+def _size(document: str) -> int:
+    return len(json.dumps(_rendered(document), separators=(",", ":")))
+
+
+def test_every_managed_policy_fits_the_aws_size_limit() -> None:
+    documents = re.findall(
+        r'resource "aws_iam_policy" "\w+" \{.*?data\.aws_iam_policy_document\.(\w+)\.json',
+        _bootstrap_code(),
+        re.DOTALL,
+    )
+    assert {"boundary", "apply_api", "apply_deploy", "apply_edge"} <= set(documents)
+    sizes = {document: _size(document) for document in documents}
+    assert not {d: n for d, n in sizes.items() if n > MANAGED_POLICY_LIMIT}, sizes
+
+
+# --- Stage 4: the account reader role (account_reader_role.tf) ------------------------------------
+
+READER_ROLE = f"{PREFIX}-account-reader-dev"
+READER_ROLE_ARN = f"arn:aws:iam::{_ACCOUNT}:role/{READER_ROLE}"
+CUSTOMER_ROLES = "arn:aws:iam::*:role/MigrateIQReadOnly"
+OWN_ACCOUNT_ROLES = f"arn:aws:iam::{_ACCOUNT}:role/*"
+
+
+def _rendered_by_sid(document: str) -> dict[str, dict[str, object]]:
+    statements = _rendered(document)["Statement"]
+    assert isinstance(statements, list)
+    return {s["Sid"]: {k: v for k, v in s.items() if k != "Sid"} for s in statements}
+
+
+def _as_list(value: object) -> list[str]:
+    return value if isinstance(value, list) else [str(value)]
+
+
+def _arn(service: str, rest: str) -> str:
+    return f"arn:aws:{service}:ap-south-1:{_ACCOUNT}:{rest}"
+
+
+def _key_use(actions: object, alias: str, service: str) -> dict[str, object]:
+    return {
+        "Effect": "Allow",
+        "Action": actions,
+        "Resource": _arn("kms", "key/*"),
+        "Condition": {
+            "ForAnyValue:StringEquals": {"kms:ResourceAliases": f"alias/{PREFIX}-dev-{alias}"},
+            "StringEquals": {"kms:ViaService": f"{service}.ap-south-1.amazonaws.com"},
+        },
+    }
+
+
+def test_the_account_reader_policy_is_exactly_this() -> None:
+    assert _rendered_by_sid("account_reader") == {
+        "SignInToCustomerRole": {
+            "Effect": "Allow",
+            "Action": "sts:AssumeRole",
+            "Resource": CUSTOMER_ROLES,
+        },
+        "DenyRolesOfOwnAccount": {
+            "Effect": "Deny",
+            "Action": "sts:AssumeRole",
+            "Resource": OWN_ACCOUNT_ROLES,
+        },
+        "ReadAndUpdateItems": {
+            "Effect": "Allow",
+            "Action": ["dynamodb:GetItem", "dynamodb:UpdateItem"],
+            "Resource": _arn("dynamodb", f"table/{PREFIX}-dev-app"),
+            "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": "TENANT#*"}},
+        },
+        "ConsumeOwnQueues": {
+            "Effect": "Allow",
+            "Action": ["sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ReceiveMessage"],
+            "Resource": [
+                _arn("sqs", f"{PREFIX}-dev-account-reads"),
+                _arn("sqs", f"{PREFIX}-dev-connection-tests"),
+            ],
+        },
+        "WriteInventoryToIncoming": {
+            "Effect": "Allow",
+            "Action": "s3:PutObject",
+            "Resource": f"arn:aws:s3:::{PREFIX}-dev-uploads-{_ACCOUNT}-ap-south-1/incoming/*",
+        },
+        "UseTableKeyThroughDynamoDb": _key_use(
+            ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"], "db", "dynamodb"
+        ),
+        "UseUploadsKeyThroughS3": _key_use("kms:GenerateDataKey", "data", "s3"),
+        "UseQueueKeyThroughSqs": _key_use("kms:Decrypt", "queue", "sqs"),
+        "WriteOwnLogs": {
+            "Effect": "Allow",
+            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": [
+                _arn("logs", f"log-group:/aws/lambda/{PREFIX}-dev-account-reader:*"),
+                _arn("logs", f"log-group:/aws/lambda/{PREFIX}-dev-connection-test:*"),
+            ],
+        },
+        "WriteXRayTraces": {
+            "Effect": "Allow",
+            "Action": ["xray:PutTelemetryRecords", "xray:PutTraceSegments"],
+            "Resource": "*",
+        },
+    }
+
+
+def test_the_names_the_reader_policy_uses_are_those_of_the_modules() -> None:
+    modules = {
+        "data": ['name         = "${var.name_prefix}-app"', '"alias/${var.name_prefix}-db"'],
+        "storage": [
+            'bucket = "${var.name_prefix}-${each.key}-${local.account_id}-${local.region}"',
+            '"alias/${var.name_prefix}-data"',
+        ],
+        "api": ['"alias/${var.name_prefix}-queue"'],
+    }
+    for module, names in modules.items():
+        text = "\n".join(p.read_text("utf-8") for p in (INFRA / "modules" / module).glob("*.tf"))
+        for name in names:
+            assert name in text, f"{module}: {name}"
+
+
+def _reader_role_block() -> str:
+    code = _bootstrap_code()
+    start = re.search(r'resource "aws_iam_role" "account_reader" \{', code)
+    assert start, "the account reader role is missing"
+    return re.sub(r"[ \t]+", " ", code[start.end() : _block_end(code, start.end() - 1)])
+
+
+def test_the_account_reader_role_is_bounded_kept_and_outside_the_pipeline_names() -> None:
+    block = _reader_role_block()
+    assert "name = local.account_reader_role_name\n" in block
+    assert _values("local.account_reader_role_name", _bootstrap_code()) == [READER_ROLE]
+    assert _values("local.account_reader_role_arn", _bootstrap_code()) == [READER_ROLE_ARN]
+    assert not fnmatch.fnmatchcase(READER_ROLE, f"{PREFIX}-dev-*")
+    assert "permissions_boundary = aws_iam_policy.boundary.arn\n" in block
+    assert "assume_role_policy = data.aws_iam_policy_document.account_reader_trust.json\n" in block
+    assert "max_session_duration = 3600\n" in block
+    assert re.search(r"lifecycle \{\s*prevent_destroy = true\s*\}", block)
+
+
+def test_the_account_reader_role_has_one_inline_policy_and_nothing_attached() -> None:
+    code = _bootstrap_code()
+    uses = re.findall(
+        r'resource "(aws_iam_\w+)" "(\w+)" \{[^}]*?aws_iam_role\.account_reader\b', code
+    )
+    assert uses == [("aws_iam_role_policy", "account_reader")]
+    assert re.search(r"policy\s*=\s*data\.aws_iam_policy_document\.account_reader\.json", code)
+    # Nor by name: the name is only in its definition, in the ARN and in the role itself.
+    assert len(re.findall(r"\baccount_reader_role_name\b", code)) == 3
+    assert code.count("-account-reader-dev") == 1
+
+
+def test_only_lambda_in_this_account_can_assume_the_account_reader_role() -> None:
+    (trust,) = [s for s in _statements() if s.document == "account_reader_trust"]
+    raw = re.sub(r"\s+", " ", "\n".join(_strip_comment(line) for line in trust.raw.splitlines()))
+    assert trust.effect == "Allow"
+    assert trust.actions == ["sts:AssumeRole"]
+    assert raw.count("principals {") == 1
+    assert 'type = "Service" identifiers = ["lambda.amazonaws.com"] }' in raw
+    assert 'test = "StringEquals" variable = "aws:SourceAccount" values = [local.account_id]' in raw
+
+
+def test_the_boundary_allows_every_right_of_the_account_reader() -> None:
+    """A right that the boundary does not hold would be denied only at runtime."""
+    ceiling = [
+        s
+        for s in _rendered_by_sid("boundary").values()
+        if s["Effect"] == "Allow" and "scan-dev" not in json.dumps(s.get("Condition", ""))
+    ]
+    for sid, statement in _rendered_by_sid("account_reader").items():
+        if statement["Effect"] == "Deny":
+            continue
+        for action in _as_list(statement["Action"]):
+            for resource in _as_list(statement["Resource"]):
+                assert any(
+                    action in _as_list(s["Action"])
+                    and any(fnmatch.fnmatchcase(resource, r) for r in _as_list(s["Resource"]))
+                    for s in ceiling
+                ), f"{sid}: the boundary does not allow {action} on {resource}"
+    # Conditions are not compared above. The keys are the case where one could shut the role out.
+    keys = _rendered_by_sid("boundary")["UseProjectKeys"]
+    assert f"alias/{PREFIX}-*" in json.dumps(keys["Condition"])
+
+
+def test_the_boundary_lets_only_the_account_reader_sign_in_and_only_to_customers() -> None:
+    sts = {
+        sid: s
+        for sid, s in _rendered_by_sid("boundary").items()
+        if any(a.startswith(("sts:", "*")) for a in _as_list(s["Action"]))
+    }
+    assert sts == {
+        "AccountReaderSignsInToCustomers": {
+            "Effect": "Allow",
+            "Action": "sts:AssumeRole",
+            "Resource": CUSTOMER_ROLES,
+            "Condition": {"ArnEquals": {"aws:PrincipalArn": READER_ROLE_ARN}},
+        },
+        "DenyRolesOfOwnAccount": {
+            "Effect": "Deny",
+            "Action": "sts:AssumeRole",
+            "Resource": OWN_ACCOUNT_ROLES,
+        },
+    }
+
+
+def test_the_apply_role_can_only_pass_the_account_reader_role_and_only_to_lambda() -> None:
+    passing, reaching = {}, set()
+    for s in _allows():
+        if not s.document.startswith("apply") or s.document.endswith("_trust"):
+            continue
+        iam = [a for a in s.actions if a.startswith("iam:")]
+        if "iam:PassRole" in iam:
+            passing[s.sid] = _rendered_by_sid(s.document)[s.sid]
+        for resource in s.resources:
+            role = resource.rsplit(":role/", 1)[-1]
+            if iam and (resource == "*" or fnmatch.fnmatchcase(READER_ROLE, role)):
+                reaching |= {(s.sid, a) for a in iam}
+    assert set(passing) == {
+        "PassAccountReaderRoleToLambda",
+        "PassDevRolesToLambdaAndApiGateway",
+        "PassScanRoleToGuardDuty",
+    }
+    assert passing["PassAccountReaderRoleToLambda"] == {
+        "Effect": "Allow",
+        "Action": "iam:PassRole",
+        "Resource": READER_ROLE_ARN,
+        "Condition": {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}},
+    }
+    # Nothing else reaches this role: the pipeline cannot change, tag or delete it.
+    assert reaching == {("PassAccountReaderRoleToLambda", "iam:PassRole")}
+
+
+def test_the_account_reader_role_arn_is_an_output() -> None:
+    outputs = (BOOTSTRAP / "outputs.tf").read_text(encoding="utf-8")
+    assert re.search(
+        r'output "account_reader_role_arn" \{[^}]*value\s*=\s*aws_iam_role\.account_reader\.arn\n',
+        outputs,
+    )

@@ -48,6 +48,23 @@ Creates the pieces every other Terraform stack depends on:
   `VersionId` and refuse to proceed if the tag is not clean. No Lambda role has
   `s3:GetObjectVersion` or `s3:GetObjectVersionTagging` under the boundary yet;
   adding them is part of the parser module's change.
+- `migrateiq-account-reader-dev`: the role of the two functions that sign in to connected
+  customer accounts (`docs/aws-connect-design.md`, `account_reader_role.tf`). It is created
+  here, not by the pipeline, because customers' roles trust exactly this role. **Never delete
+  or replace it:** a new role with the same name is not trusted, and every connection stops
+  working. Its name does not match `migrateiq-dev-*`, so the apply role cannot modify it; it can
+  only pass it, and only to Lambda. So whoever controls the pipeline can run code with this role
+  and read connected accounts; the controls are main-branch protection and review. Only Lambda in this account can assume it. It can:
+  - assume `MigrateIQReadOnly` in any account except our own, which is denied;
+  - `GetItem` and `UpdateItem` on `TENANT#` keys of the dev table;
+  - receive and delete messages and read the attributes of the queues
+    `migrateiq-dev-account-reads` and `migrateiq-dev-connection-tests`;
+  - `PutObject` on `incoming/*` of the dev uploads bucket (it cannot read uploads);
+  - use the table, uploads and queue keys, each found by its alias and only through its service;
+  - write the logs of `migrateiq-dev-account-reader` and `migrateiq-dev-connection-test`, and
+    X-Ray traces.
+- The boundary allows `sts:AssumeRole` only for that role (`aws:PrincipalArn`) and only on
+  `MigrateIQReadOnly`. It denies it on every role of our own account, for every role.
 - The boundary allows `s3:DeleteObject` only on `incoming/*` of the dev uploads
   bucket and `results/*` of the dev reports bucket (`DeleteAssessmentObjects`),
   for customer-initiated deletion of one assessment. No `s3:DeleteObjectVersion`:
@@ -122,8 +139,9 @@ Apply role:
     `alias/migrateiq-dev-db`; the grant is not. Key creation reuses the storage policy.
     `dynamodb:TagResource`, the `kms:GrantIsForAWSResource` condition and the
     `kms:ResourceAliases` condition are unverified, as above.
-  - `migrateiq-gha-apply-api`: `iam:PassRole` for `migrateiq-dev-*` roles only,
-    and only to Lambda and API Gateway (`iam:PassedToService`); Lambda functions
+  - `migrateiq-gha-apply-api`: `iam:PassRole` for `migrateiq-dev-*` roles, only to
+    Lambda, API Gateway and Step Functions (`iam:PassedToService`), and for
+    `migrateiq-account-reader-dev`, only to Lambda; Lambda functions
     named `migrateiq-dev-*`; REST APIs; regional WAF web ACLs named
     `migrateiq-dev-*`, and `wafv2:CreateWebACL`/`UpdateWebACL` on
     `arn:<partition>:wafv2:<region>:<account>:regional/managedruleset/*/*` so a
@@ -151,7 +169,8 @@ Apply role:
   - With pass-role and function creation, the pipeline can create a function
     that runs as a boundary-capped dev role and reach it through an API route it
     also creates. The pipeline therefore can reach whatever the boundary allows,
-    including dev table items, indirectly. Main-branch protection, CODEOWNERS
+    including dev table items, indirectly. With the account reader role that includes
+    reading the AWS accounts of connected customers. Main-branch protection, CODEOWNERS
     review and the boundary are the controls.
   - `migrateiq-gha-apply-scan`: GuardDuty malware protection plans (create with
     `Project` and `Environment=dev` request tags, manage by resource tag),
@@ -235,8 +254,10 @@ Apply role:
   on `migrateiq-dev-*` queues; it is otherwise unchanged by the auth, storage, data and
   api modules. The scan role adds two
   boundary statements that apply to that role only.
-- It can pass only `migrateiq-dev-*` roles, and only to `lambda.amazonaws.com`,
-  `apigateway.amazonaws.com` and `states.amazonaws.com`.
+- It can pass `migrateiq-dev-*` roles, only to `lambda.amazonaws.com`,
+  `apigateway.amazonaws.com` and `states.amazonaws.com`. Outside that pattern it can pass two
+  roles: `migrateiq-account-reader-dev`, only to `lambda.amazonaws.com`, and
+  `migrateiq-guardduty-scan-dev`, only to `malware-protection-plan.guardduty.amazonaws.com`.
 
 ## Accepted for dev, revisit before prod
 
@@ -333,6 +354,30 @@ reviewed. It never prints the tfvars or the key ARN, and the saved plan is remov
 
 A change that has to destroy or replace something is not applied by this script; plan it by hand,
 read it, and apply it deliberately.
+
+### The account reader change (stage 4)
+
+1. Review the pull request. The files that matter are `account_reader_role.tf`, `boundary.tf`
+   (two new statements) and `apply_modules.tf` (`PassAccountReaderRoleToLambda`).
+2. Merge it by hand, update your checkout to that `main`, and run `./apply.sh`.
+3. Before you type `apply`, the script must show exactly this, in any order:
+
+   ```
+   Plan: 2 to add, 2 to change, 0 to destroy.
+   Resources this plan changes:
+     create   aws_iam_role.account_reader
+     create   aws_iam_role_policy.account_reader
+     update   aws_iam_policy.apply_api
+     update   aws_iam_policy.boundary
+   ```
+
+   **If it shows anything else, type nothing but Enter.** That stops the script and applies
+   nothing. The script refuses a destroy or a replace by itself, but not an extra create or update.
+4. The script ends with `Second plan: No changes.` The new output `account_reader_role_arn` holds
+   the role's ARN. It contains the account ID, so do not commit it.
+
+Apply this before merging the change that creates the two functions; otherwise that deploy fails
+on `iam:PassRole`. No connected customer is affected by this change, because there are none yet.
 
 ## Move bootstrap state into the bucket
 

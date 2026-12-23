@@ -208,6 +208,32 @@ data "aws_iam_policy_document" "boundary" {
     }
   }
 
+  # Signing in to connected customer accounts (account_reader_role.tf), for the
+  # account reader role only: every other role under this boundary, including any
+  # role the pipeline creates, still cannot assume a role. For an assumed role
+  # aws:PrincipalArn holds the role ARN, so no session ARN is listed.
+  statement {
+    sid       = "AccountReaderSignsInToCustomers"
+    effect    = "Allow"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.customer_role_arn]
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:PrincipalArn"
+      values   = [local.account_reader_role_arn]
+    }
+  }
+
+  # No role under this boundary may assume a role of our own account, whatever a
+  # trust policy says. AWS services that assume these roles are not affected: the
+  # boundary limits what a role does, not who assumes it.
+  statement {
+    sid       = "DenyRolesOfOwnAccount"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.own_account_roles_arn]
+  }
+
   # Roles under this boundary can never touch the Terraform state or access
   # log buckets, or use the state key, whatever else is allowed above.
   statement {

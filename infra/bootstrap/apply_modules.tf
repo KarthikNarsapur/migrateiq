@@ -525,7 +525,9 @@ resource "aws_iam_role_policy_attachment" "apply_data" {
 #
 # What a pipeline compromise could do with this policy: create a Lambda
 # function that runs as a dev role and so reaches whatever the permissions
-# boundary allows (dev tables, project buckets, project keys). The pipeline
+# boundary allows (dev tables, project buckets, project keys). A function can
+# also run as the account reader role, and so read the AWS accounts of connected
+# customers (account_reader_role.tf). The pipeline
 # has no invoke permission, but an API route it creates can invoke the
 # function. The boundary is the ceiling; the controls are main-branch
 # protection, CODEOWNERS review and the boundary itself.
@@ -548,6 +550,22 @@ data "aws_iam_policy_document" "apply_api" {
       test     = "StringEquals"
       variable = "iam:PassedToService"
       values   = ["lambda.amazonaws.com", "apigateway.amazonaws.com", "states.amazonaws.com"]
+    }
+  }
+
+  # The role that signs in to connected customer accounts (account_reader_role.tf).
+  # The pipeline can give it to a function, and cannot change it. Nothing here
+  # limits it to the two functions that need it: any dev function the pipeline
+  # creates could run with it. Main-branch protection and review are the controls.
+  statement {
+    sid       = "PassAccountReaderRoleToLambda"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = [local.account_reader_role_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["lambda.amazonaws.com"]
     }
   }
 
