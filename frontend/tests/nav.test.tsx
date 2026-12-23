@@ -85,6 +85,7 @@ describe("routes", () => {
     [HISTORY, { name: "history" }],
     ["/aws-to-aws", { name: "aws-to-aws" }],
     ["/aws-to-aws/history", { name: "aws-history" }],
+    ["/aws-to-aws/connect", { name: "aws-connect" }],
     ["/azure-to-aws", { name: "azure-to-aws" }],
     ["/gcp-to-aws", { name: "gcp-to-aws" }],
     [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],

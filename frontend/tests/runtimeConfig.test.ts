@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, RUNTIME_CONFIG_KEYS, parseRuntimeConfig, resolveConfig } from "../src/config";
 import { loadAppConfig } from "../src/startup";
-import { VALID_ENV, testConfig } from "./helpers";
+import { BAD_ROLE_ARNS, READER_ROLE_ARN, VALID_ENV, testConfig } from "./helpers";
 
 const APP_ORIGIN = "https://d1234example.cloudfront.net";
 const RUNTIME = {
@@ -59,6 +59,16 @@ describe("runtime config (/config.json)", () => {
     expect(parseRuntimeConfig({ ...RUNTIME, selfSignUpEnabled: false }, APP_ORIGIN).selfSignUpEnabled).toBe(false);
     for (const bad of ["false", 0, null, "yes"]) {
       expect(() => parseRuntimeConfig({ ...RUNTIME, selfSignUpEnabled: bad }, APP_ORIGIN)).toThrow(ConfigError);
+    }
+  });
+
+  it("connects accounts only with the exact ARN of the reader role; absent is off", () => {
+    expect(parseRuntimeConfig(RUNTIME, APP_ORIGIN).accountReaderRoleArn).toBeNull();
+    expect(parseRuntimeConfig({ ...RUNTIME, accountReaderRoleArn: READER_ROLE_ARN }, APP_ORIGIN).accountReaderRoleArn).toBe(
+      READER_ROLE_ARN,
+    );
+    for (const bad of [...BAD_ROLE_ARNS, null, false, 7, [READER_ROLE_ARN]]) {
+      expect(() => parseRuntimeConfig({ ...RUNTIME, accountReaderRoleArn: bad }, APP_ORIGIN), String(bad)).toThrow(ConfigError);
     }
   });
 

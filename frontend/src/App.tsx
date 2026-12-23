@@ -10,6 +10,7 @@ import { getSession, subscribe } from "./auth/tokenStore";
 import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
 import { AwsScreen, EMPTY_AWS_DRAFT, type AwsDraft } from "./components/AwsScreen";
+import { ConnectScreen } from "./components/ConnectScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
 import { PlannedScreen } from "./components/PlannedScreen";
@@ -27,7 +28,9 @@ export function App({
   readonly signInError: unknown;
 }) {
   const session = useSyncExternalStore(subscribe, () => getSession());
-  const route = useRoute();
+  const asked = useRoute();
+  // While accounts cannot be connected, that page is like any unknown one.
+  const route: Route = asked.name === "aws-connect" && config.accountReaderRoleArn === null ? { name: "overview" } : asked;
   const [error, setError] = useState<unknown>(signInError);
   // A number for each session: another one, even without a sign-out between, starts from nothing.
   const [known, setKnown] = useState({ session, number: 0 });
@@ -118,6 +121,7 @@ function SignedInApp({
         <PlannedScreen label={option.label} source={option.plannedSource} />
       ) : route.name === "aws-to-aws" ? (
         <AwsScreen
+          canConnect={config.accountReaderRoleArn !== null}
           tracker={tracker}
           assessments={assessments}
           draft={awsDraft}
@@ -127,6 +131,8 @@ function SignedInApp({
             open(id);
           }}
         />
+      ) : route.name === "aws-connect" && config.accountReaderRoleArn !== null ? (
+        <ConnectScreen config={config} readerRoleArn={config.accountReaderRoleArn} />
       ) : route.name === "history" || route.name === "aws-history" ? (
         <HistoryScreen
           key={route.name}
