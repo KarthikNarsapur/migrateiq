@@ -1,6 +1,7 @@
 # Stage 4 design: connecting an AWS account
 
-Status: **waiting for the owner's approval. No code, role or permission exists yet.**
+Status: **approved by the owner on 2026-12-23**, including the four permission changes and the limits. The owner applies the
+permission changes by hand.
 It puts section 6 of `phase-1-plan.md` into detail and replaces it where the two differ (see "What changed
 from the plan").
 
