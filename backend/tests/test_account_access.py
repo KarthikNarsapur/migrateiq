@@ -177,13 +177,15 @@ class TestTheProcess:
         monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://ours")
         monkeypatch.setenv("AWS_PROFILE", "ours")
         monkeypatch.setenv("TABLE_NAME", "our-table")
-        monkeypatch.setenv("LD_LIBRARY_PATH", "/var/lang/lib")
+        # Added to what is there: some Python builds do not start without their own library path.
+        paths = [*filter(None, [os.environ.get("LD_LIBRARY_PATH")]), "/var/lang/lib"]
+        monkeypatch.setenv("LD_LIBRARY_PATH", ":".join(paths))
         text = WRITE.format("json.dumps([dict(os.environ), sys.argv[1:], os.getcwd()])")
         found = collect(KEYS, label="-x; rm", seconds=30, script=script(tmp_path, text))
         environment, arguments, folder = json.loads(found)
         assert environment["AWS_ACCESS_KEY_ID"] == "AKIDEXAMPLE"
         assert environment["AWS_SESSION_TOKEN"] == "token-example"
-        assert environment["LD_LIBRARY_PATH"] == "/var/lang/lib"
+        assert environment["LD_LIBRARY_PATH"] == ":".join(paths)
         assert "our" not in json.dumps({k: v for k, v in environment.items() if "PATH" not in k})
         aws_names = {name for name in environment if name.startswith("AWS_")}
         assert aws_names == {
