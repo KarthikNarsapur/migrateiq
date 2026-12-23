@@ -91,8 +91,9 @@ that before it writes the file, and writes nothing.
 The script was written for one person and one run, and Lambda reuses a process for the next customer. So the reader
 starts the unchanged script **in a process of its own** for every reading (`services/account_access.py`):
 
-- **Only the customer's sign-in.** The process gets the temporary credentials and none of our settings or rights, so it
-  cannot read our own account by mistake.
+- **Only the customer's sign-in.** The process gets the temporary credentials and is passed none of our settings or rights,
+  so it cannot read our own account by mistake. It is no wall against hostile code, because it runs as the same user;
+  it runs only our own script.
 - **No cache from another reading.** Its folder is new and is removed afterwards.
 - **Nothing left over.** At the time limit the process is ended with all its threads, also when a call hangs.
 - **No output in our logs.** The script prints costs, so what it prints is dropped.

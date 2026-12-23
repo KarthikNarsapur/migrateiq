@@ -339,7 +339,7 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
               Name
             </label>
             <p id="account-label-hint" className="field-hint">
-              Your own name for this account, for example Production.
+              Your own name for this account, for example Production. Start with a letter or a number.
             </p>
             <input
               id="account-label"

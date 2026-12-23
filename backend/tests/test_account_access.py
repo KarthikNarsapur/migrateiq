@@ -115,6 +115,14 @@ class TestSignIn:
         assert problem_of(sts, account) == AccessProblem.ROLE_REFUSED
         assert sts.calls == []
 
+    @pytest.mark.parametrize("own", ["", "44445555666", "unknown"])
+    def test_without_our_own_account_id_nothing_is_tried(self, own: str) -> None:
+        sts = Sts(lambda given: True)
+        with pytest.raises(AccessError) as caught:
+            sign_in(sts, account_id=ACCOUNT, external_id=RIGHT, own_account=own)
+        assert caught.value.problem == AccessProblem.ROLE_REFUSED
+        assert sts.calls == []
+
     def test_an_answer_from_another_account_is_refused(self) -> None:
         assert problem_of(Sts(account="999988887777")) == AccessProblem.ROLE_REFUSED
 
@@ -169,11 +177,13 @@ class TestTheProcess:
         monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://ours")
         monkeypatch.setenv("AWS_PROFILE", "ours")
         monkeypatch.setenv("TABLE_NAME", "our-table")
+        monkeypatch.setenv("LD_LIBRARY_PATH", "/var/lang/lib")
         text = WRITE.format("json.dumps([dict(os.environ), sys.argv[1:], os.getcwd()])")
         found = collect(KEYS, label="-x; rm", seconds=30, script=script(tmp_path, text))
         environment, arguments, folder = json.loads(found)
         assert environment["AWS_ACCESS_KEY_ID"] == "AKIDEXAMPLE"
         assert environment["AWS_SESSION_TOKEN"] == "token-example"
+        assert environment["LD_LIBRARY_PATH"] == "/var/lang/lib"
         assert "our" not in json.dumps({k: v for k, v in environment.items() if "PATH" not in k})
         aws_names = {name for name in environment if name.startswith("AWS_")}
         assert aws_names == {
@@ -220,6 +230,11 @@ class TestTheProcess:
         with pytest.raises(AccessError) as caught:
             collect(KEYS, label="Dev", seconds=30, script=script(tmp_path, text))
         assert caught.value.problem == AccessProblem.NOT_READ
+
+    def test_the_exit_code_is_kept_for_the_log(self, tmp_path: Path) -> None:
+        with pytest.raises(AccessError) as caught:
+            collect(KEYS, label="Dev", seconds=30, script=script(tmp_path, "sys.exit(7)"))
+        assert caught.value.exit_code == 7
 
     def test_its_output_reaches_no_log(
         self, tmp_path: Path, capfd: pytest.CaptureFixture[str]

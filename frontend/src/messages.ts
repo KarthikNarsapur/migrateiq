@@ -45,7 +45,7 @@ export function describeError(error: unknown, context: ErrorContext = "default")
     return {
       text:
         error.status === 400
-          ? "The request was not accepted. Check the account ID and the name, then try again."
+          ? "The request was not accepted. Check the account ID and use only ordinary letters, numbers and signs in the name."
           : error.status === 404
             ? "This connection was not found. It may already be disconnected."
             : "This account is already in your list, or you already have 10 connections. Disconnect one you do not need, then try again.",

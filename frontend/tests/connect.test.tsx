@@ -171,13 +171,18 @@ describe("the calls", () => {
     await expect(addConnection(ON, ACCOUNT, "x")).rejects.toBeInstanceOf(UnexpectedResponseError);
   });
 
-  it.each([[null], [[]], [{}], [{ connections: {} }], [{ connections: [null] }], [{ connections: Array.from({ length: 11 }, (_, n) => connection(n)) }]])(
+  it.each([[null], [[]], [{}], [{ connections: {} }], [{ connections: [null] }], [{ connections: Array.from({ length: 101 }, (_, n) => connection(n)) }]])(
     "refuse a list that is %j",
     async (body) => {
       answer(200, body);
       await expect(list()).rejects.toBeInstanceOf(UnexpectedResponseError);
     },
   );
+
+  it("show a list that went over the limit, so that one can be disconnected", async () => {
+    answer(200, { connections: Array.from({ length: 100 }, (_, n) => connection(n)) });
+    await expect(list()).resolves.toHaveLength(100);
+  });
 
   it("refuse the answer for another account", async () => {
     answer(201, connection(1, { account_last4: "0000" }));

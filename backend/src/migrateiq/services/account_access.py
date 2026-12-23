@@ -5,10 +5,12 @@ external ID and with a wrong one. Otherwise anybody who knows the account ID cou
 through us. Only a plain "access denied" counts as refused; any other answer stops everything.
 
 `collect` runs the public collector script, unchanged, in a process of its own. That process gets
-the customer's temporary credentials and nothing of ours, so it cannot fall back to the rights of
-this function. Its folder is new and is removed afterwards, and at the time limit it is killed
-with all its threads. So nothing of one customer is left when Lambda reuses this process for
-the next one. Its output is dropped: it names costs, which do not belong in our logs.
+the customer's temporary credentials and is passed nothing of ours, so boto3 cannot fall back to
+the rights of this function. It is no wall against hostile code: the process has the same user,
+and could read ours through /proc. It runs only our own fixed script. Its folder is new and is
+removed afterwards, and at the time limit it is killed with all its threads. So nothing of one
+customer is left when Lambda reuses this process for the next one. Its output is dropped: it names
+costs, which do not belong in our logs.
 """
 
 from __future__ import annotations
@@ -71,9 +73,12 @@ class AccessProblem(StrEnum):
 
 
 class AccessError(Exception):
-    def __init__(self, problem: AccessProblem) -> None:
+    """`exit_code` is for the log. A script that gave up has 1, one that did not start another."""
+
+    def __init__(self, problem: AccessProblem, exit_code: int | None = None) -> None:
         super().__init__(problem.value)
         self.problem = problem
+        self.exit_code = exit_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +111,8 @@ def _assume(sts: Any, account_id: str, external_id: str | None) -> dict[str, Any
 
 def sign_in(sts: Any, *, account_id: str, external_id: str, own_account: str) -> Credentials:
     """Temporary credentials for the customer's role, or an AccessError."""
-    if not _ACCOUNT_ID.fullmatch(account_id) or account_id == own_account:
+    known = _ACCOUNT_ID.fullmatch(account_id) and _ACCOUNT_ID.fullmatch(own_account)
+    if not known or account_id == own_account:
         raise AccessError(AccessProblem.ROLE_REFUSED)
     for wrong in (None, str(uuid.uuid4())):
         if _assume(sts, account_id, wrong) is not None:
@@ -121,8 +127,11 @@ def sign_in(sts: Any, *, account_id: str, external_id: str, own_account: str) ->
 
 
 def _environment(credentials: Credentials, folder: str) -> dict[str, str]:
-    """Everything the collector's process gets. Nothing is taken over from this function."""
+    """Everything the collector's process gets. Only a library path is taken over from us."""
+    # Lambda sets it for its own Python, which may not start without it.
+    library_path = os.environ.get("LD_LIBRARY_PATH")
     return {
+        **({"LD_LIBRARY_PATH": library_path} if library_path else {}),
         "AWS_ACCESS_KEY_ID": credentials.access_key_id,
         "AWS_SECRET_ACCESS_KEY": credentials.secret_access_key,
         "AWS_SESSION_TOKEN": credentials.session_token,
@@ -161,5 +170,5 @@ def collect(
         except FileNotFoundError:
             data = b""
     if done.returncode != 0 or not 0 < len(data) <= MAX_BYTES:
-        raise AccessError(AccessProblem.NOT_READ)
+        raise AccessError(AccessProblem.NOT_READ, done.returncode)
     return data

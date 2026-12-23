@@ -219,12 +219,15 @@ prefix, the options are:
 
 Neither is built.
 
-**Retention.** Every item carries `expires_at` (Unix epoch seconds, a Number), the table's
+**Retention.** Every assessment item carries `expires_at` (Unix epoch seconds, a Number), the table's
 DynamoDB TTL attribute (`TTL_ATTRIBUTE` in `common/tenancy.py`, pinned to the Terraform table by
 `tests/test_table_schema.py`), and the `retention_days` it was computed from. It is set at creation
 and reset when the assessment finishes, so it is `completed_at` plus `RETENTION_DAYS`. The storage
 module expires `results/` objects after the same retention plus a 7-day margin, and the dev stack
 passes one retention value to both. `assessment_get` then answers, in this order:
+
+A connection record (`CONNECTION#<id>`) has no `expires_at`. It holds the AWS account ID, and it stays until the
+customer disconnects the account.
 
 1. `expires_at` has passed (at or before now): **404**, exactly like an unknown assessment;
    `assessment_start` and `report_url` do the same (`past_ttl` in `services/models.py`).

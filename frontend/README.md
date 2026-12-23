@@ -65,7 +65,7 @@ builds): then there is no link, no page and no request. It must be exactly
 `components/ConnectScreen.tsx` adds, lists and deletes connections (`api/connections.ts`) and explains how to make
 the role. `connect/role.ts` makes the template and the two policies in the browser from fixed text, that ARN and the
 connection's external ID, both checked again right before use. The 13 allowed calls are in
-`connect/readActions.json` only. The design is in `docs/aws-connect-design.md`.
+`connect/readActions.json`; a backend test keeps them equal to the collector's list. The design is in `docs/aws-connect-design.md`.
 
 ## Landing page
 

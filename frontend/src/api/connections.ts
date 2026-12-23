@@ -14,6 +14,8 @@ import { BadValue, check, isUtcTimestamp, list, oneOf, record, SHORT_TEXT, text 
 import { apiRequest } from "./client";
 
 export const MAX_CONNECTIONS = 10;
+/** Two requests at the same moment can go over the limit. The list must still load, so that one can be disconnected. */
+const MAX_LISTED = 100;
 const STATUSES = ["UNTESTED", "CONNECTED", "REFUSED"] as const;
 
 export interface Connection {
@@ -56,7 +58,7 @@ function parsed<T>(parse: () => T): T {
 
 export async function listConnections(config: AppConfig, signal: AbortSignal): Promise<readonly Connection[]> {
   const { body } = await apiRequest(config, { method: "GET", path: "/connections", signal });
-  return parsed(() => list(record(body).connections, MAX_CONNECTIONS, parseConnection));
+  return parsed(() => list(record(body).connections, MAX_LISTED, parseConnection));
 }
 
 export async function addConnection(config: AppConfig, accountId: string, label: string): Promise<Connection> {

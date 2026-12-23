@@ -10,7 +10,8 @@ the same lookup in the caller's own partition. Another tenant that has the same 
 mentioned.
 
 The limits are checked before the write and not in one transaction. Two calls at the same moment
-can go one over the limit, or store an account twice. That costs nothing and opens nothing.
+can go over the limit, or store an account twice. That costs nothing and opens nothing, and the
+list still shows every one.
 """
 
 from __future__ import annotations
