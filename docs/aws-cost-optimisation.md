@@ -20,14 +20,24 @@ not be shown (`CLAUDE.md`, rule 13).
   start. One that was started after the month gets the part of the month that its CPU data show: AWS has a value for
   each hour in which a server runs, so 140 of the last 336 hours are 300 of 720. Databases get their hours in the same
   way, and a Multi-AZ cluster uses the data of its instances.
-- A server or database without CPU data gets what the others leave, at most one month. The same is true for databases
-  when the bill has too few hours for all of them. These can be the hours of a deleted one, so their changes are options
-  outside the total (`SkipReason.HOURS_UNCLEAR`), and they get no commitment.
+- A server started after the month, or a database, without CPU data gets what the others leave, at most one month. These
+  can be the hours of a deleted one, so its changes are options outside the total (`SkipReason.HOURS_UNCLEAR`), and it
+  gets no commitment.
+- When the bill has too few hours for all databases of a class, one of them is new. Each gets its part, which is less
+  than it costs now, and a reservation is suggested for as many as ran a whole month at most. The hours are unclear if
+  there are two engines, or if the line cost more than the list price: then a dearer one is gone, and the discount of
+  the others is not known.
 - No share is above its list price, because a dearer engine or operating system that is gone may be in the same line.
 - What is left is **unmatched**, with a reason: another service, an unknown usage type, a commitment fee, no resource
   (deleted, stopped or restarted), or cannot be split. Resources and unmatched parts add up to the bill exactly.
 
 **Without a bill:** list prices, 730 hours a month, marked as estimated. Every confidence is one level lower.
+Servers and databases cost the part of the month that their CPU data show, and only those that run all the time get a
+commitment. Without CPU data the cost is for a full month, and changes are options (`HOURS_UNCLEAR`).
+
+- When all CPU data of a server are from after its last start, it may be new. From a full week on it counts as always on.
+  Before that nobody can tell (`HOURS_UNCLEAR`).
+- In all other cases it is the hours with CPU data, of the last 336.
 
 `None` means "not priced" or "not in the bill", never zero. Credits have their own field and are never taken off.
 
@@ -79,8 +89,10 @@ not be shown (`CLAUDE.md`, rule 13).
   unread commitments in any Region stop only the advice to buy new ones.
 - New commitments are worked out on what the other suggestions in the total leave over, only for resources that ran all
   month, and only where their price is below the lowest the customer can be paying. A plan is counted where AWS uses it
-  first: on the largest discount from list price. If a part-time server comes first there and saves less, the lower
-  saving is counted for all its hours.
+  first: on the largest discount from list price. If a part-time or new server comes first there and saves less, the lower
+  saving is counted for all the hours it runs now.
+- A server started after the billed month can have no cost in the bill. It is taken to run all the time, with the largest
+  discount of the other servers with its operating system. If there are none, the plan is an option outside the total.
 - **The bill does not say in which hours a commitment was used.** It may cover an always-on server only at night, when
   the office servers are off, and then a new plan is not used by day. So an always-on server counts for a new plan only if:
   - every server that is on demand runs all month, so all hours are alike; or
@@ -96,7 +108,11 @@ not be shown (`CLAUDE.md`, rule 13).
 | `NO_SERVERS` | No server has on-demand cost that we can price |
 | `NONE_ALL_MONTH` | No server ran the whole month |
 | `HOURS_UNKNOWN` | Existing commitments cover hours that the bill does not name |
+| `UNBILLED_SERVERS` | The plan is an option: a server that is not in the bill may use it first, and its price is not known |
 | `NO_SAVING` | A plan costs as much as today, or more |
+
+- If a database or a class of databases gets no 1-year reservation, `skipped` has the reason: `HOURS_UNCLEAR`,
+  `NOT_ALWAYS_ON`, `NO_RESERVATION` (AWS sells none for it, or we have no price) or `RESERVATION_NOT_CHEAPER`.
 
 - For servers, Savings Plans are preferred to Reserved Instances, because they follow a server to another family, size
   or Region. For databases there is no plan in the price files, so Reserved Instances are suggested.
@@ -117,6 +133,7 @@ not be shown (`CLAUDE.md`, rule 13).
 | `NEW_FOR_OLD` | With a bill | A new resource may have replaced a deleted one and got its cost |
 | `SAME_DISCOUNT` | With a bill | A new type is taken to get today's discount |
 | `PLAN_NEARLY_USED` | A plan is up to 2 % unused | It counts as used up |
+| `UNBILLED_SERVERS` | A server started after the month has no cost in the bill | Its cost and savings are not in the figures |
 | `HOURS_SHARED` | Several servers of a type, some part-time | The hours, or those that a commitment covered, are split in proportion |
 
 ## Constants
@@ -153,14 +170,16 @@ held down, so its use says too little.
 
 `tests/test_aws_savings_are_real.py` makes random accounts, bills them hour by hour with a small copy of AWS's rules, and
 checks that the claimed saving is never above the real one. Servers run always, in office hours, at night or for half of
-the day, some without CPU data, and some servers and databases are deleted. These cases are outside it:
+the day, some without CPU data, and some servers and databases are deleted, or made during or after the
+billed month. It also runs without a bill. These cases are outside it:
 
 - A discount that is only for today's type, where the new list price is still below today's price: the real saving is then
   smaller than the one shown.
 - An hour with CPU data counts as a full hour. A server that is started and stopped within the hour every day gets up
   to one or two hours a day too many, if the bill has them because of a deleted server.
 - A server that runs more or less now than in the billed month. The CPU data are of the last two weeks.
-- Without a bill, list prices are for a full month, also for a part-time server.
+- A new server whose type has a discount that no other server with its operating system has.
+- Without a bill: any discount or shared commitment, because nothing shows it.
 - A commitment of another account that is bought or ends after the billed month, or that covers a database whose line also
   has a dearer, deleted engine. It is not visible.
 - Commitments that could not be read, for changes of size and type.

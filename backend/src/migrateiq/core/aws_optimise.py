@@ -20,6 +20,8 @@ from enum import StrEnum
 from functools import partial
 
 from migrateiq.core.aws_costs import (
+    MIN_HISTORY_HOURS,
+    NEARLY,
     RUNNING,
     ZERO,
     AwsCosts,
@@ -29,15 +31,15 @@ from migrateiq.core.aws_costs import (
     Unmatched,
     deployments,
     disk_items,
+    is_newer_than_bill,
     list_disk,
+    running_share,
 )
 from migrateiq.core.aws_inventory import AwsInventory, AwsServer, RegionStatus, Usage
 from migrateiq.core.pricing import Architecture
 from migrateiq.core.service_prices import Deployment, Payment, Plan, ServicePrices, Size
 from migrateiq.core.sizing import BURSTABLE_BASELINE_PCT
 
-# One full week, so that weekdays and a weekend have been seen. The file holds up to two weeks.
-MIN_HISTORY_HOURS = 168
 # After a change, the busy hours (95th percentile of the hourly peaks) use at most this much CPU.
 CPU_TARGET_PCT = Decimal(70)
 # Memory cannot be exceeded for a moment, as CPU can, so its highest value counts, not the 95th
@@ -72,8 +74,12 @@ _NEEDS_DISCOUNT = (
     "discount also applies to the new type, so it is not in the total."
 )
 _HOURS_UNCLEAR = (
-    "The file does not show how long this one ran last month, and its cost can be that of a "
-    "deleted one, so this is not in the total."
+    "The file does not show how much of the month this one runs. Its cost here can be too high, "
+    "so this is not in the total."
+)
+_UNBILLED = (
+    "A server that is not in the bill yet may use the plan first, and what it costs today is not "
+    "known, so this is not in the total."
 )
 _HOURS_SHARED = (
     "The bill has the hours of all servers of this type together, and some ran only part of the "
@@ -117,6 +123,10 @@ class SkipReason(StrEnum):
     CPU_HISTORY = "not_enough_cpu_history"
     # Changes are still suggested, but not in the total.
     HOURS_UNCLEAR = "hours_it_ran_last_month_not_known"
+    # Why a database, or a class of databases, gets no Reserved Instance.
+    NOT_ALWAYS_ON = "not_shown_to_run_all_the_time_so_no_reservation"
+    NO_RESERVATION = "no_reservation_is_sold"
+    RESERVATION_NOT_CHEAPER = "a_reservation_would_not_be_cheaper"
 
 
 class NoPlan(StrEnum):
@@ -129,6 +139,8 @@ class NoPlan(StrEnum):
     # Some hours of the servers that run all the time are covered, and other servers run part of the
     # time. The bill does not say in which hours the rest is on demand.
     HOURS_UNKNOWN = "existing_commitments_cover_unknown_hours"
+    # The plan is shown as an option. A server without a cost may use it first and save less.
+    UNBILLED_SERVERS = "a_server_that_is_not_in_the_bill_may_use_the_plan"
     NO_SAVING = "a_plan_would_not_be_cheaper"
 
 
@@ -495,10 +507,11 @@ class _Finder:
         self.skipped: list[Skipped] = []
         self.remaining: list[tuple[AwsServer, ComputeCost, _Remaining]] = []
         self._types: dict[tuple[object, ...], list[_Type]] = {}
-        # On-demand cost of each database that runs all the time, by what a reservation is for.
-        self.reservable: dict[tuple[str, str, str, str | None, Deployment], list[Decimal]] = (
-            defaultdict(list)
-        )
+        # Databases that run all the time, by what a reservation is for: the on-demand cost of a
+        # full month, and the part of the month that is in the bill.
+        self.reservable: dict[
+            tuple[str, str, str, str | None, Deployment], list[tuple[Decimal, Decimal]]
+        ] = defaultdict(list)
 
     def skip(self, resource: Resource, reason: SkipReason) -> None:
         self.skipped.append(Skipped(resource, reason))
@@ -652,10 +665,13 @@ class _Finder:
                 resource, one.class_name, cost.compute, *_improve(machine, self.costs.basis)
             )
             self.found += found
-            if cost.compute.steady and not cost.compute.hours_unclear:
+            if cost.compute.steady:
+                billed = cost.compute.hours / self.costs.month_hours
                 self.reservable[
                     one.region, remaining.name, one.engine, one.licence, deployment
-                ].append(remaining.on_demand)
+                ].append((remaining.on_demand / billed, billed))
+            elif not cost.compute.hours_unclear:
+                self.skip(resource, SkipReason.NOT_ALWAYS_ON)
 
     # -- Disks and buckets --------------------------------------------------
 
@@ -727,14 +743,23 @@ class _Finder:
     def buckets(self) -> None:
         for bucket, parts in zip(self.inventory.buckets, self.costs.buckets, strict=True):
             resource = Resource("bucket", bucket.region, bucket.name)
-            if any(cost is None for cost in parts):
+            unknown = any(cost is None for cost in parts)
+            if unknown:
                 self.skip(resource, SkipReason.NO_COST)
             prices = self.prices.get(bucket.region or "")
             standard = prices.bucket_storage("StandardStorage") if prices else None
             cold = prices.bucket_storage("StandardIAStorage") if prices else None
             total = sum(stored.size_bytes for stored in bucket.storage)
             small = not bucket.objects or total < bucket.objects * MIN_OBJECT_BYTES
-            if standard is None or cold is None or small:
+            large = any(
+                stored.class_name == "StandardStorage" and stored.size_bytes >= MIN_BUCKET_BYTES
+                for stored in bucket.storage
+            )
+            if small or not large:
+                continue
+            if standard is None or cold is None:
+                if not unknown:
+                    self.skip(resource, SkipReason.NO_PRICE)
                 continue
             # The price of the last tier is the lowest, so the saving is never too high.
             ratio = cold.steps[0][1] / standard.steps[-1][1]
@@ -772,6 +797,45 @@ class _Finder:
             if server.state in RUNNING and server.lifecycle == "on-demand"
         )
 
+    def _unbilled(
+        self, years: int, paid: Mapping[str, Decimal]
+    ) -> tuple[list[tuple[Decimal, Decimal, Decimal]], bool]:
+        """Servers that can use a plan and have no cost in the bill, as in `savings_plan`. They are
+        taken to run all the time, with the largest discount that a server with the same operating
+        system has. Also whether that is known for all of them."""
+        found, known = [], True
+        for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
+            if (
+                self.costs.basis is Basis.LIST
+                or cost is not None
+                or not is_newer_than_bill(server, self.inventory.cost)
+                or server.state not in RUNNING
+                or _skip_server(server, None) is not SkipReason.NO_COST
+            ):
+                continue
+            prices = self.prices.get(server.region)
+            if prices is None:
+                continue
+            planned = prices.ec2_savings_plan(
+                server.type, server.operation, Plan.COMPUTE, years, Payment.NO_UPFRONT
+            )
+            listed = prices.ec2_on_demand(server.type, server.operation)
+            if not planned or not listed:
+                continue
+            if server.operation in paid:
+                worth = paid[server.operation] * listed / planned
+                found.append((planned / listed, worth, planned * self.costs.month_hours))
+            else:
+                known = False
+        return found, known
+
+    def _share_now(self, server: AwsServer) -> Decimal:
+        """The largest part of the time it can be running. One that is on for a week stays on."""
+        now = self.inventory.collected_at
+        share = running_share(server, now)
+        on_for = (now - server.launched_at).total_seconds() / 3600
+        return Decimal(1) if share is None or on_for >= MIN_HISTORY_HOURS else share
+
     def savings_plan(self, years: int) -> NoPlan | None:
         """One plan for all servers that run all the time, on what the suggestions leave over.
         Returns the reason when there is none."""
@@ -782,6 +846,8 @@ class _Finder:
         # replaces, and USD of plan the server can use: per hour, and in the month for the others.
         always: list[tuple[Decimal, Decimal, Decimal]] = []
         others: list[tuple[Decimal, Decimal, Decimal]] = []
+        # The lowest price on demand as a share of the list price, by operating system.
+        paid: dict[str, Decimal] = {}
         for server, cost, left in self.remaining:
             prices = self.prices[server.region]
             planned = prices.ec2_savings_plan(
@@ -798,7 +864,11 @@ class _Finder:
                 base += hourly if worth > 1 else ZERO
             else:
                 worth = left.on_demand / (hourly * cost.hours)
-                others.append((planned / listed, worth, planned * cost.hours))
+                # The bill has fewer hours of a server that is new.
+                hours = max(cost.hours, month * self._share_now(server))
+                others.append((planned / listed, worth, planned * hours))
+            rate = worth * planned / listed
+            paid[server.operation] = min(rate, paid.get(server.operation, rate))
         commitment = (base * COMMITMENT_SHARE).quantize(_COMMITMENT_STEP, rounding=ROUND_DOWN)
         if not commitment:
             if always:
@@ -806,7 +876,8 @@ class _Finder:
             if any(cost.steady for _, cost, _ in self.remaining):
                 return NoPlan.NO_SAVING if alike else NoPlan.HOURS_UNKNOWN
             return NoPlan.NONE_ALL_MONTH if self.remaining else NoPlan.NO_SERVERS
-        today = _replaced(always, others, commitment, month)
+        unbilled, known = self._unbilled(years, paid)
+        today = _replaced(always, others + unbilled, commitment, month)
         main = years == 1
         text = (
             f"Covers {COMMITMENT_SHARE:.0%} of the servers that run all the time, after the "
@@ -814,7 +885,7 @@ class _Finder:
             "nothing uses it. Preferred to Reserved Instances, which do not follow a server to "
             "another family or Region. An estimate from monthly totals."
         )
-        self.found += _suggest(
+        made = _suggest(
             Kind.SAVINGS_PLAN,
             Resource("account"),
             (
@@ -828,8 +899,10 @@ class _Finder:
             self.level(Confidence.MEDIUM) if main else Confidence.LOW,
             in_total=main,
         )
-        advised = any(one.kind is Kind.SAVINGS_PLAN and one.in_total for one in self.found)
-        return None if advised else NoPlan.NO_SAVING
+        if not made:
+            return NoPlan.NO_SAVING
+        self.found += made if known else [_option(one, _UNBILLED) for one in made]
+        return None if known else NoPlan.UNBILLED_SERVERS
 
     # -- Reserved databases -------------------------------------------------
 
@@ -843,11 +916,21 @@ class _Finder:
                 )
                 if offer:
                     break
+            resource = Resource(
+                "database_class", region, f"{name}, {engine}, {licence}, {deployment}"
+            )
             if offer is None:
+                if years == 1:
+                    self.skip(resource, SkipReason.NO_RESERVATION)
                 continue
             monthly = offer.upfront / (12 * years) + offer.hourly * self.costs.month_hours
             # The cheapest first, because nobody knows which ones a reservation will pay for.
-            worth = sorted(amount for amount in paid if amount > monthly)
+            # No more than ran all of last month.
+            whole = int(sum((billed for _, billed in paid), ZERO) + 1 - NEARLY)
+            worth = sorted(amount for amount, _ in paid if amount > monthly)[:whole]
+            if not worth and years == 1:
+                reason = SkipReason.RESERVATION_NOT_CHEAPER if whole else SkipReason.NOT_ALWAYS_ON
+                self.skip(resource, reason)
             count = len(worth) - int(len(worth) * (1 - COMMITMENT_SHARE))
             today = sum(worth[:count], ZERO)
             main = years == 1 and payment is Payment.NO_UPFRONT
@@ -861,7 +944,7 @@ class _Finder:
             upfront = "no" if payment is Payment.NO_UPFRONT else payment
             self.found += _suggest(
                 Kind.RESERVATION,
-                Resource("database_class", region, f"{name}, {engine}, {licence}, {deployment}"),
+                resource,
                 (
                     "on demand",
                     f"{count} Reserved Instance{'s' if count > 1 else ''}, {years} "

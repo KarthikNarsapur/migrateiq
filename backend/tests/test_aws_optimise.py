@@ -14,6 +14,7 @@ import pytest
 from aws_cost_helpers import (
     AFTER,
     BEFORE,
+    DOCUMENT,
     EC2,
     GIB,
     NO_BILL,
@@ -63,6 +64,8 @@ from migrateiq.core.service_prices import ServicePrices
 D = Decimal
 IDLE = cpu(p95=30, average=5, maximum=45)
 BUSY = cpu(p95=90)
+HALF = cpu(hours=168)
+TODAY = inventory().collected_at - timedelta(hours=3)
 RED_HAT = "RunInstances:0010"
 
 
@@ -338,7 +341,7 @@ def test_a_part_time_server_that_takes_the_plan_with_a_lower_saving_is_counted()
             paid("BoxUsage:r5.large", "46.80", 360),
         ),
     )
-    result = optimise(cost, servers=(server(1), server(2, "r5.large", launched_at=AFTER)))
+    result = optimise(cost, servers=(server(1), server(2, "r5.large", launched_at=TODAY, cpu=HALF)))
     [found] = plan_of(result)
     # 0.112 an hour, 32.40 USD of it a month on r5.large: 48.24 / 0.14 * 0.2 + 32.76.
     assert found.today == D("101.67")
@@ -435,6 +438,85 @@ def test_a_database_without_cpu_data_or_with_part_of_the_hours_gets_no_reservati
     for usage, kinds in ((None, 0), (cpu(hours=168), 0), (cpu(), 2)):
         result = optimise(cost, databases=(database(kind="db.r5.large", cpu=usage),))
         assert len(pick(result, Kind.RESERVATION)) == kinds
+
+
+def test_without_a_bill_only_machines_that_always_run_get_a_commitment() -> None:
+    office = cpu(hours=100)
+    fleet = [server(n, launched_at=AFTER, cpu=office) for n in range(2, 11)]
+    assert optimise(servers=tuple(fleet)).no_plan is NoPlan.NONE_ALL_MONTH
+    result = optimise(servers=(server(1), *fleet))
+    # Only the first: 80 % of 0.2 and of 0.14 an hour, for 730 hours.
+    assert [(s.saving, s.in_total) for s in plan_of(result)] == [(D("35.04"), True)]
+    for usage, reason in (
+        (office, SkipReason.NOT_ALWAYS_ON),
+        (None, SkipReason.HOURS_UNCLEAR),
+    ):
+        result = optimise(databases=(database(kind="db.r5.large", cpu=usage),))
+        assert pick(result, Kind.RESERVATION) == []
+        assert reason in [one.reason for one in result.skipped]
+        assert result.saving == 0
+
+
+def test_a_new_server_with_a_discount_may_use_the_plan_first() -> None:
+    """Linux has 30 % off, Windows nothing. On Linux the plan saves 0.1 of 7.1 parts only."""
+    cost = bill(
+        line("APS3-BoxUsage:m5.xlarge", "288", 720),
+        line("APS3-BoxUsage:m5.large", "36", 360, net="25.20"),
+        payments=(
+            paid("BoxUsage:m5.xlarge", "288", 720, operation=WINDOWS),
+            paid("BoxUsage:m5.large", "36", 360),
+        ),
+    )
+    windows = server(1, operation=WINDOWS)
+    middle = server(2, "m5.large", launched_at=BEFORE.replace(month=11, day=16))
+    # 80 % of 0.34 is 0.272 an hour, or 195.84 a month. m5.large runs all the time now and uses
+    # 0.07 an hour of it, 50.40, on which nothing is saved. The rest replaces 0.4 / 0.34.
+    [found] = plan_of(optimise(cost, servers=(windows, middle)))
+    assert found.today == D("221.50")
+    # A new server without a cost is taken to have the same discount: 0.14 an hour more.
+    new = server(3, launched_at=AFTER)
+    result = optimise(cost, servers=(windows, middle, new))
+    [found] = plan_of(result)
+    assert found.today == D("203.71")
+    assert Limit.UNBILLED_SERVERS in result.limits
+    # Without another Linux server its price is not known.
+    alone = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "288", 720, operation=WINDOWS))
+    result = optimise(alone, servers=(windows, new))
+    assert (plan_of(result), result.no_plan) == ([], NoPlan.UNBILLED_SERVERS)
+    option = max(pick(result, Kind.SAVINGS_PLAN), key=lambda one: "1 year" in one.proposed)
+    assert "not in the bill yet" in option.reason
+
+
+def test_a_new_database_does_not_take_the_advice_from_the_others() -> None:
+    cost = bill(line("InstanceUsage:db.r5.large", "900", 3600, RDS))
+    for count in (5, 6):
+        fleet = tuple(database(f"d{n}", "db.r5.large", cpu=BUSY) for n in range(count))
+        assert optimise(cost, databases=fleet).saving == D(144)
+
+
+def test_why_a_class_of_databases_gets_no_reservation() -> None:
+    for kind, amount, reason in (
+        ("db.m5.xlarge", "288", SkipReason.NO_RESERVATION),
+        ("db.r5.xlarge", "648", SkipReason.RESERVATION_NOT_CHEAPER),
+    ):
+        result = optimise(db_bill(kind, amount), databases=(database(kind=kind, cpu=BUSY),))
+        [found] = [one for one in result.skipped if one.resource.kind == "database_class"]
+        assert found.reason is reason
+    # One made in the middle of the month has not run for a whole one.
+    half = bill(line("InstanceUsage:db.r5.large", "90", 360, RDS))
+    result = optimise(half, databases=(database(kind="db.r5.large", cpu=BUSY),))
+    assert [one.reason for one in result.skipped] == [SkipReason.NOT_ALWAYS_ON]
+
+
+def test_a_bucket_without_a_price_for_colder_storage_is_named() -> None:
+    document = {
+        **DOCUMENT,
+        "units": {**DOCUMENT["units"], "bucket": dict(DOCUMENT["units"]["bucket"])},
+    }
+    del document["units"]["bucket"]["TimedStorage-SIA-ByteHrs"]
+    cost = bill(line("TimedStorage-ByteHrs", "25", 1000, S3))
+    result = run(inventory(cost, buckets=(bucket(),)), {REGION: price_file(document=document)})
+    assert [one.reason for one in result.skipped] == [SkipReason.NO_PRICE]
 
 
 def test_a_saving_that_needs_the_same_discount_is_not_in_the_total() -> None:

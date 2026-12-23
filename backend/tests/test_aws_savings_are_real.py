@@ -13,14 +13,15 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from aws_cost_helpers import (
-    AFTER,
     BEFORE,
     MONTH,
+    NO_BILL,
     ON_DEMAND,
     OTHER,
     PLANS,
@@ -28,6 +29,7 @@ from aws_cost_helpers import (
     RDS,
     REGION,
     RESERVED,
+    S3,
     WINDOWS,
     bill,
     commitment,
@@ -53,6 +55,9 @@ RESERVED_RATE = D("0.6")  # of the on-demand price
 
 # The hours of the day a server runs. The bill has only the sum of a month.
 RUNS = {"always": range(24), "office": range(8, 18), "night": range(6), "half": range(12)}
+MIDDLE = BEFORE.replace(month=11, day=16)
+YEAR_END = BEFORE.replace(month=12, day=22)  # when the file is made
+LIST_MONTH = D(730) / 720  # without a bill, a month has 730 hours
 
 type Machine = tuple[str, str, str]  # type, operation and when it runs
 
@@ -140,8 +145,15 @@ def on_demand(fleet: Sequence[Machine], truth: Truth) -> Decimal:
 
 
 def server_account(
-    seed: int, *, with_payments: bool = True, part_time: bool = False
+    seed: int,
+    *,
+    with_payments: bool = True,
+    part_time: bool = False,
+    changing: bool = False,
+    billed: bool = True,
 ) -> tuple[AwsInventory, list[Machine], Truth]:
+    """`part_time`: some run by day or by night only. `changing`: some were made in the middle of
+    the billed month, or after it."""
     pick = random.Random(seed)  # noqa: S311
     machines = [
         ("m5.xlarge", LINUX),
@@ -158,10 +170,12 @@ def server_account(
 
     fleet = some(pick.randint(1, 8 if part_time else 14))
     gone = some(pick.choice((0, 0, 1, 4)))
+    # Made before the month, in its middle, or so many days before the file.
+    ages = [pick.choice(("old", "old", MIDDLE, 3, 9, 12, 20)) if changing else "old" for _ in fleet]
     none = Truth({}, ("m5", ZERO), ZERO, {LINUX: ZERO, WINDOWS: ZERO}, ZERO)
     commitments: list[Commitment] = []
     before = now = none
-    if pick.random() < 0.5:
+    if billed and pick.random() < 0.5:  # list prices know no discount
         discounts = [D("0"), D("0.1"), D("0.3")]
         before = now = replace(
             none,
@@ -194,11 +208,16 @@ def server_account(
     if pick.random() < 0.7:  # otherwise all of them were bought after the billed month
         before = now
 
-    order = fleet + gone
-    pick.shuffle(order)
+    first = [one for one, age in zip(fleet, ages, strict=True) if age == "old"] + gone
+    second = first + [one for one, age in zip(fleet, ages, strict=True) if age == MIDDLE]
+    halves: dict[tuple[str, str, str], list[Decimal]] = defaultdict(lambda: [ZERO, ZERO, ZERO])
+    for order in (first, second):
+        pick.shuffle(order)
+        for key, values in month(order, before).items():
+            halves[key] = [a + b / 2 for a, b in zip(halves[key], values, strict=True)]
     lines: dict[str, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO, ZERO])
     payments = []
-    for (name, operation, how), values in sorted(month(order, before).items()):
+    for (name, operation, how), values in sorted(halves.items()):
         share, gross, net = (value.quantize(D("1e-6")) for value in values)
         payments.append(paid(f"BoxUsage:{name}", gross, share, how, operation))
         for index, value in enumerate((share, gross, net)):
@@ -208,27 +227,37 @@ def server_account(
             line(f"APS3-BoxUsage:{name}", gross, share, net=net)
             for name, (share, gross, net) in lines.items()
         ),
+        line("TimedStorage-ByteHrs", "1", 40, S3),  # there is a bill, also when all servers are new
         payments=tuple(payments) if with_payments else (),
     )
     idle, busy = cpu(p95=20, average=4, maximum=40), cpu(p95=90)
     memory = cpu(p95=20, average=20, maximum=30)
 
-    def seen(runs: str) -> Usage | None:
+    def usage_and_start(runs: str, age: object) -> tuple[Usage | None, datetime]:
+        days = age if isinstance(age, int) else 14
         usage = pick.choice((idle, busy, None))
-        return usage and replace(usage, hours=len(RUNS[runs]) * 14)
+        usage = usage and replace(usage, hours=len(RUNS[runs]) * min(days, 14))
+        if runs != "always":  # started this morning, or at some time after the month
+            return usage, YEAR_END - timedelta(hours=pick.choice((3, 5, 288)))
+        if age == "old":
+            return usage, BEFORE
+        return usage, MIDDLE if age == MIDDLE else YEAR_END - timedelta(days=days)
 
-    servers = tuple(
-        server(
-            number,
-            name,
-            operation=operation,
-            launched_at=BEFORE if runs == "always" else AFTER,
-            cpu=seen(runs),
-            memory=pick.choice((None, memory)),
+    servers = []
+    for number, ((name, operation, runs), age) in enumerate(zip(fleet, ages, strict=True), 1):
+        usage, start = usage_and_start(runs, age)
+        memory_use = pick.choice((None, memory))
+        servers.append(
+            server(
+                number, name, operation=operation, launched_at=start, cpu=usage, memory=memory_use
+            )
         )
-        for number, (name, operation, runs) in enumerate(fleet, 1)
+    estate = inventory(
+        cost if billed else NO_BILL,
+        servers=tuple(servers),
+        commitments=tuple(commitments),
     )
-    return inventory(cost, servers=servers, commitments=tuple(commitments)), fleet, now
+    return estate, fleet, now
 
 
 def claimed_and_real(
@@ -248,6 +277,8 @@ def claimed_and_real(
             new_plan = D(re.search(r"([0-9.]+) USD per hour", one.proposed)[1])
     later = replace(truth, compute_plan=truth.compute_plan + new_plan)
     real = on_demand(fleet, truth) - on_demand(after, later) - new_plan * MONTH
+    if not estate.cost.lines:
+        real *= LIST_MONTH
     return sum((one.saving for one in main), ZERO), real
 
 
@@ -272,6 +303,18 @@ def test_servers_that_run_by_day_or_by_night(block: int) -> None:
     assert claims > 80
 
 
+@pytest.mark.parametrize("block", range(4))
+@pytest.mark.parametrize("billed", [True, False])
+def test_servers_made_during_or_after_the_month(block: int, billed: bool) -> None:
+    claims = 0
+    for seed in range(block * 400, block * 400 + 400):
+        account = server_account(seed, part_time=block % 2 == 0, changing=True, billed=billed)
+        claimed, real = claimed_and_real(*account)
+        assert claimed <= real + D("0.01"), seed
+        claims += claimed > 0
+    assert claims > 40
+
+
 def test_servers_without_the_list_of_payments() -> None:
     claims = 0
     for seed in range(1000):
@@ -281,12 +324,15 @@ def test_servers_without_the_list_of_payments() -> None:
     assert claims > 20
 
 
-def test_databases_and_disks() -> None:
+@pytest.mark.parametrize("billed", [True, False])
+def test_databases_and_disks(billed: bool) -> None:
     claims = 0
     for seed in range(1500):
         pick = random.Random(seed)  # noqa: S311
         engines = ("mysql", "postgres")
-        discount = {engine: pick.choice((ZERO, ZERO, D("0.2"))) for engine in engines}
+        discount = {
+            engine: pick.choice((ZERO, ZERO, D("0.2"))) if billed else ZERO for engine in engines
+        }
         dear = pick.choice((0, 0, 1))  # a deleted engine that costs far more
         kind = pick.choice(("db.m5.xlarge", "db.m4.xlarge", "db.r5.large"))
 
@@ -299,18 +345,29 @@ def test_databases_and_disks() -> None:
             [(pick.choice(engines), pick.choice(times)) for _ in range(count)]
             for count in (pick.randint(1, 6), pick.choice((0, 0, 2)))
         )
-        everything = [(engine, price(kind, engine, runs)) for engine, runs in live + gone]
+        # The share of the month it existed, and the days before the file.
+        ages = [pick.choice(((1, 14), (1, 14), (D("0.5"), 14), (0, 14), (0, 5))) for _ in live]
+        existed = [share for share, _ in ages] + [1] * len(gone)
+        everything = [
+            (engine, price(kind, engine, runs) * share)
+            for (engine, runs), share in zip(live + gone, existed, strict=True)
+        ]
         gross = sum((amount for _, amount in everything), ZERO) + dear * 1500
         net = sum((a * (1 - discount[e]) for e, a in everything), ZERO) + dear * 1500
-        hours = sum(len(RUNS[runs]) * 30 for _, runs in live + gone) + dear * MONTH
+        hours = dear * MONTH + sum(
+            len(RUNS[runs]) * 30 * share
+            for (_, runs), share in zip(live + gone, existed, strict=True)
+        )
         sizes = [pick.randint(1, 3000) for _ in range(4)]
-        disk_net = 1 - pick.choice((ZERO, D("0.15")))
+        disk_net = 1 - pick.choice((ZERO, D("0.15"))) if billed else D(1)
         size = sum(sizes) + pick.choice((0, 700))
         estate = inventory(
             bill(
                 line(f"InstanceUsage:{kind}", gross, hours, RDS, net=net),
                 line("EBS:VolumeUsage.gp2", D(size) / 10, size, OTHER, net=size * disk_net / 10),
-            ),
+            )
+            if billed
+            else NO_BILL,
             databases=tuple(
                 database(
                     f"d{number}",
@@ -319,17 +376,18 @@ def test_databases_and_disks() -> None:
                     cpu=pick.choice(
                         (
                             None,
-                            cpu(hours=len(RUNS[runs]) * 14),
-                            cpu(p95=20, average=4, maximum=40, hours=len(RUNS[runs]) * 14),
+                            cpu(hours=len(RUNS[runs]) * days),
+                            cpu(p95=20, average=4, maximum=40, hours=len(RUNS[runs]) * days),
                         )
                     ),
                 )
-                for number, (engine, runs) in enumerate(live)
+                for number, ((engine, runs), (_, days)) in enumerate(zip(live, ages, strict=True))
             ),
             disks=tuple(disk(number, size=size) for number, size in enumerate(sizes)),
         )
         result = find_savings(estate, compute_costs(estate, PRICES), PRICES)
         real = claimed = ZERO
+        longer = 1 if billed else LIST_MONTH  # disks have prices for a month, not for an hour
         classes = {f"d{number}": kind for number in range(len(live))}
         # Changes first: the reservations are for what is left after them.
         for one in sorted(result.suggestions, key=lambda s: s.kind is Kind.RESERVATION):
@@ -340,7 +398,7 @@ def test_databases_and_disks() -> None:
                 engine, runs = live[int(one.resource.id[1:])]
                 classes[one.resource.id] = one.proposed
                 change = price(kind, engine, runs) - price(one.proposed, engine, runs)
-                real += change * (1 - discount[engine])
+                real += change * (1 - discount[engine]) * longer
             elif one.kind is Kind.RESERVATION:
                 name, engine = one.resource.id.split(", ")[:2]
                 count = int(one.proposed.split()[0])
@@ -353,7 +411,8 @@ def test_databases_and_disks() -> None:
                 hourly = P.database_reserved(
                     name, engine, None, Deployment.SINGLE_AZ, 1, Payment.NO_UPFRONT
                 ).hourly
-                real += count * (price(name, engine) * (1 - discount[engine]) - hourly * MONTH)
+                full = price(name, engine) * (1 - discount[engine])
+                real += count * (full - hourly * MONTH) * longer
             else:
                 assert one.kind is Kind.GP3
                 gib = sizes[int(one.resource.id[4:], 16)]

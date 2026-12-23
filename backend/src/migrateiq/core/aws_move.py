@@ -19,7 +19,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from enum import StrEnum
 from typing import Final
 
-from migrateiq.core.aws_costs import _units, family
+from migrateiq.core.aws_costs import GP3_IOPS, GP3_MIBPS, family, size_units
 from migrateiq.core.aws_inventory import (
     AwsInventory,
     AwsServer,
@@ -61,9 +61,6 @@ FULL_PRICE_TO_LIST: Final = Decimal("0.9")
 # high a value hides one.
 COMMITMENT_DISCOUNT: Final = Decimal("0.5")
 BYTES_PER_GB: Final = 2**30
-# What an EBS gp3 volume includes. An RDS gp3 volume never includes less.
-GP3_IOPS: Final = 3000
-GP3_MIBPS: Final = 125
 
 # What a move also needs and this module does not price.
 NOT_PRICED_NEEDS: Final = (
@@ -1236,7 +1233,7 @@ def _explained(
         if not _covers(one, service, region):
             continue
         if one.kind.startswith("reserved"):
-            bought[family(one.description)] += (_units(one.description) or 1) * (one.count or 1)
+            bought[family(one.description)] += (size_units(one.description) or 1) * (one.count or 1)
         else:
             replaced = (one.hourly_commitment or 0) / (1 - COMMITMENT_DISCOUNT)
             saved += replaced * COMMITMENT_DISCOUNT * HOURS_PER_MONTH
@@ -1245,7 +1242,7 @@ def _explained(
     for item in items:
         name = types.get(item.id)
         if name and item.today:
-            units[family(name)] += _units(name) or 1
+            units[family(name)] += size_units(name) or 1
             listed[family(name)] += item.today
     for name, count in bought.items():
         if units[name]:

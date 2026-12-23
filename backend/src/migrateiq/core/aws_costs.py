@@ -22,6 +22,7 @@ from typing import Final
 from migrateiq.core.aws_inventory import (
     AwsInventory,
     AwsServer,
+    Cost,
     Database,
     Disk,
     Usage,
@@ -41,14 +42,17 @@ _STEP = Decimal("1e-10")  # the last digit of the bill
 _GIB = Decimal(2**30)
 _ABOVE_LIST = Decimal("1.0001")  # more than rounding: something dearer is in the same line
 
-GP3_IOPS = 3_000  # included in the price of every EBS gp3 volume, and so is the throughput
-GP3_MIBPS = 125
+# What the price of an EBS gp3 volume includes. An RDS gp3 volume never includes less.
+GP3_IOPS: Final = 3_000
+GP3_MIBPS: Final = 125
 # Two amounts of the bill, the inventory or the price list that should be equal may differ by 2 %.
 # A total below this share of its list price was partly paid for by a commitment, or has a private
 # price. The file does not say which, so no saving is claimed on it.
 NEARLY: Final = Decimal("0.98")
 
 CPU_HOURS: Final = 336  # the two weeks of `Usage.hours`
+# One full week, so that weekdays and a weekend have been seen.
+MIN_HISTORY_HOURS: Final = 168
 
 RUNNING = frozenset({"pending", "running"})
 EC2_PLANS = frozenset({"Compute", "EC2Instance"})
@@ -168,6 +172,8 @@ class Limit(StrEnum):
     HOURS_SHARED = "hours_of_part_time_servers_of_one_type_are_shared_out"
     NEW_FOR_OLD = "a_new_resource_may_have_replaced_a_deleted_one"
     SAME_DISCOUNT = "savings_assume_the_new_type_gets_the_same_discount"
+    # New since the billed month. What they cost, and whether they get a discount, is not known.
+    UNBILLED_SERVERS = "some_servers_have_no_cost_in_the_bill"
     PLAN_NEARLY_USED = "a_savings_plan_up_to_2_percent_unused_counts_as_used_up"
 
 
@@ -192,7 +198,8 @@ class ComputeCost:
     on_demand_share: Decimal
     plan_share: Decimal
     hours: Decimal
-    # It ran through the whole month, so its hours are known and not an assumption.
+    # A server: it ran through the whole month. A database, or a server without a bill: its CPU data
+    # show that it runs all the time. Only then may a commitment be bought for it.
     steady: bool
     # The bill has the hours, or those that a commitment covered, only for several servers together,
     # and they need not be alike.
@@ -348,8 +355,6 @@ def _add_databases(
     inventory: AwsInventory,
     prices: Mapping[str, ServicePrices],
     month: Decimal,
-    *,
-    billed: bool,
 ) -> None:
     usage = _database_usage(inventory)
     for index, (one, deployment) in enumerate(
@@ -364,8 +369,8 @@ def _add_databases(
                 if region
                 else None
             )
-            # The bill can also have the hours of a deleted one. List prices are for a full month.
-            hours = month * ((_running_share(usage[index]) if billed else None) or ONE)
+            # The bill can also have the hours of a deleted one.
+            hours = month * (_running_share(usage[index]) or ONE)
             claims["rds", one.region, one.class_name, deployment].append(
                 _Claim(
                     ("compute", index),
@@ -508,7 +513,7 @@ def _against_list(pool: _Pool, claims: Sequence[_Claim]) -> Decimal | None:
     return pool.amortized * quantity / (pool.usage * listed)
 
 
-def _units(name: str) -> int | None:
+def size_units(name: str) -> int | None:
     """AWS's normalised size of `m5.xlarge`, times four. A reservation covers other sizes of its
     family by these units. None for sizes without one, such as metal."""
     size = name.rpartition(".")[2]
@@ -539,6 +544,27 @@ def _running_share(usage: Usage | None) -> Decimal | None:
         return None
     share = Decimal(usage.hours) / CPU_HOURS
     return ONE if share >= NEARLY else share
+
+
+def is_newer_than_bill(server: AwsServer, cost: Cost) -> bool:
+    """Its last start is after the billed month, so it can be missing in the bill."""
+    return cost.month is not None and server.launched_at >= _month(cost.month)[1]
+
+
+def running_share(server: AwsServer, now: datetime) -> Decimal | None:
+    """The part of the time the server runs at present. None when nobody can tell.
+
+    When all its CPU data are from after its last start, it may be new, so it counts as always on
+    from the first full week. Data from before the start, or gaps, show that it is switched off
+    and on.
+    """
+    if server.cpu is None:
+        return None
+    up = _hours(server.launched_at, now)
+    seen = server.cpu.hours
+    if up < CPU_HOURS and up * NEARLY - 1 <= seen <= up + 1:
+        return ONE if up >= MIN_HISTORY_HOURS else None
+    return _running_share(server.cpu)
 
 
 def _part(available: Decimal, wanted: Decimal) -> Decimal:
@@ -684,7 +710,7 @@ class _Bill:
                 costs, in_use = _server_costs(hours, servers, start, end)
                 self.plans_in_use[key[1], family(key[2])] += hours.gross["plan"] * in_use
                 if key[3] != "spot":
-                    units = hours.hours["reserved"] * (_units(key[2]) or 0)
+                    units = hours.hours["reserved"] * (size_units(key[2]) or 0)
                     self.reserved_in_use[key[1], family(key[2])] += units * in_use
                 for index, one in zip(indexes, costs, strict=True):
                     found[index] = one
@@ -762,7 +788,7 @@ def _unused_reservations(inventory: AwsInventory, bill: _Bill) -> set[tuple[str 
     month = _hours(*_month(inventory.cost.month or ""))
     for one in inventory.commitments:
         if one.kind == "reserved_server":
-            key, units = (one.region, family(one.description)), _units(one.description)
+            key, units = (one.region, family(one.description)), size_units(one.description)
             if units is None:
                 unclear.add(key)
             bought[key] += month * (units or 0) * (one.count or 1)
@@ -773,7 +799,7 @@ def _unused_reservations(inventory: AwsInventory, bill: _Bill) -> set[tuple[str 
             continue
         name, pool = known[0][2:]
         if pool != "spot":
-            units = _units(name)
+            units = size_units(name)
             if units is None:
                 unclear.add((row.region, family(name)))
             billed[row.region, family(name)] += row.usage * (units or 0)
@@ -861,19 +887,19 @@ def _database_computes(
             or (rate is None or rate < NEARLY if pool else key[1] in unread)
         )
         lowest: dict[Hashable, Decimal] = defaultdict(lambda: ONE)
-        # With too few hours for all, nobody knows which one ran less.
-        short = pool is not None and billed < NEARLY and len(found) > 1
-        unclear = {
-            claim.slot
-            for claim in found
-            if pool and (short or usage[int(str(claim.slot[1]))] is None)
-        }
+        # With too few hours for all, one is new and its hours are not in the bill. Each gets fewer
+        # than it runs now, so a saving is too low at most. But with a second engine, or a dearer
+        # one that is gone, all hours can be of the other, and the discount of this one is unknown.
+        engines = {claim.price for claim in found}
+        dearer = rate is not None and rate > _ABOVE_LIST
+        mixed = dearer or (billed < NEARLY and len(engines) > 1)
+        unclear = {claim.slot for claim in found if mixed or usage[int(str(claim.slot[1]))] is None}
         by_engine: dict[Hashable, Decimal] = defaultdict(Decimal)
         for claim in found:
             # One that may have run less has less of the discount, and leaves more for the others.
-            if claim.slot not in unclear or short:
+            if claim.slot not in unclear or mixed:
                 by_engine[claim.price] += (claim.listed or ZERO) * billed
-        if pool and rate and (len({c.price for c in found}) > 1 or rate > _ABOVE_LIST):
+        if pool and rate and (len(engines) > 1 or dearer):
             # Several engines, or a dearer one that is gone: the whole discount may be on any.
             ratio = min(ONE, pool.amount / pool.amortized) if pool.amortized > 0 else ONE
             discount = max(pool.amortized - pool.amount, ZERO)
@@ -885,14 +911,14 @@ def _database_computes(
             if total is not None:
                 on_demand = _down(total * lowest[claim.price])
                 index = int(str(claim.slot[1]))
-                hours = (claim.quantity or ZERO) * billed
+                runs = claim.quantity or ZERO
                 one = ComputeCost(
                     total,
                     on_demand,
                     ONE,
                     ZERO,
-                    hours,
-                    steady=hours >= month * NEARLY,
+                    runs * billed,
+                    steady=runs == month and claim.slot not in unclear,
                     hours_unclear=claim.slot in unclear,
                 )
                 computes[index] = _nothing_to_save(one) if doubt else one
@@ -923,8 +949,12 @@ def _list_servers(
         if hourly is None or server.state not in RUNNING or _server_pool(server) != "default":
             costs.append(None)
             continue
-        total = hourly * HOURS_PER_MONTH
-        cost = ComputeCost(total, total, ONE, ZERO, HOURS_PER_MONTH, steady=True)
+        share = running_share(server, inventory.collected_at)
+        hours = HOURS_PER_MONTH * (ONE if share is None else share)
+        total = hourly * hours
+        cost = ComputeCost(
+            total, total, ONE, ZERO, hours, steady=share == ONE, hours_unclear=share is None
+        )
         doubt = (
             any_plan or server.region in unread or (server.region, family(server.type)) in reserved
         )
@@ -946,7 +976,7 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
 
     claims: _Claims = defaultdict(list)
     _add_disks(claims, inventory.disks, prices)
-    _add_databases(claims, inventory, prices, month, billed=billed)
+    _add_databases(claims, inventory, prices, month)
     _add_buckets(claims, inventory, prices)
 
     parts: Mapping[tuple[Hashable, ...], Decimal | None]
@@ -964,6 +994,14 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
             limits.append(Limit.DISCOUNTS_MISSING)
         if cost.warnings:
             limits.append(Limit.BILL_RESTATED)
+        if any(
+            one is None
+            and server.state in RUNNING
+            and _server_pool(server) == "default"
+            and is_newer_than_bill(server, cost)
+            for server, one in zip(inventory.servers, servers, strict=True)
+        ):
+            limits.append(Limit.UNBILLED_SERVERS)
         if bill.by_usage and not cost.servers_by_payment:
             limits.append(Limit.PAYMENTS_MISSING)
     else:
