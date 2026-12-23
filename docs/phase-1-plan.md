@@ -120,10 +120,12 @@ Rules that keep the figures honest:
 
 ## 6. Connecting an AWS account: security design
 
+The detailed design is `aws-connect-design.md`. Where the two differ, that document counts.
+
 This is the most sensitive part of the product, so it comes after the file route and needs its own
 approval before any code.
 
-- **Read-only role made by the customer** from a template we publish. It lists exact read actions, with no
+- **Read-only role made by the customer** from a template we publish. See the detailed design for its permissions, with no
   `*` actions. It cannot read S3 objects, database contents or secrets.
 - **Actions that can return secrets** (environment variables of Lambda and ECS, user data of servers) are
   left out where possible. Otherwise those fields are dropped at once, never stored or logged.

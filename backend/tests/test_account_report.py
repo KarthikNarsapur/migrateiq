@@ -321,6 +321,23 @@ class TestContent:
         unmatched |= {"rows": tiny, "count": small}
         assert sentence in text_of(build(made))
 
+    def test_the_pdf_says_so_when_the_result_has_not_every_row(self) -> None:
+        made = document(estate())
+        unmatched = made["aws"]["savings"]["unmatched"]
+        base = unmatched["rows"][0]
+        rows = [base | {"amount": "9.00" if n < 40 else "0.00"} for n in range(50)]
+        unmatched |= {"rows": rows, "count": 80}
+        text = " ".join(text_of(build(made)).split())
+        assert "40 more rows are not shown." in text and "the first 50 rows." in text
+        assert "10 more rows" not in text
+
+    def test_the_pdf_keeps_the_last_service_of_a_long_bill(self) -> None:
+        made = document(estate())
+        one = made["aws"]["cost"]["by_service"][0]
+        names = [*(f"Service{n}." for n in range(50)), "Everything else"]
+        made["aws"]["cost"]["by_service"] = [one | {"name": n, "amount": "9.00"} for n in names]
+        assert "Everything else" in text_of(build(made))
+
     @pytest.mark.parametrize("reason", list(aws_move.NoEstimate))
     def test_a_move_without_an_estimate_says_why(self, reason: aws_move.NoEstimate) -> None:
         made = document(estate())
