@@ -527,10 +527,8 @@ def test_a_server_that_a_new_reservation_covers_in_part_may_use_the_plan_first()
     assert option.notes == (SuggestionNote.COVERED_SERVERS,)
 
 
-@pytest.mark.parametrize(("windows_net", "in_total"), [("259.20", True), ("172.80", False)])
-def test_a_change_that_moves_an_existing_plan_is_an_option_when_discounts_differ(
-    windows_net: str, in_total: bool
-) -> None:
+@pytest.mark.parametrize("windows_net", ["259.20", "172.80"])
+def test_a_server_that_gives_up_a_plan_counts_nothing_for_it(windows_net: str) -> None:
     """The plan pays for a tenth of t2.medium, and saves less on t3.medium. Linux has 10 % off."""
     cost = bill(
         line("APS3-BoxUsage:t2.medium", "34.92", 720, net="31.68"),
@@ -545,8 +543,40 @@ def test_a_change_that_moves_an_existing_plan_is_an_option_when_discounts_differ
     owned = commitment(hourly_commitment=D("0.0035"))
     result = optimise(cost, servers=fleet, commitments=(owned,))
     [found] = [one for one in result.suggestions if one.proposed == "t3.medium"]
-    assert (found.in_total, found.saving) == (in_total, D("3.24"))
-    assert (SuggestionNote.PLAN_MOVES in found.notes) is not in_total
+    # 29.16 now, and 25.92 when all of its hours are on demand.
+    assert (found.in_total, found.saving) == (True, D("3.24"))
+
+
+@pytest.mark.parametrize(
+    ("m4_net", "t3_net", "in_total"),
+    [("120.8304", "28.80", False), ("150.768", "28.80", True), ("120.8304", "23.04", True)],
+)
+def test_a_change_that_takes_a_plan_from_a_server_where_it_is_worth_more_is_an_option(
+    m4_net: str, t3_net: str, in_total: bool
+) -> None:
+    """The plan pays for m5.4xlarge, and then for a hundredth of m4.xlarge. It saves more on the
+    newer type, so AWS uses it there first. That costs money if only m4 has 20 % off."""
+    cost = bill(
+        line("APS3-BoxUsage:m5.4xlarge", "406.80", 720),
+        line("APS3-BoxUsage:m4.xlarge", "150.768", 720, net=m4_net),
+        line("APS3-BoxUsage:t3.medium", "28.80", 720, net=t3_net),
+        payments=(
+            paid("BoxUsage:m5.4xlarge", "406.80", 720, PLANS),
+            paid("BoxUsage:m4.xlarge", "149.688", 712.8),
+            paid("BoxUsage:m4.xlarge", "1.08", 7.2, PLANS),
+            paid("BoxUsage:t3.medium", "28.80", 720),
+        ),
+    )
+    fleet = (
+        server(1, "m5.4xlarge", cpu=BUSY),
+        server(2, "m4.xlarge", cpu=IDLE),
+        server(3, "t3.medium", cpu=BUSY),
+    )
+    owned = commitment(hourly_commitment=D("0.5665"))
+    result = optimise(cost, servers=fleet, commitments=(owned,))
+    found = [one for one in result.suggestions if one.resource.id == fleet[1].id]
+    assert any(one.in_total for one in found) is in_total
+    assert any(SuggestionNote.PLAN_MOVES in one.notes for one in found) is not in_total
 
 
 def test_a_discount_that_is_larger_than_the_linux_cost_does_not_hide_the_plan() -> None:

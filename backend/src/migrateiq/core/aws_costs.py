@@ -212,6 +212,8 @@ class ComputeCost:
     # Servers only: the least that is paid for one hour on demand. None when the bill has no hour
     # that can be one.
     hourly: Decimal | None = None
+    # The most it can be, when the discount belongs to something else in the same line.
+    hourly_most: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,6 +456,7 @@ class _Hours:
     # The least that was paid for the on-demand hours. A discount is known for the whole line only,
     # and all of it may belong to them.
     lowest: Decimal = ZERO
+    highest: Decimal = ZERO  # as little of the discount as possible belongs to them
 
     def add(self, kind: str, hours: Decimal, gross: Decimal, amount: Decimal) -> None:
         self.hours[kind] += hours
@@ -649,6 +652,7 @@ def _server_costs(
             hours_unclear=doubt,
             may_be_covered=not on_demand and unknown > 0,
             hourly=hourly,
+            hourly_most=paid.highest / on_demand if on_demand else None,
         )
         if hours
         else None
@@ -774,6 +778,8 @@ class _Bill:
                         on_demand[part.operation] += part.amortized
                 for operation, gross in on_demand.items():
                     paid[key, operation].lowest += max(gross - discount, ZERO)
+                    left = max(discount - (whole - gross), ZERO)
+                    paid[key, operation].highest += gross - left
             elif len(wanted.get(key, {})) == 1:
                 # Without that list the operating system is known only if there is just one.
                 operation = next(iter(wanted[key]))
@@ -797,6 +803,7 @@ class _Bill:
                 entry.add(kind, pool.usage, pool.amortized, amount)
                 if kind == "on_demand":
                     entry.lowest += amount
+                    entry.highest += amount
         return paid
 
 

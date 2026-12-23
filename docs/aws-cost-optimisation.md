@@ -102,9 +102,12 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
   may cover, but perhaps only in part (`COMMITMENT`). They count with all that they can use of the plan, at the lowest
   price the bill has for them, or else for a server with their operating system. If there is none, the plan is an option
   outside the total.
-- A change of type can move an existing plan to other servers. That costs money when the discounts of the servers differ,
-  or when one of them is not known. So the change is an option (`PLAN_MOVES`) if the plan pays for the server and saves a
-  smaller share of the new type, or if it does not pay for it yet but saves more on the new type than where it is used.
+- AWS uses a plan first where it saves the largest share of the list price. So a server with a new type can take an
+  existing plan from another server. That costs money when a plan dollar replaces more on-demand cost there, because of
+  the discounts. Then the change is an option (`PLAN_MOVES`). The bill gives a range for each discount, and the worse end
+  is used. If the bill has no on-demand price for the other server, the highest one with its operating system counts, or
+  else the list price.
+- A server that gets smaller or cheaper can also set a part of a plan free. Nothing is claimed for that part.
 - AWS rounds plan prices, so they differ a little between the sizes of a family. A commitment can move to another size, or
   to a suggested type. Such a family counts at its worst size, and less is claimed by what an existing plan can pay for
   more. The same is done with an existing plan that is up to 2 % unused.
@@ -200,10 +203,15 @@ started again after it. Commitments can be bought after it too. It also runs wit
   has a dearer, deleted engine. It is not visible.
 - Commitments that could not be read, for changes of size and type.
 - A Savings Plan of which up to 2 % is unused counts as used up for changes of servers. The error is at most that 2 %.
-- An existing commitment that moves to another size or type with a slightly different plan price. In 80,000 random
-  accounts of the test 8 were too high, by at most 0.40 USD a month. In 45,000 of a second simulator, with random plan
-  prices and two Regions, none was too high by more than 1 USD or 1 % of the saving.
-- A resource that replaced a deleted one of the same kind is taken for the old one. Databases and disks have no start date.
+- An existing commitment that moves to another size or type with a slightly different plan price. In 30,000 random
+  accounts of the test with servers that always run, 3 were too high, by at most 0.24 USD a month.
+- A resource that replaced a deleted one of the same kind is taken for the old one. Databases and disks have no start
+  date. The new one can run at other hours, or use a commitment that then no longer pays for another server. A second
+  simulator has random plan prices and two Regions. In 25,000 of its accounts with deleted and new servers, 2 new plans
+  were too high for this reason, by 40 and 308 USD a month. In 94,000 without them, also with one discount of 30 to 40 %,
+  none was too high by more than 1 USD or 1 % of the saving.
+- Without the list of payments, a server that pays less than the bill shows. This was 6 USD a month in 2 of 30,000
+  accounts.
 - Usage that changes after the billed month. A plan is paid for every hour, but the bill has monthly totals only.
 
 ## To check with a real account

@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
-from functools import cached_property, partial
+from functools import partial
 from typing import NamedTuple
 
 from migrateiq.core.aws_costs import (
@@ -52,7 +52,6 @@ MIN_SIZE_SHARE = Decimal("0.25")
 MIN_SAVING_SHARE = Decimal("0.05")
 # A commitment cannot be undone. The rest is room for the options below and for later changes.
 COMMITMENT_SHARE = Decimal("0.8")
-_SAME_RATE = Decimal("0.001")  # rounding in the bill
 # Older types are never suggested, although AWS marks some, such as m4 and t2, as current.
 MIN_GENERATION = 5
 # S3 bills an object in Standard-IA as at least 128 KiB. Small buckets are not worth a test.
@@ -360,6 +359,9 @@ class _PlanUse(NamedTuple):
     usd: Decimal  # of plan it can use: per hour if it runs all the time, otherwise in the month
 
 
+type _ServerChange = tuple[AwsServer, ComputeCost, list[Suggestion], _Remaining]
+
+
 def _enough(usage: Usage | None) -> bool:
     return usage is not None and usage.hours >= MIN_HISTORY_HOURS
 
@@ -560,7 +562,7 @@ class _Finder:
         return options, _Remaining(name, cost.on_demand, cost.on_demand_share)
 
     def servers(self) -> None:
-        changes: list[tuple[AwsServer, ComputeCost, list[Suggestion], _Remaining]] = []
+        changes: list[_ServerChange] = []
         for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
             if server.state not in RUNNING:
                 continue
@@ -597,14 +599,9 @@ class _Finder:
                 self.skip(resource, SkipReason.NO_PRICE)
             if self.costs.unused_plans:
                 found = [_option(one, SuggestionNote.UNUSED_PLAN) for one in found]
-            if self.plan_moves(server, cost, remaining.name):
-                found = [
-                    _option(one, SuggestionNote.PLAN_MOVES) if one.in_total else one
-                    for one in found
-                ]
-                remaining = _Remaining(server.type, cost.on_demand, cost.on_demand_share)
             found, remaining = self.unclear(resource, server.type, cost, found, remaining)
             changes.append((server, cost, found, remaining))
+        changes = self._keep_plans_in_place(changes)
 
         # The hours of all of them together are known, so the sum is right only for one change.
         new_types: dict[tuple[str, str, str], set[str]] = defaultdict(set)
@@ -648,35 +645,48 @@ class _Finder:
 
         return follows
 
-    def plan_moves(self, server: AwsServer, cost: ComputeCost, name: str) -> bool:
-        """Whether an existing plan may pay for other servers when this one gets the type `name`.
-        With one discount for all that costs nothing. Otherwise it can cost more than is saved."""
-        if name == server.type or not self._last_in_plan or not self._discounts_differ:
-            return False
-        new = self._plan_ratio(name, server)
-        if cost.plan_share:
-            return new > self._plan_ratio(server.type, server)
-        return new < self._last_in_plan
+    def _keep_plans_in_place(self, changes: list[_ServerChange]) -> list[_ServerChange]:
+        """AWS uses a plan first where it saves the largest share of the list price. So a server
+        with a new type can take an existing plan from another one. That costs money when the plan
+        is worth more there, because of the discounts. Then the change is only an option."""
+        new_types = {(one.region, one.id): left.name for one, _, _, left in changes}
+        rates: dict[str, Decimal] = {}  # the most that is paid on demand, by operating system
+        in_plan = []
+        for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
+            listed = self._plan_rates(server.type, server, 1)[1]
+            if cost and cost.hourly_most is not None and listed:
+                rate = cost.hourly_most / listed
+                rates[server.operation] = max(rate, rates.get(server.operation, ZERO))
+            if cost and cost.plan_share and listed:
+                in_plan.append((server, cost, listed))
+        # The ratio and the worth, as in _PlanUse, of each server that a plan pays for.
+        covered: set[tuple[Decimal, Decimal]] = set()
+        for server, cost, listed in in_plan:
+            rate = rates.get(server.operation, Decimal(1))
+            if cost.hourly_most is not None:
+                rate = cost.hourly_most / listed
+            for name in (server.type, new_types.get((server.region, server.id), server.type)):
+                if ratio := self._plan_ratio(name, server):
+                    covered.add((ratio, rate / ratio))
 
-    @cached_property
-    def _last_in_plan(self) -> Decimal:
-        """The highest ratio of a server that an existing plan pays for."""
-        pairs = zip(self.inventory.servers, self.costs.servers, strict=True)
-        ratios = (
-            self._plan_ratio(one.type, one) for one, cost in pairs if cost and cost.plan_share
-        )
-        return max(ratios, default=ZERO)
+        def takes(server: AwsServer, cost: ComputeCost, name: str) -> bool:
+            ratio = self._plan_ratio(name, server)
+            if name == server.type or not ratio:
+                return False
+            worth = (self._paid_rate(server, cost) or ZERO) / ratio
+            return any(ratio < at and worth < there for at, there in covered)
 
-    @cached_property
-    def _discounts_differ(self) -> bool:
-        """Also when the bill does not show one of them."""
-        rates = [
-            self._paid_rate(server, cost)
-            for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True)
-            if cost and self._plan_rates(server.type, server, 1)[1]
+        return [
+            (
+                server,
+                cost,
+                [_option(s, SuggestionNote.PLAN_MOVES) if s.in_total else s for s in found],
+                _Remaining(server.type, cost.on_demand, cost.on_demand_share),
+            )
+            if takes(server, cost, left.name)
+            else (server, cost, found, left)
+            for server, cost, found, left in changes
         ]
-        known = [rate for rate in rates if rate is not None]
-        return len(known) < len(rates) or max(known) - min(known) > _SAME_RATE
 
     def databases(self) -> None:
         billed_as = deployments(self.inventory)
