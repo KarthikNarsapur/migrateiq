@@ -13,7 +13,30 @@ export interface UserMessage {
   readonly correlationId: string | null;
 }
 
-export type ErrorContext = "default" | "report" | "delete" | "history" | "aws" | "connections";
+const CONNECTION_NOT_FOUND = "This connection was not found. It may already be disconnected.";
+
+export type ErrorContext = "default" | "report" | "delete" | "history" | "aws" | "connections" | "connection-test" | "connection-read";
+
+/** For testing a connection and reading an account. Null: the general words below are right. */
+function describeConnectionAction(error: unknown, reads: boolean): string | null {
+  const status = error instanceof ApiError ? error.status : null;
+  if (error instanceof ApiError && error.limitReached) {
+    return reads
+      ? "You have reached the limit of 5 readings a day. Try again in 24 hours."
+      : "You have reached the limit of 10 tests an hour. Try again in an hour.";
+  }
+  if (status === 404) return CONNECTION_NOT_FOUND;
+  if (status === 409) {
+    return reads
+      ? "The account cannot be read, because its connection is not in the state Connected. Test the connection, then try again."
+      : "The connection changed at the same moment. Test it again.";
+  }
+  // It may have started all the same, and AWS charges for each reading.
+  if (reads && (status === null ? !(error instanceof SessionExpiredError) : status >= 500)) {
+    return "We could not confirm that the reading started. Look in the AWS to AWS history before you try again, because AWS charges you for each reading.";
+  }
+  return status !== null && status < 500 && status !== 429 ? "Something went wrong. Try again later." : null;
+}
 
 export function describeError(error: unknown, context: ErrorContext = "default"): UserMessage {
   if (context === "report" && error instanceof ApiError && error.status === 409) {
@@ -47,10 +70,14 @@ export function describeError(error: unknown, context: ErrorContext = "default")
         error.status === 400
           ? "The request was not accepted. Check the account ID and use only ordinary letters, numbers and signs in the name."
           : error.status === 404
-            ? "This connection was not found. It may already be disconnected."
+            ? CONNECTION_NOT_FOUND
             : "This account is already in your list, or you already have 10 connections. Disconnect one you do not need, then try again.",
       correlationId: error.correlationId,
     };
+  }
+  if (context === "connection-test" || context === "connection-read") {
+    const text = describeConnectionAction(error, context === "connection-read");
+    if (text !== null) return { text, correlationId: error instanceof ApiError ? error.correlationId : null };
   }
   if (error instanceof SessionExpiredError) {
     return { text: "Your session has ended. Sign in again to continue.", correlationId: null };

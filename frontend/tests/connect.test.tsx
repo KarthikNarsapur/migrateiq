@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { UnexpectedResponseError } from "../src/api/assessments";
-import { addConnection, deleteConnection, listConnections } from "../src/api/connections";
+import { addConnection, deleteConnection, listConnections, readAccount, testConnection } from "../src/api/connections";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import READ_ACTIONS from "../src/connect/readActions.json";
 import { DEPLOY_COMMAND, permissionsPolicy, roleTemplate, trustPolicy } from "../src/connect/role";
@@ -29,6 +29,7 @@ const connection = (n: number, over: Record<string, unknown> = {}): Record<strin
   status: "UNTESTED",
   created_at: "2026-12-22T09:15:00Z",
   tested_at: null,
+  problem: null,
   ...over,
 });
 
@@ -140,6 +141,8 @@ describe("the calls", () => {
       accountLast4: "6666",
       status: "UNTESTED",
       createdAt: "2026-12-22T09:15:00Z",
+      testedAt: null,
+      problem: null,
     });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect([url, init?.method, init?.body]).toEqual([API, "POST", `{"account_id":"${ACCOUNT}","label":"Account 1"}`]);
@@ -163,6 +166,11 @@ describe("the calls", () => {
     ["a state from the prototype", { status: "constructor" }],
     ["a date that does not exist", { created_at: "2026-02-30T09:15:00Z" }],
     ["no test date", { tested_at: undefined }],
+    ["a test date without time", { tested_at: "2026-12-23" }],
+    ["no word about a problem", { problem: undefined }],
+    ["an unknown problem", { problem: "no_role" }],
+    ["a problem from the prototype", { problem: "constructor" }],
+    ["a problem in a list", { problem: ["role_refused"] }],
   ])("refuse %s", async (_label, over) => {
     answer(200, { connections: [connection(1, over)] });
     await expect(list()).rejects.toBeInstanceOf(UnexpectedResponseError);
@@ -187,6 +195,27 @@ describe("the calls", () => {
   it("refuse the answer for another account", async () => {
     answer(201, connection(1, { account_last4: "0000" }));
     await expect(addConnection(ON, ACCOUNT, "x")).rejects.toBeInstanceOf(UnexpectedResponseError);
+  });
+
+  it("test one connection: an empty body, and only its own answer", async () => {
+    const fetchMock = answer(202, connection(1, { status: "TESTING" }));
+    await expect(testConnection(ON, id(1))).resolves.toMatchObject({ connectionId: id(1), status: "TESTING", problem: null });
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect([url, init?.method, init?.body]).toEqual([`${API}/${id(1)}/test`, "POST", "{}"]);
+    await expect(testConnection(ON, id(2))).rejects.toBeInstanceOf(UnexpectedResponseError);
+    await expect(testConnection(ON, "../x")).rejects.toThrow("invalid connection id");
+  });
+
+  it("read one account: an empty body, and the ID of the assessment", async () => {
+    const fetchMock = answer(202, { assessment_id: id(7), status: "READING" });
+    await expect(readAccount(ON, id(1))).resolves.toBe(id(7));
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect([url, init?.method, init?.body]).toEqual([`${API}/${id(1)}/assessments`, "POST", "{}"]);
+    await expect(readAccount(ON, "../x")).rejects.toThrow("invalid connection id");
+    for (const bad of [null, {}, { assessment_id: "../x", status: "READING" }, { assessment_id: id(7), status: "QUEUED" }]) {
+      answer(202, bad);
+      await expect(readAccount(ON, id(1))).rejects.toBeInstanceOf(UnexpectedResponseError);
+    }
   });
 
   it("delete one connection, and only believe the exact answer", async () => {
@@ -260,6 +289,8 @@ describe("the page", () => {
     act(() => void input?.dispatchEvent(new Event("input", { bubbles: true })));
   };
   const alerts = (view: HTMLElement) => [...view.querySelectorAll("main [role=alert]")].map((one) => one.textContent);
+  const actions = (view: HTMLElement) =>
+    [...view.querySelectorAll("main button")].map((b) => b.textContent ?? "").filter((name) => /^(test|read)/i.test(name));
   const link = (view: HTMLElement) => view.querySelector(`main a[href="${PATH}"]`);
   const downloaded = (view: HTMLElement) =>
     decodeURIComponent(view.querySelector("main a[download]")?.getAttribute("href")?.replace(/^data:application\/json,/, "") ?? "");
@@ -349,8 +380,12 @@ describe("the page", () => {
     expect(writeText.mock.calls).toEqual([[trustPolicy(READER_ROLE_ARN, externalId(1))], [permissionsPolicy()]]);
   });
 
-  it("lists the connections as text, with their state and date, and offers no test or reading", async () => {
-    stored = [connection(3, { label: HOSTILE, status: "REFUSED" }), connection(2, { status: "CONNECTED" }), connection(1)];
+  it("lists the connections as text, with their state and date", async () => {
+    stored = [
+      connection(3, { label: HOSTILE, status: "REFUSED", problem: "role_refused", tested_at: "2026-12-21T09:15:00Z" }),
+      connection(2, { status: "CONNECTED", tested_at: "2026-12-23T09:15:00Z" }),
+      connection(1),
+    ];
     const view = await open();
     const rows = [...view.querySelectorAll(".connection")].map((row) => row.textContent ?? "");
     expect(rows).toHaveLength(3);
@@ -363,7 +398,9 @@ describe("the page", () => {
       "Not tested yet",
     ]);
     expect(rows[0]).toContain("22 Dec 2026");
-    expect([...view.querySelectorAll("main button")].filter((b) => /^(test|read)/i.test(b.textContent ?? ""))).toEqual([]);
+    expect(rows[1]).toContain("Last test: 23 Dec 2026");
+    // Every one can be tested, and only a connected one can be read.
+    expect(actions(view)).toEqual([`Test connection ${HOSTILE}`, "Read my account Account 2", "Test connection Account 2", "Test connection Account 1"]);
   });
 
   it("disconnects only after a confirmation, then says how to delete the role", async () => {

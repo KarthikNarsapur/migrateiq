@@ -25,6 +25,7 @@ function item(n: number, over: Record<string, unknown> = {}): Record<string, unk
     status: "COMPLETED",
     servers_total: 1042,
     kind: "servers",
+    connected: false,
     ...over,
   };
 }
@@ -47,6 +48,7 @@ describe("parseHistory", () => {
           status: "COMPLETED",
           serversTotal: 1042,
           kind: "servers",
+          connected: false,
         },
       ],
       truncated: true,
@@ -87,6 +89,11 @@ describe("parseHistory", () => {
     ["no count field", item(2, { servers_total: undefined })],
     ["of a kind that is null", item(2, { kind: null })],
     ["of an unknown kind", item(2, { kind: "aws" })],
+    ["without a word about a connection", item(2, { connected: undefined })],
+    ["connected as text", item(2, { kind: "aws_account", connected: "true" })],
+    ["connected but null", item(2, { kind: "aws_account", connected: null })],
+    ["a server list from a connection", item(2, { connected: true })],
+    ["being read without a connection", item(2, { kind: "aws_account", status: "READING", servers_total: null })],
     ["a count on a failed assessment", item(2, { status: "FAILED" })],
   ])("leaves out and counts a row that is %s", (_label, bad) => {
     const history = parseHistory(body([item(1), bad, item(3)]));

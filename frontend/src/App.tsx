@@ -132,7 +132,12 @@ function SignedInApp({
           }}
         />
       ) : route.name === "aws-connect" && config.accountReaderRoleArn !== null ? (
-        <ConnectScreen config={config} readerRoleArn={config.accountReaderRoleArn} />
+        <ConnectScreen
+          config={config}
+          readerRoleArn={config.accountReaderRoleArn}
+          onReading={(id, label, input) => tracker.follow(id, label, input)}
+          onOpen={open}
+        />
       ) : route.name === "history" || route.name === "aws-history" ? (
         <HistoryScreen
           key={route.name}

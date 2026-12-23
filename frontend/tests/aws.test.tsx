@@ -327,6 +327,7 @@ describe("the page", () => {
     created_at: new Date().toISOString().replace(/\.\d+Z/, "Z"),
     status,
     servers_total: null,
+    connected: false,
     kind: "aws_account",
   });
 

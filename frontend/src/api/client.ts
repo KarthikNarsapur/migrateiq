@@ -6,17 +6,20 @@
 
 import type { AppConfig } from "../config";
 import { clearSession, getSession } from "../auth/tokenStore";
+import { isRecord } from "./check";
 
 const CORRELATION_ID = /^[A-Za-z0-9-]{8,64}$/;
 /** The largest response the app accepts (a 5,000-server result is about 3 MB). */
 export const MAX_RESPONSE_BYTES = 6 * 1024 * 1024;
 
-/** A failed call. Only the status and a correlation ID are kept; server text is never shown. */
+/** A failed call. Only what is listed here is kept; server text is never shown. */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly correlationId: string | null,
     readonly retryAfterSeconds: number | null = null,
+    /** A 429 of the backend: what the customer may do in an hour or a day is used up. API Gateway's own 429 is not that. */
+    readonly limitReached = false,
   ) {
     super(`API request failed with status ${status}`);
     this.name = "ApiError";
@@ -52,6 +55,10 @@ function correlationIdFrom(body: unknown, header: string | null): string | null 
   if (typeof candidate === "string" && CORRELATION_ID.test(candidate)) return candidate;
   if (header !== null && CORRELATION_ID.test(header)) return header;
   return null;
+}
+
+function isLimit(status: number, body: unknown): boolean {
+  return status === 429 && isRecord(body) && isRecord(body.error) && body.error.code === "limit_reached";
 }
 
 function retryAfter(header: string | null): number | null {
@@ -141,6 +148,7 @@ export async function apiRequest(
       response.status,
       correlationIdFrom(body, response.headers.get("X-Correlation-Id")),
       retryAfter(response.headers.get("Retry-After")),
+      isLimit(response.status, body),
     );
   }
   return { status: response.status, body };

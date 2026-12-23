@@ -17,6 +17,7 @@ const ALERT = <AlertIcon className="icon icon-sm" />;
 
 /** In step with what the assessment page says about each status (AssessmentScreen.tsx). */
 const STATUS: Record<AssessmentState["status"], StatusView> = {
+  READING: { text: "Reading your account", tone: "neutral", icon: <GaugeIcon className="icon icon-sm" /> },
   PENDING: { text: "Not started. Open it to start.", tone: "neutral", icon: <ClockIcon className="icon icon-sm" /> },
   QUEUED: { text: "In progress", tone: "neutral", icon: <GaugeIcon className="icon icon-sm" /> },
   COMPLETED: { text: "Complete", tone: "success", icon: <CheckIcon className="icon icon-sm" /> },
@@ -32,9 +33,10 @@ const UPLOAD_FAILED: StatusView = { text: "Upload may not have finished. Upload 
 /** The tracker follows an assessment that the list, loaded once, may show in an earlier state. */
 function statusOf(row: HistoryRow, tracked: TrackedAssessment | undefined, uploadFailed: boolean): StatusView {
   const listed = uploadFailed && row.status === "PENDING" ? UPLOAD_FAILED : STATUS[row.status];
-  if (tracked === undefined || (row.status !== "PENDING" && row.status !== "QUEUED")) return listed;
+  if (tracked === undefined || !["READING", "PENDING", "QUEUED"].includes(row.status)) return listed;
   if (tracked.final !== null) return STATUS[tracked.final];
   if (tracked.phase === "uploading") return { ...STATUS.QUEUED, text: "Uploading the file" };
+  if (tracked.state?.status === "READING") return STATUS.READING;
   if (tracked.state !== null && tracked.state.status !== "PENDING") return STATUS.QUEUED;
   return tracked.running ? { ...STATUS.QUEUED, text: "Waiting for the malware scan" } : listed;
 }

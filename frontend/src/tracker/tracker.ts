@@ -30,7 +30,7 @@ import {
   type StartInput,
 } from "../api/assessments";
 import { ApiError } from "../api/client";
-import { abortableSleep, FAST_INTERVAL_MS, pollAssessment, type PollOutcome } from "../api/poller";
+import { abortableSleep, FAST_INTERVAL_MS, isFinal, pollAssessment, type PollOutcome } from "../api/poller";
 import { subscribe as onSessionChange } from "../auth/tokenStore";
 import { describeError } from "../messages";
 import type { UploadContentType } from "../upload/guard";
@@ -46,6 +46,8 @@ export const RESUME_INTERVAL_MS = 30_000;
  * keeps this equal to pending_max_age_minutes in infra/envs/dev/main.tf.
  */
 export const PENDING_MAX_AGE_MS = 60 * 60_000;
+/** The same for a connected account: up to 2 hours to read it, 24 until the start, and 1 in the queue. */
+export const CONNECTED_MAX_AGE_MS = 27 * 60 * 60_000;
 /** Up to 60 minutes until the start, and up to 60 in the queue: older ones have ended. */
 export const QUEUED_MAX_AGE_MS = 2 * PENDING_MAX_AGE_MS;
 /** How many each of the queued and the not started ones are taken from the list. */
@@ -58,8 +60,10 @@ export interface TrackedAssessment {
   readonly option: OptionId;
   /** Null until the service has answered the upload request. */
   readonly assessmentId: string | null;
-  /** Chosen by whoever uploaded the file: render as text only. Null when not known. */
+  /** Chosen by the customer, the name of the file or of the connection: render as text only. Null when not known. */
   readonly fileName: string | null;
+  /** Read from a connected account, as far as is known: there is no file of the user's, and nothing to ask before the start. */
+  readonly connected: boolean;
   /** The service is working on it, or this session is bringing it there. */
   readonly running: boolean;
   /** Ran, or could have been started, in this session: not just a page that was opened. */
@@ -131,7 +135,7 @@ export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !==
 
 /** The option of an assessment, once the list or its result has said it. */
 export const knownOption = (view: TrackedAssessment | undefined): OptionId | null =>
-  view !== undefined && (kindKnown(view) || (view.state?.status === "COMPLETED" && view.state.result !== null))
+  view !== undefined && (kindKnown(view) || view.connected || (view.state?.status === "COMPLETED" && view.state.result !== null))
     ? view.option
     : null;
 
@@ -146,7 +150,7 @@ export class AssessmentTracker {
   /** Deleted in this session: a list that was already on its way can still have them. */
   private readonly forgotten = new Set<string>();
   /** What the lists said each assessment is, also of those that are not followed. */
-  private readonly listed = new Map<string, Pick<TrackedAssessment, "option" | "fileName">>();
+  private readonly listed = new Map<string, Pick<TrackedAssessment, "option" | "fileName" | "connected">>();
   private readonly listeners = new Set<() => void>();
   private failedUploads: ReadonlySet<string> = new Set();
   private nextKey = 0;
@@ -221,6 +225,23 @@ export class AssessmentTracker {
     this.publish();
     onEntry(entry.view.key);
     return this.upload(entry, live.signal, { fileName, size: file.size, contentType }, file, onTicket);
+  }
+
+  /** A connected account is being read: follow it like an upload that has arrived. */
+  follow(assessmentId: string, label: string, input: StartInput): void {
+    if (this.closed) return;
+    // A list may have named it already.
+    this.entries.filter((other) => other.view.assessmentId === assessmentId).forEach((e) => this.remove(e));
+    const entry = this.add({
+      option: "aws-to-aws",
+      assessmentId,
+      fileName: label,
+      connected: true,
+      tracked: true,
+      state: { status: "READING" },
+    });
+    entry.input = input;
+    this.poll(entry);
   }
 
   private async upload(
@@ -394,23 +415,28 @@ export class AssessmentTracker {
   /** Take up what the list says is unfinished and recent. What is already known here is newer. */
   private adopt(rows: readonly HistoryRow[]): void {
     const now = Date.now();
-    const taken = { PENDING: 0, QUEUED: 0 };
+    const taken = { READING: 0, PENDING: 0, QUEUED: 0 };
     const added: Entry[] = [];
     let resumed = 0;
     for (const row of rows) {
-      const { assessmentId, fileName, status } = row;
+      const { assessmentId, fileName, status, connected } = row;
       const option: OptionId = row.kind === "aws_account" ? "aws-to-aws" : "on-prem-to-aws";
-      this.listed.set(assessmentId, { option, fileName });
+      this.listed.set(assessmentId, { option, fileName, connected });
       const known = this.find(assessmentId);
-      if (known !== undefined && !kindKnown(known.view)) this.set(known, { fileName, option });
-      if (status !== "PENDING" && status !== "QUEUED") {
+      if (known !== undefined && !kindKnown(known.view)) {
+        this.set(known, { fileName, option, connected: connected || known.view.connected });
+      }
+      if (status !== "READING" && status !== "PENDING" && status !== "QUEUED") {
         // Ended elsewhere, while nothing was asked here.
         if (known?.view.tracked === true && known.live === null && known.view.final === null && !this.shown(known)) {
           this.remove(known);
         }
         continue;
       }
-      const left = (status === "PENDING" ? PENDING_MAX_AGE_MS : QUEUED_MAX_AGE_MS) - (now - Date.parse(row.createdAt));
+      const maxAge = connected ? CONNECTED_MAX_AGE_MS : status === "PENDING" ? PENDING_MAX_AGE_MS : QUEUED_MAX_AGE_MS;
+      const left = maxAge - (now - Date.parse(row.createdAt));
+      /** It needs nothing from the user. A connected account that has been read is started here. */
+      const goesOn = connected || status === "QUEUED";
       if (left <= 0 || taken[status] >= MAX_RESTORED) continue;
       // The service cannot tell that the file never arrived.
       if (status === "PENDING" && this.failedUploads.has(assessmentId)) continue;
@@ -418,25 +444,27 @@ export class AssessmentTracker {
         // Its page was opened by a link before the list arrived.
         if (!known.view.tracked && known.view.final === null) {
           this.set(known, { tracked: true });
-          if (status === "PENDING") this.expireIn(known, left);
+          if (!goesOn) this.expireIn(known, left);
         }
-        if (status === "QUEUED" && known.live === null && known.view.final === null) {
+        if (goesOn && known.live === null && known.view.final === null) {
           // Started elsewhere, or the polling had stopped. The first answer takes old news back.
           this.set(known, { state: { status } });
+          if (connected) known.input ??= "aws_account";
           this.poll(known, resumed * FAST_INTERVAL_MS);
           resumed += 1;
         }
         continue;
       }
-      const entry = this.add({ option, assessmentId, fileName, tracked: true, state: { status } });
+      const entry = this.add({ option, assessmentId, fileName, connected, tracked: true, state: { status } });
+      if (connected) entry.input = "aws_account";
       added.push(entry);
       taken[status] += 1;
-      if (status === "PENDING") {
+      if (!goesOn) {
         this.set(entry, { phase: "needs_cost" });
         this.expireIn(entry, left);
       } else {
         // The list has just said how it is: the first question can wait, each a little longer.
-        this.poll(entry, taken.QUEUED * FAST_INTERVAL_MS);
+        this.poll(entry, (taken.READING + taken.QUEUED + (connected ? taken.PENDING : 0)) * FAST_INTERVAL_MS);
       }
     }
     // They are older than what this session has submitted, and among themselves newest first.
@@ -483,7 +511,7 @@ export class AssessmentTracker {
       );
       // What it needs depends on its kind, which only the list says. Without the list there is no guess:
       // this fails like any other question, and can be tried again.
-      if (outcome.kind === "needs_cost" && !kindKnown(entry.view)) await this.history(signal, false);
+      if (outcome.kind === "needs_cost" && !kindKnown(entry.view) && !entry.view.connected) await this.history(signal, false);
       return outcome;
     };
     run().then(
@@ -497,12 +525,16 @@ export class AssessmentTracker {
   }
 
   private answered(entry: Entry, state: AssessmentState): void {
+    if (state.status === "READING") {
+      entry.input ??= "aws_account";
+      if (!entry.view.connected) this.set(entry, { option: "aws-to-aws", connected: true });
+    }
     // The poller stops right after this one: it asks for the cost and the Region.
     if (state.status === "PENDING" && entry.input === null) return;
     this.heard(entry);
     if (state.status === "COMPLETED" && state.result?.kind === "aws_account") this.set(entry, { option: "aws-to-aws" });
     const known = entry.view.state;
-    const waiting = state.status === "PENDING" || state.status === "QUEUED";
+    const waiting = !isFinal(state);
     if (known?.status === state.status && waiting) return;
     this.set(entry, { state, ...(waiting && { running: true, tracked: true }) });
   }
@@ -515,9 +547,13 @@ export class AssessmentTracker {
       entry.input = null;
       this.set(entry, { phase: "settled", running: false, final: state.status, state: this.shown(entry) ? state : null });
       if (wasRunning) this.tell(entry, state.status === "COMPLETED" ? "complete" : "incomplete");
-    } else if (outcome.kind === "needs_cost" && wasRunning && entry.view.option === "aws-to-aws") {
-      // It was queued and the service put it back. Its file is there, and the service keeps the move: start it again.
-      entry.input = "aws_account";
+    } else if (
+      outcome.kind === "needs_cost" &&
+      (entry.view.connected || (wasRunning && entry.view.option === "aws-to-aws"))
+    ) {
+      // A connected account has been read, or the service put a queued one back. The file is there, and the
+      // service keeps a move that it knows: start it.
+      entry.input ??= "aws_account";
       this.poll(entry);
     } else if (outcome.kind === "needs_cost") {
       this.set(entry, { phase: "needs_cost", running: false, state: { status: "PENDING" } });
@@ -627,6 +663,7 @@ export class AssessmentTracker {
       key: this.nextKey++,
       assessmentId: null,
       fileName: null,
+      connected: false,
       running: false,
       tracked: false,
       phase: "idle",

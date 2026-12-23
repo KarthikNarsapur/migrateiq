@@ -3,6 +3,7 @@
  *
  * PENDING means the malware scan has not tagged the upload yet (or the worker put the item back
  * because the tag was missing), so the start call is repeated; it is idempotent on the server.
+ * READING means that a connected account is still being read: the same call, at the slow pace, with a bound of its own.
  * QUEUED means the worker has it, so the assessment is read until it settles. A 503, a 429 or a
  * network failure is retried a few times, after the Retry-After if there is one, then reported.
  * Polling backs off and stops after a bound, which starts again when the scan is done and the
@@ -18,6 +19,8 @@ export const FAST_INTERVAL_MS = 3_000;
 export const SLOW_INTERVAL_MS = 10_000;
 export const FAST_PHASE_MS = 60_000;
 export const MAX_POLL_MS = 20 * 60_000;
+/** The service ends a reading that is not done after 60 minutes. */
+export const MAX_READING_MS = 65 * 60_000;
 /** One round counts for at most this much of the bound: a longer one means that the computer slept. */
 export const MAX_COUNTED_ROUND_MS = 120_000;
 /** Tries, the first one included. */
@@ -66,7 +69,7 @@ function checkAborted(signal?: AbortSignal): void {
 }
 
 export function isFinal(state: AssessmentState): boolean {
-  return state.status !== "PENDING" && state.status !== "QUEUED";
+  return state.status !== "READING" && state.status !== "PENDING" && state.status !== "QUEUED";
 }
 
 function isPassing(error: unknown): boolean {
@@ -96,7 +99,7 @@ export async function pollAssessment(
     counted = now;
     const lastStatus: AssessmentState["status"] | null = last === null ? null : last.status;
     const startWith: StartInput | null =
-      lastStatus === null || lastStatus === "PENDING" ? input : null;
+      lastStatus === null || lastStatus === "READING" || lastStatus === "PENDING" ? input : null;
     try {
       const state: AssessmentState =
         startWith !== null
@@ -109,6 +112,7 @@ export async function pollAssessment(
         requeued = true;
         elapsed = 0;
       }
+      if (lastStatus === "READING" && state.status !== "READING") elapsed = 0;
       last = state;
       onState(state);
       if (isFinal(state)) {
@@ -132,7 +136,8 @@ export async function pollAssessment(
       continue;
     }
 
-    if (elapsed >= MAX_POLL_MS) return { kind: "timed_out" };
-    await deps.sleep(elapsed < FAST_PHASE_MS ? FAST_INTERVAL_MS : SLOW_INTERVAL_MS, signal, "poll");
+    const reading = last.status === "READING";
+    if (elapsed >= (reading ? MAX_READING_MS : MAX_POLL_MS)) return { kind: "timed_out" };
+    await deps.sleep(!reading && elapsed < FAST_PHASE_MS ? FAST_INTERVAL_MS : SLOW_INTERVAL_MS, signal, "poll");
   }
 }
