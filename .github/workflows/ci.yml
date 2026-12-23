@@ -3,6 +3,7 @@ name: ci
 # pull_request_target is intentionally not used anywhere in this repository.
 # Every workflow defaults to no permissions; each job grants only what it needs.
 # No job in this file assumes an AWS role, so no job requests id-token: write.
+# RUNNER_BUILD: see docs/self-hosted-runners.md. Unset, the jobs run on GitHub's machines.
 on:
   pull_request:
   push:
@@ -22,8 +23,8 @@ env:
 jobs:
   backend:
     name: backend lint and test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -62,11 +63,11 @@ jobs:
       - name: Test
         if: ${{ hashFiles('backend/pyproject.toml') != '' }}
         working-directory: backend
-        run: pytest -q
+        run: ../scripts/run_backend_tests.sh
 
   frontend:
     name: frontend lint, test and build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -104,7 +105,7 @@ jobs:
 
   terraform:
     name: terraform fmt and validate
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -135,7 +136,7 @@ jobs:
 
   checkov:
     name: checkov
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -159,7 +160,7 @@ jobs:
 
   semgrep:
     name: semgrep
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -187,7 +188,7 @@ jobs:
 
   gitleaks:
     name: gitleaks
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read

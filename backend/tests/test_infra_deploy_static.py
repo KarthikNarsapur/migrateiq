@@ -123,6 +123,19 @@ def test_jobs_that_run_third_party_build_code_have_no_id_token() -> None:
     assert not THIRD_PARTY.search(jobs["deploy"])
 
 
+def test_only_the_deploy_job_uses_the_server_that_gets_aws_access() -> None:
+    """On our own servers, third-party code must not share a machine with an OIDC token."""
+    build = "runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}"
+    deploy = "runs-on: ${{ vars.RUNNER_DEPLOY || 'ubuntu-24.04' }}"
+    for name, job in _jobs().items():
+        assert (deploy if name == "deploy" else build) in job, name
+        assert job.count("runs-on:") == 1, name
+    ci = _code(WORKFLOWS / "ci.yml")
+    assert ci.count("runs-on:") == ci.count(build) == 6
+    plan = _code(WORKFLOWS / "terraform-plan.yml")
+    assert plan.count("runs-on:") == plan.count("runs-on: ubuntu-24.04") == 1
+
+
 def test_only_id_token_free_jobs_hold_the_cloudflare_token_and_only_publish_runs_wrangler() -> None:
     jobs = _jobs()
     for name, job in jobs.items():

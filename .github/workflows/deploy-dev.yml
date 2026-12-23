@@ -24,6 +24,9 @@ name: deploy-dev
 #   publish-web  wrangler (npx, exact version) publishes to Cloudflare Pages.
 #                Holds the Cloudflare token, contents: read, no id-token, no
 #                checkout. Verifies both hashes first.
+# The variables RUNNER_BUILD and RUNNER_DEPLOY can move the jobs to our own servers
+# (docs/self-hosted-runners.md). They must name two different servers: only the
+# deploy job, which installs no npm or pip packages, may use the RUNNER_DEPLOY one.
 # Where the app is hosted is the repository variable WEB_HOSTING:
 # cloudflare-pages (the default) or cloudfront (after AWS verifies the
 # account). docs/web-hosting.md has the switch and the setup steps.
@@ -35,6 +38,7 @@ on:
       - "backend/requirements-runtime.txt"
       - "scripts/package_lambda.py"
       - "frontend/**"
+      - "collector/**"
       - "scripts/render_pages_headers.py"
       - "scripts/validate_frontend_config.py"
       - "infra/envs/dev/**"
@@ -58,7 +62,7 @@ jobs:
   build:
     name: build
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read # No id-token: nothing in this job can obtain AWS credentials.
@@ -136,7 +140,7 @@ jobs:
     name: prepare web hosting
     needs: build
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read # No id-token, no checkout: curl and jq only. Holds the Cloudflare token.
@@ -242,7 +246,7 @@ jobs:
     name: deploy dev
     needs: [build, prepare-web]
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_DEPLOY || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -556,7 +560,7 @@ jobs:
     name: publish to Cloudflare Pages
     needs: [build, prepare-web, deploy]
     if: ${{ github.ref == 'refs/heads/main' && needs.prepare-web.outputs.publish == 'true' && needs.build.outputs.frontend_sha256 != '' && needs.deploy.outputs.web_config_sha256 != '' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read # No id-token: this job runs third-party code (wrangler) and holds the Cloudflare token. No checkout either.
