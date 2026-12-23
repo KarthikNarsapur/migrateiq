@@ -10,13 +10,17 @@ however large the workbook is.
 2. For a server list, the chosen Region's prices must be available. If they are not, the answer is
    a 503 and nothing is queued, because the work could not produce a presentable result (CLAUDE.md
    rule 13). An AWS account assessment has a result without prices as well.
-3. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
+3. A move is stored before the scan result is known, because the client may ask again without it,
+   such as after a page reload. It replaces an earlier one only while the assessment is
+   UPLOAD_PENDING and nobody else changed it since it was read. A call without a move leaves what
+   is stored.
+4. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
    any value but the exact clean one is rejected. The worker re-checks this on the exact
    version before it reads a byte.
-4. The conditional transition UPLOAD_PENDING -> QUEUED stores the cost and the Region, or the
-   move, that the client sent. Whoever loses the race, or calls again with other values, gets
-   what is stored. Only the winner sends the message, and if the send fails the transition is
-   undone so the client can simply call again.
+5. The conditional transition UPLOAD_PENDING -> QUEUED stores the cost and the Region of a server
+   list, and ends every change of the choices. Whoever loses the race, or calls again with other
+   values, gets what is stored. Only the winner sends the message, and if the send fails the
+   transition is undone so the client can simply call again.
 """
 
 from __future__ import annotations
@@ -128,7 +132,7 @@ def start_assessment(
     if item.get("content_type") not in (CSV_TYPE, XLSX_TYPE, JSON_TYPE):
         raise InternalError("unknown_content_type")
 
-    chosen: dict[str, Any]
+    chosen: dict[str, Any] = {}
     if isinstance(request, StartRequest):
         # Rule 13: with no real price source nothing is queued. The provider is not used here.
         require_fresh_prices(provider_factory(request.region))
@@ -136,9 +140,16 @@ def start_assessment(
             "current_monthly_cost": str(request.current_monthly_cost),
             PRICING_REGION_ATTRIBUTE: request.region,
         }
-    else:
-        # Also without a move: the item can still have the one of an earlier try.
-        chosen = {MOVE_ATTRIBUTE: None if request is None else request.stored()}
+    elif request is not None:
+        old, move = item.get(MOVE_ATTRIBUTE), request.stored()
+        if move != old and not repo.replace_attribute_if(
+            sk,
+            status=AssessmentStatus.UPLOAD_PENDING.value,
+            attribute=MOVE_ATTRIBUTE,
+            expected=old,
+            new=move,
+        ):
+            return _stored_outcome(repo, sk)  # another call was first
     deadline.check()
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
@@ -188,6 +199,10 @@ def start_assessment(
             logger.error("queue_send_failed", error_type=type(error).__name__)
             raise ServiceUnavailableError("queue_unavailable") from None
         logger.info("assessment_queued")
+    return _stored_outcome(repo, sk)
+
+
+def _stored_outcome(repo: TenantRepository, sk: str) -> Outcome:
     stored = repo.get_item(sk)
     if stored is None:
         raise InternalError("assessment_vanished")

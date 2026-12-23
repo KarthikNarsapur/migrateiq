@@ -50,6 +50,7 @@ JSON_TYPE = "application/json"
 OK = {"batchItemFailures": []}
 SERVER_BODY = {"current_monthly_cost": "1000.00", "region": "ap-south-1"}
 MOVE = {"target_region": "ap-southeast-1", "account": "same", "both_sides_days": 30}
+OTHER_MOVE = {"target_region": "us-east-1", "account": "other", "both_sides_days": 0}
 
 
 @pytest.fixture(autouse=True)
@@ -242,13 +243,100 @@ class TestStart:
             assert start(assessment.assessment_id, later)["statusCode"] == 202
         assert item_of(api_env, assessment)["move"] == move
 
-    def test_choices_of_an_earlier_try_are_not_kept(self, api_env: Any) -> None:
-        """The worker can send an assessment back to pending, and the client then starts again."""
+    @pytest.mark.parametrize(
+        ("bodies", "stored"),
+        [
+            ([{"move": MOVE}, {}], MOVE),
+            ([{}, {"move": MOVE}], MOVE),
+            ([{"move": MOVE}, {"move": OTHER_MOVE}, {}], OTHER_MOVE),
+            ([{"move": OTHER_MOVE}, {"move": MOVE}, {"move": MOVE}, {}], MOVE),
+        ],
+    )
+    def test_choices_made_before_the_scan_is_done_are_kept(
+        self, api_env: Any, bodies: list[dict[str, Any]], stored: dict[str, Any]
+    ) -> None:
+        assessment = uploaded(api_env, tag=None)
+        for body in bodies:
+            assert response_body(start(assessment.assessment_id, body)) == {"status": "PENDING"}
+        put_object(api_env, assessment.key, encode(valid()), content_type=JSON_TYPE)
+        assert response_body(start(assessment.assessment_id, {}))["status"] == "QUEUED"
+        assert item_of(api_env, assessment)["move"] == stored
+
+    @pytest.mark.parametrize(("body", "stored"), [({}, MOVE), ({"move": OTHER_MOVE}, OTHER_MOVE)])
+    def test_choices_are_kept_when_the_worker_sends_it_back(
+        self, api_env: Any, body: dict[str, Any], stored: dict[str, Any]
+    ) -> None:
         assessment = uploaded(api_env)
         start(assessment.assessment_id, {"move": MOVE})
         update(api_env, assessment, status="UPLOAD_PENDING")
-        assert response_body(start(assessment.assessment_id, {}))["status"] == "QUEUED"
-        assert item_of(api_env, assessment)["move"] is None
+        assert response_body(start(assessment.assessment_id, body))["status"] == "QUEUED"
+        assert item_of(api_env, assessment)["move"] == stored
+
+    @pytest.mark.parametrize("scanned", [True, False])
+    @pytest.mark.parametrize("moment", ["get_item", "get_object_tagging"])
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ({}, {"move": MOVE}),
+            ({"move": MOVE}, {}),
+            ({"move": MOVE | {"source_regions": ["ap-south-1"]}}, {"move": OTHER_MOVE}),
+        ],
+    )
+    def test_two_starts_at_once_never_mix_choices(
+        self,
+        api_env: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        first: dict[str, Any],
+        second: dict[str, Any],
+        moment: str,
+        scanned: bool,
+    ) -> None:
+        """The second call runs as a whole after the first has read the item or the scan tag."""
+        assessment = uploaded(api_env, **({} if scanned else {"tag": None}))
+        real = TenantRepository.get_item
+        answers: list[Any] = []
+
+        def second_call() -> None:
+            if not answers:
+                answers.append(None)
+                answers[0] = start(assessment.assessment_id, second)
+
+        if moment == "get_item":
+
+            def read(self: TenantRepository, sk: str) -> Any:
+                item = real(self, sk)
+                second_call()
+                return item
+
+            monkeypatch.setattr(TenantRepository, "get_item", read)
+        else:
+            after_call(api_env.s3, "GetObjectTagging", lambda _: second_call())
+        answer = start(assessment.assessment_id, first)
+        assert answer["statusCode"] == answers[0]["statusCode"] == 202
+        status = "QUEUED" if scanned else "PENDING"
+        assert response_body(answer)["status"] == response_body(answers[0])["status"] == status
+        assert len(queued_messages(api_env)) == int(scanned)
+        # The second is ahead of a first that has only read. So its choices win, and when it has
+        # none and queues the assessment, the first one is too late.
+        too_late = scanned and moment == "get_item"
+        expected = second.get("move") or (None if too_late else first.get("move"))
+        assert item_of(api_env, assessment).get("move") == expected
+
+    def test_a_start_after_processing_changes_nothing(self, api_env: Any) -> None:
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        before = item_of(api_env, assessment)
+        for later in ({}, {"move": OTHER_MOVE}):
+            assert response_body(start(assessment.assessment_id, later))["status"] == "COMPLETED"
+        assert item_of(api_env, assessment) == before
+
+    def test_choices_stay_in_the_callers_tenant(self, api_env: Any) -> None:
+        theirs = uploaded(api_env, tenant="tenant-b", tag=None)
+        start(theirs.assessment_id, {"move": MOVE}, "tenant-b")
+        assert start(theirs.assessment_id, {"move": OTHER_MOVE})["statusCode"] == 404
+        assert item_of(api_env, theirs, "tenant-b")["move"] == MOVE
+        assert api_env.table.scan()["Count"] == 1
 
     @pytest.mark.parametrize(
         "move",

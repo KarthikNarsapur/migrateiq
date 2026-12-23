@@ -32,7 +32,12 @@ The three existing calls are used, with the same sign-in, tenant rules, malware 
 - An unknown field, a wrong type, a missing field, an unknown Region, or a move in the `same` account whose
   `source_regions` contain the target is a 400.
 - With `account: "same"` and no `source_regions`, resources that are already in the target Region stay out of the move.
-- The choices are stored with the assessment when it is queued. A later call with other choices changes nothing.
+- **The choices are stored at once, also when the answer is `PENDING`.** A later `{}` keeps them, so a page that was
+  reloaded can start again without them. A stored move cannot be removed, only replaced.
+- A later `move` replaces the stored one as a whole, but only while the answer is still `PENDING`. After `QUEUED` the work
+  can begin at any moment, so no call changes the choices any more. The call then still answers with the current status.
+- When two calls come at once, one of the moves is stored as a whole. If a `{}` queues the assessment first, there is no
+  move. The result shows what was used in `aws.move`.
 - **One upload gives one move.** The uploaded file is deleted after reading, so another target needs a new upload.
 
 ## Completed body
