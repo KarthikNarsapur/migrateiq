@@ -19,7 +19,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from enum import StrEnum
 from typing import Final
 
-from migrateiq.core.aws_costs import _units, family
+from migrateiq.core.aws_costs import GP3_IOPS, GP3_MIBPS, family, size_units
 from migrateiq.core.aws_inventory import (
     AwsInventory,
     AwsServer,
@@ -61,28 +61,37 @@ FULL_PRICE_TO_LIST: Final = Decimal("0.9")
 # high a value hides one.
 COMMITMENT_DISCOUNT: Final = Decimal("0.5")
 BYTES_PER_GB: Final = 2**30
-# What an EBS gp3 volume includes. An RDS gp3 volume never includes less.
-GP3_IOPS: Final = 3000
-GP3_MIBPS: Final = 125
 
-# What a move also needs and this module does not price.
-NOT_PRICED_NEEDS: Final = (
-    "Snapshots, backups and machine images, and the temporary copies a move makes",
-    "Load balancers, NAT gateways, public IP addresses, VPN and Direct Connect",
-    "Data transfer at the target: to the internet, between zones and to other Regions",
-    "Requests: S3 requests, retrieval from archive classes, early deletion and disk requests",
-    "Encryption keys, and copying data that is encrypted with them",
-    "Changes to the data during the move, which are transferred again",
-    "Tools for the move, testing, downtime and people's time",
-    "Software licences and AWS Marketplace subscriptions, which can be tied to an account",
-)
-SAME_REGION_NOT_CHARGED: Final = ("Data transfer between Regions, because the data stays in one",)
+
+class NotIncluded(StrEnum):
+    """What a move can also need, and has no price here."""
+
+    SNAPSHOTS = "snapshots_and_images"  # also backups, and the temporary copies a move makes
+    # Load balancers, NAT gateways, public IP addresses, VPN and Direct Connect.
+    NETWORK = "network_components"
+    # To the internet, between zones and to other Regions.
+    TARGET_TRANSFER = "data_transfer_at_the_target"
+    # S3 and disk requests, retrieval from archive classes and early deletion.
+    REQUESTS = "requests"
+    ENCRYPTION_KEYS = "encryption_keys"  # and copying data that is encrypted with them
+    CHANGES = "changes_during_the_move"  # they are transferred again
+    WORK = "tools_and_downtime"  # also testing and people's time
+    LICENCES = "licences"  # and AWS Marketplace subscriptions, which can be tied to an account
+    # Only in the same Region:
+    ZONE_TRANSFER = "transfer_between_zones"  # when servers or databases copy data directly
+    OBJECT_COPIES = "object_copy_requests"  # S3 requests, for the new account
+    SHARED_SNAPSHOTS = "shared_snapshots"  # and their storage while both exist
+    ENCRYPTION_AGAIN = "encryption_again"  # with a key of the new account, and key requests
+
+
 SAME_REGION_NOT_PRICED: Final = (
-    "Data transfer between zones, when servers or databases copy data directly",
-    "S3 requests for copying objects to the new account",
-    "Snapshots that are shared or copied, and their storage while both exist",
-    "Requests to encryption keys, and encrypting again with a key of the new account",
+    NotIncluded.ZONE_TRANSFER,
+    NotIncluded.OBJECT_COPIES,
+    NotIncluded.SHARED_SNAPSHOTS,
+    NotIncluded.ENCRYPTION_AGAIN,
 )
+NOT_PRICED_NEEDS: Final = tuple(one for one in NotIncluded if one not in SAME_REGION_NOT_PRICED)
+SAME_REGION_NOT_CHARGED: Final = ("Data transfer between Regions, because the data stays in one",)
 
 _CENT = Decimal("0.01")
 _SHARE = Decimal("0.0001")
@@ -301,9 +310,9 @@ class Gaps:
     bill_warnings: tuple[str, ...]
     buckets_without_region: tuple[str, ...]
     buckets_not_measured: int  # in no price and no share. They may simply be empty
-    not_priced_needs: tuple[str, ...]
+    not_priced_needs: tuple[NotIncluded, ...]
     same_region_not_charged: tuple[str, ...]
-    same_region_not_priced: tuple[str, ...]
+    same_region_not_priced: tuple[NotIncluded, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1236,7 +1245,7 @@ def _explained(
         if not _covers(one, service, region):
             continue
         if one.kind.startswith("reserved"):
-            bought[family(one.description)] += (_units(one.description) or 1) * (one.count or 1)
+            bought[family(one.description)] += (size_units(one.description) or 1) * (one.count or 1)
         else:
             replaced = (one.hourly_commitment or 0) / (1 - COMMITMENT_DISCOUNT)
             saved += replaced * COMMITMENT_DISCOUNT * HOURS_PER_MONTH
@@ -1245,7 +1254,7 @@ def _explained(
     for item in items:
         name = types.get(item.id)
         if name and item.today:
-            units[family(name)] += _units(name) or 1
+            units[family(name)] += size_units(name) or 1
             listed[family(name)] += item.today
     for name, count in bought.items():
         if units[name]:

@@ -136,9 +136,11 @@ DOCUMENT: dict[str, Any] = {
 }
 
 
-def price_file(region: str = REGION, m8i: str = "0.3") -> ServicePrices:
+def price_file(
+    region: str = REGION, m8i: str = "0.3", document: dict[str, Any] = DOCUMENT
+) -> ServicePrices:
     """`m8i` is the price of m8i.xlarge."""
-    types = {**DOCUMENT["ec2"], "m8i.xlarge": ec2("4 16 x86_64 yes", m8i)}
+    types = {**document["ec2"], "m8i.xlarge": ec2("4 16 x86_64 yes", m8i)}
     now = datetime.now(UTC)
     offers = ("AWSDataTransfer", "AmazonRDS", "AmazonS3", "AmazonS3GlacierDeepArchive")
     return parse_service_prices(
@@ -153,7 +155,7 @@ def price_file(region: str = REGION, m8i: str = "0.3") -> ServicePrices:
                 "currency": "USD",
                 "columns": {"ec2": list(EC2_COLUMNS), "databases": list(DATABASE_COLUMNS)},
                 "offer_versions": dict.fromkeys((*offers, "SavingsPlans"), "20261201000000"),
-                **DOCUMENT,
+                **document,
                 "ec2": types,
             }
         ),

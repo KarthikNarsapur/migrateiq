@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -12,6 +12,7 @@ import pytest
 
 from aws_cost_helpers import (
     AFTER,
+    BEFORE,
     EC2,
     MONTH,
     NO_BILL,
@@ -46,6 +47,7 @@ from migrateiq.core.service_prices import (
 )
 
 D = Decimal
+NOW = inventory().collected_at
 
 
 def costs(cost: Cost = NO_BILL, prices: Mapping[str, ServicePrices] = PRICES, **parts: Any) -> Any:
@@ -145,9 +147,15 @@ def test_a_part_time_database_gets_the_hours_that_its_cpu_data_show() -> None:
     assert not found.hours_unclear
     assert sum(u.amount for u in result.unmatched) == D(288)
     assert costs(cost, databases=(database(cpu=None),)).databases[0].compute.hours_unclear
-    # Two that always run and too few hours for both: one is new, and nobody knows which.
-    both = costs(cost, databases=(database(), database("b"))).databases
-    assert all(one.compute.hours_unclear for one in both)
+    # Two that always run and too few hours for both: one is new. Each gets less than it costs.
+    both = [one.compute for one in costs(cost, databases=(database(), database("b"))).databases]
+    assert [(one.hours, one.steady, one.hours_unclear) for one in both] == [
+        (D(540), True, False)
+    ] * 2
+    # Of two engines, the new one can have another discount.
+    cost = bill(line("InstanceUsage:db.m5.xlarge", "468", 1080, RDS))
+    both = costs(cost, databases=(database(), database("b", engine="postgres"))).databases
+    assert all(one.compute.hours_unclear and not one.compute.steady for one in both)
 
 
 def test_a_database_cluster_has_the_cpu_data_of_its_instances() -> None:
@@ -431,6 +439,41 @@ def test_without_a_bill_list_prices_are_used_and_marked() -> None:
     assert result.databases[0].storage == D(13)
     # 2,000 GiB: 1,000 at 0.025 and 1,000 at 0.02, shared by size.
     assert result.buckets == ((D("11.25"),), (D("33.75"),))
+
+
+@pytest.mark.parametrize(
+    ("launched", "hours", "share"),
+    [
+        (BEFORE, 336, D(1)),
+        (BEFORE, 168, D("0.5")),
+        # 12 days before the file. Other CPU hours than that: it was off for some time.
+        (AFTER, 288, D(1)),
+        (AFTER, 168, D("0.5")),
+        (AFTER, 336, D(1)),
+        (AFTER, 300, D(300) / 336),
+        # Started this morning. 140 hours are office hours.
+        (NOW - timedelta(hours=3), 140, D(140) / 336),
+        # New for less than a week: nobody knows yet.
+        (NOW - timedelta(hours=100), 100, None),
+        (BEFORE, None, None),
+    ],
+)
+def test_without_a_bill_the_cpu_data_show_how_much_a_server_runs(
+    launched: datetime, hours: int | None, share: Decimal | None
+) -> None:
+    usage = None if hours is None else cpu(hours=hours)
+    [found] = costs(servers=(server(launched_at=launched, cpu=usage),)).servers
+    assert found.hours == D(730) * (1 if share is None else share)
+    assert found.total == found.hours / 5
+    assert (found.steady, found.hours_unclear) == (share == 1, share is None)
+
+
+def test_without_a_bill_the_cpu_data_show_how_much_a_database_runs() -> None:
+    databases = (database("a"), database("b", cpu=cpu(hours=168)), database("c", cpu=None))
+    found = [one.compute for one in costs(databases=databases).databases]
+    assert [one.total for one in found] == [D(292), D(146), D(292)]
+    assert [one.steady for one in found] == [True, False, False]
+    assert [one.hours_unclear for one in found] == [False, False, True]
 
 
 @pytest.mark.parametrize(
