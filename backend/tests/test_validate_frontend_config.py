@@ -55,11 +55,15 @@ def test_the_dev_output_never_emits_null() -> None:
     outputs = (SCRIPT.parents[1] / "infra" / "envs" / "dev" / "outputs.tf").read_text("utf-8")
     start = outputs.index('output "frontend_build_env"')
     block = outputs[start : outputs.index("\n}\n", start)]
-    value = block[block.index("value = {") :]
+    value = block[block.index("value = merge({") :]
     assert "null" not in value
     assert "one(" not in value
-    keys = {line.split("=")[0].strip() for line in value.splitlines()[1:] if "=" in line}
-    assert keys == mod.KEYS
+    always, optional = value.split("length(module.api) == 0 ? {} : {")
+    keys = [
+        {line.split("=")[0].strip() for line in part.splitlines()[1:] if " = " in line}
+        for part in (always, optional)
+    ]
+    assert keys == [mod.KEYS, mod.OPTIONAL_KEYS]
 
 
 @pytest.mark.parametrize(

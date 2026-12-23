@@ -25,7 +25,7 @@ _CONFIG = Config(
     s3={"addressing_style": "virtual"},
 )
 
-# Same timeouts, but the S3-specific signing and addressing options do not apply to SQS.
+# Same timeouts, but the S3-specific signing and addressing options do not apply to SQS and STS.
 _SQS_CONFIG = Config(
     connect_timeout=2, read_timeout=5, retries={"max_attempts": 2, "mode": "standard"}
 )
@@ -45,6 +45,17 @@ def sqs_client(settings: Settings) -> Any:
     if "sqs" not in _cache:
         _cache["sqs"] = boto3.client("sqs", config=_SQS_CONFIG)
     return _cache["sqs"]
+
+
+def sts_client(settings: Settings) -> Any:
+    """AWS's sign-in service in our own Region, not the shared one in us-east-1."""
+    del settings  # the role is passed per call
+    if "sts" not in _cache:
+        region = boto3.session.Session().region_name
+        _cache["sts"] = boto3.client(
+            "sts", endpoint_url=f"https://sts.{region}.amazonaws.com", config=_SQS_CONFIG
+        )
+    return _cache["sts"]
 
 
 def dynamodb_table(settings: Settings) -> Any:

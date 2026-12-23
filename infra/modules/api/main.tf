@@ -1,8 +1,9 @@
 # API module: REST API with a Cognito ID-token authorizer, WAF, the Lambda
-# functions behind it (one least-privilege role each) and the work queue with
-# its worker.
+# functions behind it (one least-privilege role each), the work queue with its
+# worker, and the functions that read connected customer accounts.
 #
-# Files: api.tf (API Gateway), waf.tf, lambda.tf, iam.tf, queue.tf, logs.tf.
+# Files: api.tf (API Gateway), waf.tf, lambda.tf, iam.tf, queue.tf, reader.tf,
+# logs.tf.
 #
 # Hard rules for this module (CLAUDE.md and infra/bootstrap):
 # - Every aws_iam_role sets permissions_boundary (rule 3). The pipeline can
@@ -83,14 +84,15 @@ locals {
       api         = true
       queue       = false
     }
-    # The customer's connected AWS accounts: create, list, delete. One function for
-    # the three routes, because each function costs two alarms a month.
+    # The customer's connected AWS accounts: create, list, delete, and ask for a
+    # test or a reading (reader.tf does those). One function for the five routes,
+    # because each function costs two alarms a month.
     connections = {
       handler     = "migrateiq.handlers.connections.handler"
       memory_size = 1769
       timeout     = 10
       api         = true
-      queue       = false
+      queue       = true
     }
     assessment_worker = {
       handler     = "migrateiq.handlers.assessment_worker.handler"

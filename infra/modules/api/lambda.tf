@@ -1,4 +1,4 @@
-# The eight functions. Code comes from S3 (the packaging workflow, T2-4, builds
+# The functions that have a role of their own (reader.tf has the other two). Code comes from S3 (the packaging workflow, T2-4, builds
 # the zip and uploads it); environment variables carry configuration only.
 #
 # Not set, and why:
@@ -28,6 +28,12 @@ locals {
     RETENTION_DAYS          = tostring(var.retention_days)
     PENDING_MAX_AGE_MINUTES = tostring(var.pending_max_age_minutes)
     QUEUE_MAX_RECEIVES      = tostring(var.queue_max_receive_count)
+  }
+
+  # Only for the function that asks for tests and readings.
+  account_queue_environment = {
+    READS_QUEUE_URL = aws_sqs_queue.account["reads"].url
+    TESTS_QUEUE_URL = aws_sqs_queue.account["tests"].url
   }
 }
 
@@ -64,6 +70,7 @@ resource "aws_lambda_function" "function" {
     variables = merge(
       local.base_environment,
       { for name, value in local.queue_environment : name => value if each.value.queue },
+      { for name, value in local.account_queue_environment : name => value if each.key == "connections" },
     )
   }
 

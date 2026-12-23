@@ -59,11 +59,12 @@ def parse_json_body(event: object) -> dict[str, Any]:
     return parsed
 
 
-def request_method(event: object, choices: frozenset[str]) -> str:
-    """The HTTP method, exactly one of those that the function serves."""
-    value = event.get("httpMethod") if isinstance(event, Mapping) else None
-    if not isinstance(value, str) or value not in choices:
-        raise ValidationError("invalid_method")
+def request_route(event: object, choices: frozenset[str]) -> str:
+    """Method and path template, such as "GET /connections": one that the function serves."""
+    given = event if isinstance(event, Mapping) else {}
+    value = f"{given.get('httpMethod')} {given.get('resource')}"
+    if value not in choices:
+        raise ValidationError("invalid_route")
     return value
 
 

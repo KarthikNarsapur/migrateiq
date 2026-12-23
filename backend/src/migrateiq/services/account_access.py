@@ -70,6 +70,7 @@ class AccessProblem(StrEnum):
     TRY_AGAIN = "try_again"
     TOO_LARGE = "account_too_large"
     NOT_READ = "account_not_read"
+    CONNECTION_GONE = "connection_gone"
 
 
 class AccessError(Exception):

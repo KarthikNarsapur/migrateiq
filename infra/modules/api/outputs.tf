@@ -45,7 +45,7 @@ output "queue_kms_key_arn" {
 
 output "function_names" {
   description = "Function names by key, for the deploy workflow."
-  value       = local.function_names
+  value       = merge(local.function_names, local.account_function_names)
 }
 
 output "function_role_arns" {
@@ -60,5 +60,5 @@ output "access_log_group_name" {
 
 output "function_log_group_names" {
   description = "Function log group names by function key, so metric filters depend on the groups."
-  value       = { for k, g in aws_cloudwatch_log_group.function : k => g.name }
+  value       = { for k, g in merge(aws_cloudwatch_log_group.function, aws_cloudwatch_log_group.account) : k => g.name }
 }

@@ -41,7 +41,7 @@ VIOLATION_EVENT = "tenant_isolation_violation"
 # The only attributes replace_attribute_if may change. Extend it only by editing this file: the
 # method compares and sets a value without a status change, so it must not reach anything that
 # decides access, location, retention or state.
-REPLACEABLE_ATTRIBUTES = frozenset({"requeued_at", "move"})
+REPLACEABLE_ATTRIBUTES = frozenset({"requeued_at", "move", "reading_started_at"})
 
 _RESERVED_ATTRIBUTES = frozenset({PK_ATTRIBUTE.lower(), SK_ATTRIBUTE.lower()})
 # Names a transition may set: lower snake case. Status values: upper snake case.

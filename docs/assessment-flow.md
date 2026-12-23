@@ -14,7 +14,8 @@ open. The code is in `backend/src/migrateiq/handlers/`, `services/`, `core/` and
 | `assessment_list` | `GET /assessments` | Return the tenant's assessments of the last 7 days (see Listing recent assessments). |
 | `report_url` | `GET /assessments/{assessment_id}/report/{pdf\|csv}` | Return a 5 minute pre-signed GET for the PDF or CSV report (see `docs/reports.md`). |
 | `assessment_delete` | `DELETE /assessments/{assessment_id}` | Delete the assessment's item and the objects it names (see Deleting an assessment). |
-| `connections` | `POST /connections`, `GET /connections`, `DELETE /connections/{connection_id}` | The records of connected AWS accounts (see `docs/aws-connect-design.md`). |
+| `connections` | `POST /connections`, `GET /connections`, `DELETE /connections/{connection_id}`, `POST /connections/{connection_id}/test`, `POST /connections/{connection_id}/assessments` | The records of connected AWS accounts, and the requests to test one or to read the account (see `docs/aws-connect-design.md`). |
+| `account_reader` | Two SQS event source mappings | Test a connection, or read a connected account and store the inventory as if it was uploaded. |
 
 All the API handlers take the tenant only from the Cognito **ID token** claim `custom:tenant_id` through
 `common.auth`. Access tokens do not carry custom attributes, so the API Gateway authorizer must be
@@ -33,6 +34,19 @@ concurrent call that loses the race gets `False` and answers from whatever is st
 PROCESSING state, so two overlapping calls may both do the work. Only one result counts.
 
 Clients see `PENDING` for `UPLOAD_PENDING`.
+
+An assessment of a connected AWS account starts one step earlier:
+
+```
+READING --inventory written--------------------------> UPLOAD_PENDING
+READING --access refused, too large, not read--------> FAILED     (fixed code, `AccessProblem`)
+READING --60 minutes, counted again from the start---> EXPIRED
+```
+
+While it is `READING`, start and get answer 202 `READING` without a call to S3 (start keeps a move that comes with
+it), and deleting answers 409. Its
+`UPLOAD_PENDING` lasts 24 hours from the moment the file was written (`read_at`), because nobody has to wait at the
+page.
 
 ## Upload
 
@@ -339,6 +353,7 @@ body, path or query parameter, so nothing in the request can widen the window or
 - **Fields.** Exactly these five, from an allowlist: no cost figures, keys, tenant or error detail.
   `file_name` is the name the customer gave the upload; clients must render it as text.
   `servers_total` is null unless the assessment is `COMPLETED` and the count is stored.
+  `connected` is true when the assessment was read through a connected AWS account; `file_name` is then its label.
 - **Status.** The words the other endpoints use: `PENDING` (stored as `UPLOAD_PENDING`), `QUEUED`,
   `COMPLETED`, `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`. `COMPLETED` does not promise a result:
   `assessment_get` still applies rule 13 and retention and may answer 503 or 410.
@@ -371,7 +386,8 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 | `assessment_list` | `Query` on the table (no index) | none | none | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
 | `report_url` | `GetItem` | none | `s3:GetObject` on `results/*` (signs the download, `HeadObject`) | `Decrypt` |
 | `assessment_delete` | `GetItem`, `DeleteItem` | `s3:DeleteObject` on `incoming/*` | `s3:DeleteObject` on `results/*` | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
-| `connections` | `PutItem`, `Query`, `GetItem`, `DeleteItem` on the table | none | none | `Decrypt`, `DescribeKey`, `GenerateDataKey` on the table key only (through DynamoDB) |
+| `connections` | `PutItem`, `Query`, `GetItem`, `UpdateItem`, `DeleteItem` on the table | none | none | `Decrypt`, `DescribeKey`, `GenerateDataKey` on the table key (through DynamoDB); `Decrypt`, `GenerateDataKey` on the queue key (through SQS) |
+| `account_reader` (both functions) | `GetItem`, `UpdateItem` | `s3:PutObject` on `incoming/*`, no read | none | `infra/bootstrap/account_reader_role.tf` |
 
 The permissions boundary allows `s3:DeleteObject` on exactly these two prefixes
 (`DeleteAssessmentObjects` in `infra/bootstrap/boundary.tf`).
@@ -502,7 +518,8 @@ Statuses: `UPLOAD_PENDING`, `QUEUED`, then one of `COMPLETED`, `REJECTED`, `INVA
 scan tag for the object is missing at that point, and consumes the message.
 
 Message (JSON, at most 1,024 bytes, exact fields, no duplicates):
-`{"v":1,"kind":"process"|"expire","tenant_id":"<validated tenant>","assessment_id":"<uuid>"}`.
+`{"v":1,"kind":"process"|"expire","tenant_id":"<validated tenant>","assessment_id":"<uuid>"}`. The two queues of `account_reader` carry `"read"` with an
+`assessment_id` and `"test"` with a `connection_id`; each worker refuses the kinds of the other.
 Malformed messages are logged with a fixed reason and dropped. `expire` messages are sent by
 `upload_url` (delay up to 15 minutes) and re-send themselves until the assessment is old enough
 or finished; no cross-tenant listing is needed.

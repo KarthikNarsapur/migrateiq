@@ -5,15 +5,15 @@ the heavy work is left to the worker (services/processing.py). That keeps the AP
 however large the workbook is.
 
 1. The stored assessment must exist for this tenant, the body must be the one for its stored file
-   type (400 otherwise), and it must be UPLOAD_PENDING (or already QUEUED or finished, in which
-   case the stored state is returned and no work is queued twice).
+   type (400 otherwise), and it must be READING or UPLOAD_PENDING (or already QUEUED or finished,
+   in which case the stored state is returned and no work is queued twice).
 2. For a server list, the chosen Region's prices must be available. If they are not, the answer is
    a 503 and nothing is queued, because the work could not produce a presentable result (CLAUDE.md
    rule 13). An AWS account assessment has a result without prices as well.
 3. A move is stored before the scan result is known, because the client may ask again without it,
-   such as after a page reload. It replaces an earlier one only while the assessment is
-   UPLOAD_PENDING and nobody else changed it since it was read. A call without a move leaves what
-   is stored.
+   such as after a page reload. It replaces an earlier one only while the assessment is READING
+   or UPLOAD_PENDING and nobody else changed it since it was read. A call without a move leaves
+   what is stored. For a connected account that is still READING this is all that a start does.
 4. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
    any value but the exact clean one is rejected. The worker re-checks this on the exact
    version before it reads a byte.
@@ -116,7 +116,7 @@ def start_assessment(
         return outcome_from_item(item)
     if status == AssessmentStatus.QUEUED:
         return _already_queued(tenant, assessment_id, item, repo, queue, logger)
-    if status != AssessmentStatus.UPLOAD_PENDING:
+    if status not in (AssessmentStatus.READING, AssessmentStatus.UPLOAD_PENDING):
         raise InternalError("unknown_assessment_status")
 
     key = item.get("upload_key")
@@ -144,12 +144,14 @@ def start_assessment(
         old, move = item.get(MOVE_ATTRIBUTE), request.stored()
         if move != old and not repo.replace_attribute_if(
             sk,
-            status=AssessmentStatus.UPLOAD_PENDING.value,
+            status=str(status),
             attribute=MOVE_ATTRIBUTE,
             expected=old,
             new=move,
         ):
             return _stored_outcome(repo, sk)  # another call was first
+    if status == AssessmentStatus.READING:
+        return outcome_from_item(item)  # there is no file yet, so S3 is not asked
     deadline.check()
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)

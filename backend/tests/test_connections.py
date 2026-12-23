@@ -23,6 +23,7 @@ FIELDS = {
     "status",
     "created_at",
     "tested_at",
+    "problem",
 }
 
 
@@ -38,12 +39,14 @@ def call(
     *,
     tenant: str | None = "tenant-a",
     connection_id: str | None = None,
+    action: str = "",
     arn: str = f"arn:aws:lambda:ap-south-1:{OWN_ACCOUNT}:function:migrateiq-test",
     **kwargs: Any,
 ) -> dict[str, Any]:
     path = None if connection_id is None else {"connection_id": connection_id}
     event = api_event(body=body, tenant=tenant, path=path, **kwargs)
     event["httpMethod"] = method
+    event["resource"] = "/connections" + ("/{connection_id}" if connection_id else "") + action
     context = FakeContext(10_000)
     context.invoked_function_arn = arn  # type: ignore[attr-defined]
     return connections.handler(event, context)

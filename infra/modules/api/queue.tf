@@ -96,13 +96,13 @@ resource "aws_sqs_queue" "dlq" {
   depends_on = [aws_kms_alias.queue]
 }
 
-# Only the work queue may use this queue as its dead-letter queue.
+# Only the queues of this module may use this queue as their dead-letter queue.
 resource "aws_sqs_queue_redrive_allow_policy" "dlq" {
   queue_url = aws_sqs_queue.dlq.url
 
   redrive_allow_policy = jsonencode({
     redrivePermission = "byQueue"
-    sourceQueueArns   = [aws_sqs_queue.work.arn]
+    sourceQueueArns   = concat([aws_sqs_queue.work.arn], values(aws_sqs_queue.account)[*].arn)
   })
 }
 

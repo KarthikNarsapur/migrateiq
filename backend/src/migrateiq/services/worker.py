@@ -38,7 +38,7 @@ def handle_message(
     if message.kind == KIND_PROCESS:
         process_assessment(
             tenant=message.tenant,
-            assessment_id=message.assessment_id,
+            assessment_id=message.record_id,
             repo=repo,
             s3=s3,
             settings=settings,
@@ -50,7 +50,7 @@ def handle_message(
     elif message.kind == KIND_EXPIRE:
         expire_if_stale(
             tenant=message.tenant,
-            assessment_id=message.assessment_id,
+            assessment_id=message.record_id,
             repo=repo,
             queue=queue,
             settings=settings,
@@ -64,7 +64,7 @@ def give_up(
     """Last delivery failed: end a still-queued assessment as FAILED. Expiry checks just stop."""
     if message.kind != KIND_PROCESS:
         return
-    sk = assessment_sk(message.assessment_id)
+    sk = assessment_sk(message.record_id)
     item = repo.get_item(sk)
     if item is None or item.get(STATUS_ATTRIBUTE) in TERMINAL:
         return

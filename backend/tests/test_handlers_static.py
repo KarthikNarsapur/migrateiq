@@ -9,6 +9,7 @@ violating snippets so that it cannot quietly stop working.
 from __future__ import annotations
 
 import ast
+import re
 import textwrap
 from pathlib import Path
 
@@ -43,7 +44,7 @@ FORBIDDEN_DIRECT_IMPORTS = {"boto3", "botocore"}
 # listed by name, not by pattern, so a new handler cannot opt out by accident. Every one of them
 # must read its records and tenant only through common.queue_message, which validates the tenant
 # with the same rules as the JWT claim; all the other handler rules above still apply to them.
-QUEUE_HANDLERS = {"assessment_worker.py"}
+QUEUE_HANDLERS = {"account_reader.py", "assessment_worker.py"}
 # Cognito trigger handlers run inside sign-in, before any token exists, so there are no authorizer
 # claims to read: they produce the claim instead. Listed by name for the same reason. They read the
 # trigger event only through common.cognito_trigger (which validates it and the tenant with the
@@ -287,7 +288,8 @@ def test_queue_handlers_are_not_wired_as_api_routes() -> None:
         for handler_file in QUEUE_HANDLERS:
             module = handler_file.removesuffix(".py")
             for block in text.split("\nresource "):
-                if module in block and any(marker in block for marker in api_markers):
+                named = re.search(rf"\b{module}\b", block)  # not account_reader_role
+                if named and any(marker in block for marker in api_markers):
                     offenders.append(f"{tf.name}: {module}")
     assert offenders == []
 

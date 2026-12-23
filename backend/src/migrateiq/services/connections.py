@@ -1,4 +1,6 @@
-"""The customer's connected AWS accounts: create, list and delete the records.
+"""The customer's connected AWS accounts: create, list and delete the records, and ask for a test
+or a reading. Other functions do the test and the reading (services/account_reading.py), because
+only they may sign in to a customer's account.
 
 A record holds the account ID, a label and the external ID. We make the external ID here, never
 the customer: the customer's role trusts us only with that value, so nobody can point us at an
@@ -23,13 +25,37 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from migrateiq.common.errors import ConflictError, InternalError, NotFoundError, ValidationError
+from migrateiq.common.auth import TenantContext
+from migrateiq.common.errors import (
+    ConflictError,
+    InternalError,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationError,
+)
+from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import MAX_QUERY_LIMIT, STATUS_ATTRIBUTE, TenantRepository
-from migrateiq.services.models import COMPLETED_AT_FORMAT, utc_now
+from migrateiq.services.limits import take_slot
+from migrateiq.services.models import (
+    COMPLETED_AT_FORMAT,
+    CONNECTION_ATTRIBUTE,
+    JSON_TYPE,
+    AssessmentStatus,
+    assessment_sk,
+    upload_prefix,
+    utc_now,
+)
+from migrateiq.services.processing import retention_attributes
+from migrateiq.services.work_queue import MAX_DELAY_SECONDS, AccountQueues, WorkQueue
 
 MAX_CONNECTIONS = 10
 MAX_LABEL_LENGTH = 64
+TESTS_PER_HOUR = 10
+READINGS_PER_DAY = 5
 UNTESTED = "UNTESTED"
+TESTING = "TESTING"
+CONNECTED = "CONNECTED"
+REFUSED = "REFUSED"
 
 _PREFIX = "CONNECTION#"
 _FIELDS = frozenset({"account_id", "label"})
@@ -64,7 +90,7 @@ def validate_connection_request(body: Mapping[str, object]) -> ConnectionRequest
     return ConnectionRequest(account_id, _label(body["label"]))
 
 
-def _connection_sk(connection_id: str) -> str:
+def connection_sk(connection_id: str) -> str:
     return f"{_PREFIX}{connection_id}"
 
 
@@ -84,6 +110,8 @@ def _public(connection_id: str, item: Mapping[str, Any]) -> dict[str, Any]:
         "status": item[STATUS_ATTRIBUTE],
         "created_at": item["created_at"],
         "tested_at": item.get("tested_at"),
+        # Of the last test, so nothing is said about it while a new one runs.
+        "problem": None if item[STATUS_ATTRIBUTE] == TESTING else item.get("problem"),
     }
 
 
@@ -105,8 +133,85 @@ def create_connection(
         "label": request.label,
         "created_at": utc_now().strftime(COMPLETED_AT_FORMAT),
     }
-    repo.put_item(_connection_sk(connection_id), item)
+    repo.put_item(connection_sk(connection_id), item)
     return _public(connection_id, item)
+
+
+def _existing(repo: TenantRepository, connection_id: str) -> dict[str, Any]:
+    item = repo.get_item(connection_sk(connection_id))
+    if item is None:
+        raise NotFoundError("connection_not_found")
+    return item
+
+
+def request_test(
+    *,
+    tenant: TenantContext,
+    connection_id: str,
+    repo: TenantRepository,
+    queues: AccountQueues,
+    logger: Any,
+) -> dict[str, Any]:
+    """Queue a test. A repeat while one is running queues another, in case the first was lost."""
+    sk = connection_sk(connection_id)
+    item = _existing(repo, connection_id)
+    slot = take_slot(repo, "TEST", limit=TESTS_PER_HOUR, window_seconds=3600)
+    before = item[STATUS_ATTRIBUTE]
+    if before != TESTING and not repo.transition_status(sk, expected=before, new=TESTING):
+        raise ConflictError("connection_changed")
+    try:
+        queues.send_test(tenant, connection_id)
+    except Exception as error:
+        if before != TESTING:
+            repo.transition_status(sk, expected=TESTING, new=before)
+        repo.delete_item(slot)
+        logger.error("queue_send_failed", error_type=type(error).__name__)
+        raise ServiceUnavailableError("queue_unavailable") from None
+    return _public(connection_id, {**item, STATUS_ATTRIBUTE: TESTING})
+
+
+def request_reading(
+    *,
+    tenant: TenantContext,
+    connection_id: str,
+    repo: TenantRepository,
+    queues: AccountQueues,
+    work_queue: WorkQueue,
+    settings: Settings,
+    logger: Any,
+) -> dict[str, Any]:
+    """Create the assessment and queue the reading of the account."""
+    item = _existing(repo, connection_id)
+    if item[STATUS_ATTRIBUTE] != CONNECTED:
+        raise ConflictError("connection_not_connected")
+    slot = take_slot(repo, "READ", limit=READINGS_PER_DAY, window_seconds=86_400)
+    assessment_id = str(uuid.uuid4())
+    sk = assessment_sk(assessment_id)
+    repo.put_item(
+        sk,
+        {
+            STATUS_ATTRIBUTE: AssessmentStatus.READING.value,
+            CONNECTION_ATTRIBUTE: connection_id,
+            "file_name": item["label"],  # what the history shows
+            "content_type": JSON_TYPE,
+            "upload_key": f"{upload_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}",
+            "created_at": utc_now().strftime(COMPLETED_AT_FORMAT),
+            **retention_attributes(settings),
+        },
+    )
+    try:
+        queues.send_read(tenant, assessment_id)
+    except Exception as error:
+        repo.delete_item(sk)
+        repo.delete_item(slot)
+        logger.error("queue_send_failed", error_type=type(error).__name__)
+        raise ServiceUnavailableError("queue_unavailable") from None
+    try:
+        first_check = min(settings.pending_max_age_minutes * 60, MAX_DELAY_SECONDS)
+        work_queue.send_expiry_check(tenant, assessment_id, first_check)
+    except Exception as error:  # noqa: BLE001 - as for an upload, the item's TTL still removes it
+        logger.error("expiry_check_not_queued", error_type=type(error).__name__)
+    return {"assessment_id": assessment_id, "status": AssessmentStatus.READING.value}
 
 
 def list_connections(repo: TenantRepository) -> dict[str, Any]:
@@ -116,8 +221,6 @@ def list_connections(repo: TenantRepository) -> dict[str, Any]:
 
 
 def delete_connection(*, connection_id: str, repo: TenantRepository) -> dict[str, Any]:
-    sk = _connection_sk(connection_id)
-    if repo.get_item(sk) is None:
-        raise NotFoundError("connection_not_found")
-    repo.delete_item(sk)
+    _existing(repo, connection_id)
+    repo.delete_item(connection_sk(connection_id))
     return {"connection_id": connection_id, "deleted": True}

@@ -51,7 +51,7 @@ variable "function_log_group_names" {
 }
 
 variable "enable_log_metric_filters" {
-  description = "Create the CloudWatch Logs metric filters (tenant isolation violations, object version unavailable, assessment rejections, price snapshot expiring and refused, API 429 responses) and their alarms. They need logs:PutMetricFilter and logs:DescribeMetricFilters on the dev log groups in the apply role."
+  description = "Create the CloudWatch Logs metric filters (tenant isolation violations, object version unavailable, assessment rejections, refused sign-ins to connected accounts, price snapshot expiring and refused, API 429 responses) and their alarms. They need logs:PutMetricFilter and logs:DescribeMetricFilters on the dev log groups in the apply role."
   type        = bool
   default     = true
 }

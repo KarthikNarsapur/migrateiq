@@ -141,6 +141,10 @@ def api_env(table: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
     sqs = boto3.client("sqs", region_name="ap-south-1")
     queue_url = sqs.create_queue(QueueName=QUEUE_NAME)["QueueUrl"]
     monkeypatch.setenv("QUEUE_URL", queue_url)
+    reads_queue_url = sqs.create_queue(QueueName="migrateiq-test-account-reads")["QueueUrl"]
+    tests_queue_url = sqs.create_queue(QueueName="migrateiq-test-connection-tests")["QueueUrl"]
+    monkeypatch.setenv("READS_QUEUE_URL", reads_queue_url)
+    monkeypatch.setenv("TESTS_QUEUE_URL", tests_queue_url)
     settings = load_settings()
     s3 = aws.s3_client(settings)
     location = {"LocationConstraint": "ap-south-1"}
@@ -154,5 +158,7 @@ def api_env(table: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
         calls=S3Calls(s3),
         sqs=sqs,
         queue_url=queue_url,
+        reads_queue_url=reads_queue_url,
+        tests_queue_url=tests_queue_url,
     )
     aws.clear_caches()

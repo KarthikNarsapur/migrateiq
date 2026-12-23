@@ -17,6 +17,7 @@ from migrateiq.common.deadline import Deadline
 from migrateiq.common.errors import AppError, ServiceUnavailableError
 from migrateiq.common.logging import bind_request_context, get_logger
 from migrateiq.common.queue_message import (
+    WORK_KINDS,
     IncomingRecord,
     MalformedMessageError,
     decode_message,
@@ -42,11 +43,11 @@ def _is_transient_pricing(error: Exception) -> bool:
 def _process(record: IncomingRecord, settings: Settings, correlation_id: str, context: Any) -> bool:
     """True when the record is finished (done, dropped or given up); False to redeliver it."""
     try:
-        message = decode_message(record.body)
+        message = decode_message(record.body, WORK_KINDS)
     except MalformedMessageError as error:
         logger.error("queue_message_rejected", reason=error.reason)
         return True
-    logger.append_keys(tenant_id=message.tenant.tenant_id, assessment_id=message.assessment_id)
+    logger.append_keys(tenant_id=message.tenant.tenant_id, assessment_id=message.record_id)
     repo = TenantRepository(
         aws.dynamodb_table(settings),
         message.tenant,

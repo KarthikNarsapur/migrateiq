@@ -44,7 +44,9 @@ flowchart LR
     L6["Lambda assessment_list"]
     L7["Lambda connections"]
     W["Lambda assessment_worker"]
+    L8["Lambda account_reader,<br/>connection_test"]
     Q["SQS work queue (KMS)"]
+    AQ["SQS account-reads,<br/>connection-tests (KMS)"]
     DLQ["SQS dead-letter queue (KMS)"]
   end
 
@@ -55,6 +57,10 @@ flowchart LR
     S3L["S3 access-log bucket (SSE-S3)"]
     DDB["DynamoDB single table<br/>pk = TENANT#&lt;id&gt; (KMS, PITR)"]
     KMS["KMS CMKs: data, db, queue,<br/>web, alarms, tfstate"]
+  end
+
+  subgraph TB8["TB8 Customer's own AWS account"]
+    CR["Role MigrateIQReadOnly<br/>13 read calls, our external ID required"]
   end
 
   subgraph TB4["TB4 AWS managed security services"]
@@ -97,15 +103,21 @@ flowchart LR
   L5 -- "delete only" --> S3R
   L6 -- "query only" --> DDB
   L7 -- "connection records" --> DDB
+  L7 --> AQ & Q
+  AQ --> L8
+  AQ -- "maxReceiveCount 3" --> DLQ
+  L8 -- "AssumeRole, 15 min" --> CR
+  L8 -- "write only" --> S3U
+  L8 --> DDB
   U -- "pre-signed GET (5 min)" --> S3R
-  L1 & L2 & L3 & L4 & L5 & L6 & L7 & W --> CW
+  L1 & L2 & L3 & L4 & L5 & L6 & L7 & L8 & W --> CW
   CW --> SNS -- email --> OPS["Operator (human)"]
   S3U & S3R & S3W --> S3L
   GH --> PLAN & APPLY --> STATE
   classDef off stroke-dasharray: 5 5,color:#666
   class CF,WAFW,S3W off
   GH -- "package, sha256 checked" --> S3A
-  S3A --> L1 & L2 & L3 & L4 & L5 & L6 & L7 & W & PTG
+  S3A --> L1 & L2 & L3 & L4 & L5 & L6 & L7 & L8 & W & PTG
   GH -- "publish job, no AWS credentials" --> CFP
 ```
 
@@ -126,7 +138,7 @@ Where each component is defined:
 | API Gateway, authorizer, validators, stage, usage plan (off) | `infra/modules/api/api.tf` |
 | Uploads bucket CORS (the app origin only) | `infra/envs/dev/main.tf` |
 | WAF for the API | `infra/modules/api/waf.tf` |
-| Lambda functions | `infra/modules/api/lambda.tf` |
+| Lambda functions | `infra/modules/api/lambda.tf`, `infra/modules/api/reader.tf` |
 | One IAM role per function | `infra/modules/api/iam.tf` |
 | SQS work queue, DLQ, queue key, event source mapping (on by default) | `infra/modules/api/queue.tf` |
 | Log groups | `infra/modules/api/logs.tf` |
@@ -162,6 +174,7 @@ without those values creates no API; the dev pipeline always supplies them.
 | TB4 into TB3 | GuardDuty to uploads bucket | The scan-result tag | Only the scan role may set `GuardDutyMalwareScanStatus` (bucket policy `OnlyGuardDutyCanTagScanStatus`, `DenyScanTagOnUpload`); the role is created by a person and is outside the pipeline's reach | `infra/bootstrap/scan_role.tf::aws_iam_role.scan`, `infra/modules/scan/main.tf::aws_guardduty_malware_protection_plan.uploads` |
 | TB4 to human | Alarm topic to operator | Alarm notifications | KMS-encrypted topic, TLS-only topic policy, publish only from this account's `migrateiq-dev-*` alarms; email subscription needs a human confirmation | `infra/modules/alarms/main.tf::aws_sns_topic.alarms` |
 | TB5 to account | GitHub Actions to AWS | Terraform plan and apply; the Lambda package upload | OIDC with exact `sub` (repository id and owner id) and `aud`; plan role read only for `pull_request`; apply role only from `refs/heads/main`; apply role explicitly denied changes to its own role, the boundary, the state key and the state buckets. The `deploy` job is the only job with `id-token: write` and runs no npm or Cloudflare call; it checks the build output's SHA-256 before assuming the role. No GitHub environment in the trust (accepted for dev, G-IAM-2). | `infra/bootstrap/github_oidc.tf::aws_iam_role.apply`, `infra/bootstrap/github_oidc.tf::aws_iam_role.plan`, `.github/workflows/deploy-dev.yml` |
+| TB2 to TB8 | Reader functions to a customer's AWS account | Temporary credentials of the customer's role, 13 read calls | Server-made external ID per connection, tried without and with a wrong one before every use; own account denied; session policy with the same 13 calls; collector runs in a process of its own | `backend/src/migrateiq/services/account_access.py`, `backend/src/migrateiq/services/account_reading.py`, `infra/bootstrap/account_reader_role.tf` |
 | TB5 to TB6 | GitHub Actions to Cloudflare | The static bundle and the Pages project | A separate `publish-web` job holds the Cloudflare token and no AWS credentials; it verifies two hashes and the site layout before running wrangler. The token is a stored secret (G-HOST-3). | `.github/workflows/deploy-dev.yml`, `backend/tests/test_infra_deploy_static.py::test_only_id_token_free_jobs_hold_the_cloudflare_token_and_only_publish_runs_wrangler` |
 | TB1 to TB2 (sign-up) | Cognito to the trigger Lambda | The sign-in event; the function returns the tenant claim | Only Cognito from this pool may invoke the function; it reads only the stored attribute and the user's `sub`, never the email, user name or client metadata; a malformed event raises so no token is issued. | `infra/modules/auth/pre_token.tf::aws_lambda_permission.pre_token`, `backend/src/migrateiq/common/cognito_trigger.py`, `backend/tests/test_pre_token_generation.py::test_client_metadata_never_selects_the_tenant` |
 | Human to account | Administrator to bootstrap stack | Bootstrap applies | A person runs `infra/bootstrap/apply.sh` with a named profile; it refuses destroy or replace and uncommitted changes | `infra/bootstrap/apply.sh`, `backend/tests/test_apply_script.py` |
@@ -255,6 +268,11 @@ Notes on the flow:
   (`infra/modules/api/queue.tf::aws_lambda_event_source_mapping.worker`); a clean upload completing on
   dev showed the worker consuming the queue (`docs/ftr/evidence/e2e-dev-2026-12-21.md`); a message reaching the DLQ is
   not yet observed (G-PEND-4).
+- A connected AWS account is read by `account_reader` with the role `migrateiq-account-reader-dev`, which only
+  `infra/bootstrap` can change. It signs in to the customer's role for 15 minutes with an external ID made by the
+  server, refuses a role that works without it, and writes the inventory to `incoming/`, from where it takes the
+  path of an upload, malware scan included
+  (`backend/tests/test_account_reading.py`, `docs/aws-connect-design.md`). Not yet run against a real second account.
 - Retention is 30 days by default, pending a CloudThat decision (G-DATA-2): the item carries
   `expires_at`, reads treat a past-`expires_at` item as missing (404/410), DynamoDB TTL removes it,
   and S3 lifecycle removes `results/` objects at retention plus 7 days and `incoming/` uploads at
