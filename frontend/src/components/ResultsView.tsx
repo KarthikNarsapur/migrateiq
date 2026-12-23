@@ -18,6 +18,10 @@ function text(value: Value): string {
 
 type Value = Cell | readonly string[] | undefined;
 
+/** Space in use is measured in MiB, so its GB have up to 10 decimals. */
+const oneDecimal = (value: Value): string =>
+  text(typeof value === "number" ? Math.round(value * 10) / 10 : value);
+
 /** The codes of a server row, in the words of the reports. */
 function inWords(value: Value, words: Readonly<Record<string, string>>): Value {
   if (typeof value === "string") return wordsFor(value, words);
@@ -478,7 +482,7 @@ export function ResultsView({
                     <td className="num">{text(server.vcpu)}</td>
                     <td className="num">{text(server.memory_gb)}</td>
                     <td className="num">{text(server.storage_gb)}</td>
-                    <td className="num">{text(server.storage_in_use_gb)}</td>
+                    <td className="num">{oneDecimal(server.storage_in_use_gb)}</td>
                     <td>{text(inWords(server.status, STATUS_TEXT))}</td>
                     <td>
                       {server.instance_type ? (

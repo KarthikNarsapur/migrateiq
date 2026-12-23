@@ -170,7 +170,7 @@ describe("ResultsView pilot estimate defaults", () => {
     const view = render({
       summary: {},
       tco: { ...COMMON },
-      servers: [{ name: "a", on_demand_monthly: "10.00", storage_gb: 100, storage_in_use_gb: 40 }],
+      servers: [{ name: "a", on_demand_monthly: "10.00", storage_gb: 100, storage_in_use_gb: 50.5498046875 }],
       licences: [
         { id: "rhel", label: "Red Hat Enterprise Linux", servers: 3 },
         { id: "oracle_database", label: "Oracle Database", servers: 0 },
@@ -182,6 +182,7 @@ describe("ResultsView pilot estimate defaults", () => {
     expect(view.textContent).toContain("Assumptions");
     expect(view.textContent).toContain("Taken as US dollars.");
     expect(view.textContent).toContain("Storage in use (GB)");
+    expect([...view.querySelectorAll("td")].map((td) => td.textContent)).toContain("50.5");
     expect(view.textContent).toContain("Current monthly cost (as you entered it, USD)");
   });
 

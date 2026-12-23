@@ -9,6 +9,7 @@ import { kindKnown, type AssessmentTracker, type OptionId, type TrackedAssessmen
 import { normaliseMonthlyCost } from "../upload/guard";
 import { AwsResultsView } from "./AwsResultsView";
 import { ErrorNotice } from "./ErrorNotice";
+import { MoveFields, NO_MOVE, readMove, type MoveProblem } from "./MoveFields";
 import { Notice } from "./Notice";
 import { REGION_PROBLEM, RegionField } from "./RegionField";
 import { ResultsView } from "./ResultsView";
@@ -58,6 +59,8 @@ export function AssessmentScreen({
   const [costProblem, setCostProblem] = useState(false);
   const [region, setRegion] = useState("");
   const [regionProblem, setRegionProblem] = useState(false);
+  const [move, setMove] = useState(NO_MOVE);
+  const [moveProblem, setMoveProblem] = useState<MoveProblem | null>(null);
   const [deleteStep, setDeleteStep] = useState<"idle" | "confirm" | "deleting">("idle");
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
@@ -85,7 +88,10 @@ export function AssessmentScreen({
   function submitStart(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (isAws) {
-      tracker.start(assessmentId, "aws_account");
+      const input = readMove(move);
+      const refused = typeof input === "object" && "field" in input;
+      setMoveProblem(refused ? input : null);
+      if (!refused) tracker.start(assessmentId, input);
       return;
     }
     const value = normaliseMonthlyCost(costInput);
@@ -254,10 +260,22 @@ export function AssessmentScreen({
           noValidate
         >
           {isAws ? (
-            <p>
-              This assessment has not started. If its file did not finish uploading, start a new
-              assessment instead.
-            </p>
+            <>
+              <p>
+                This assessment has not started. If its file did not finish uploading, start a new
+                assessment instead. If you already started it with a move, that move is
+                kept. Choose one here to add or change it.
+              </p>
+              <MoveFields
+                id="resume-move"
+                draft={move}
+                problem={moveProblem}
+                onChange={(next) => {
+                  setMove(next);
+                  setMoveProblem(null);
+                }}
+              />
+            </>
           ) : (
             <>
               <p>

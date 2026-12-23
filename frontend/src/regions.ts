@@ -76,11 +76,17 @@ export const REGION_GROUPS: ReadonlyArray<{ readonly label: string; readonly reg
   },
 ];
 
-const CODES: ReadonlySet<string> = new Set(
-  REGION_GROUPS.flatMap((group) => group.regions.map((region) => region.code)),
+const NAMES: ReadonlyMap<string, string> = new Map(
+  REGION_GROUPS.flatMap((group) => group.regions.map(({ code, name }) => [code, name])),
 );
 
 /** What a dropdown value must be before it is sent: "" (nothing chosen) is not a Region. */
 export function isRegionCode(value: string): boolean {
-  return CODES.has(value);
+  return NAMES.has(value);
+}
+
+/** "Asia Pacific (Mumbai), ap-south-1", or the code alone for a Region that is not in the list. */
+export function regionText(code: string): string {
+  const name = NAMES.get(code);
+  return name === undefined ? code : `${name}, ${code}`;
 }

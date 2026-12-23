@@ -559,6 +559,83 @@
   justify-self: start;
 }
 
+/* The optional move of an AWS account assessment */
+.move-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-2);
+  width: 100%;
+  min-width: 0;
+  margin-top: var(--mq-space-4);
+  padding: var(--mq-space-4);
+  border: var(--mq-border-width) solid var(--mq-color-border);
+  border-radius: var(--mq-radius-lg);
+}
+
+.move-fields > legend {
+  padding-inline: var(--mq-space-2);
+}
+
+.move-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-1);
+  min-width: 0;
+  margin: 0;
+  padding: var(--mq-space-3) 0 0;
+  border: 0;
+}
+
+.move-field > legend {
+  float: left;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--mq-space-3);
+  min-height: var(--mq-touch-target);
+  padding-block: var(--mq-space-1);
+  color: var(--mq-color-text);
+  cursor: pointer;
+}
+
+.choice input {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--mq-color-link);
+}
+
+.region-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  /* Otherwise the rows shrink to the touch height, and names of two lines run into each other. */
+  grid-auto-rows: max-content;
+  max-height: 18rem;
+  padding: var(--mq-space-2) var(--mq-space-3);
+  overflow-y: auto;
+  border: var(--mq-border-width) solid var(--mq-color-control-border);
+  border-radius: var(--mq-radius-md);
+}
+
+.days-input {
+  width: 8rem;
+  min-height: var(--mq-cta-height);
+  padding: var(--mq-space-2) var(--mq-space-3);
+  border: var(--mq-border-width) solid var(--mq-color-control-border);
+  border-radius: var(--mq-radius-md);
+  background: var(--mq-color-surface);
+  color: var(--mq-color-text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.days-input[aria-invalid="true"] {
+  border-color: var(--mq-color-danger-text);
+}
+
 .command {
   display: flex;
   flex-wrap: wrap;
@@ -906,6 +983,181 @@
   overflow-wrap: anywhere;
 }
 
+.sentences {
+  display: grid;
+  gap: var(--mq-space-1);
+  max-width: 90ch;
+  margin-block: var(--mq-space-2);
+  padding-left: var(--mq-space-5);
+  font-size: var(--mq-font-size-sm);
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
+
+.warning {
+  display: flex;
+  gap: var(--mq-space-2);
+  margin-top: var(--mq-space-1);
+  text-align: left;
+  white-space: normal;
+}
+
+.warning .icon {
+  margin-top: 0.125rem;
+}
+
+.app-shell .filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mq-space-2) var(--mq-space-3);
+}
+
+.filter .region-select {
+  margin-top: 0;
+}
+
+/* The chosen tab has a line under it, not only another colour. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mq-space-1);
+  border-bottom: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.app-shell .tabs button {
+  min-height: var(--mq-touch-target);
+  padding: var(--mq-space-2) var(--mq-space-4);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--mq-color-text-muted);
+  font: inherit;
+  font-weight: var(--mq-font-weight-medium);
+  cursor: pointer;
+}
+
+.app-shell .tabs button:hover {
+  color: var(--mq-color-link);
+}
+
+.app-shell .tabs button[aria-selected="true"] {
+  border-bottom-color: var(--mq-color-link);
+  color: var(--mq-color-heading);
+}
+
+/* A table that turns into one block per row where its box, not the page, is narrow. */
+.stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-3);
+  container-type: inline-size;
+}
+
+.app-shell .show-all {
+  display: none;
+}
+
+.stack-box {
+  /* Only for amounts of more digits than there is room for. */
+  overflow-x: auto;
+}
+
+.app-shell .stack-table tbody th {
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+}
+
+.stack-table .more summary {
+  align-content: start;
+  white-space: nowrap;
+}
+
+.stack-table .cell-label {
+  display: none;
+}
+
+.resource-name {
+  color: var(--mq-color-heading);
+  font-weight: var(--mq-font-weight-medium);
+}
+
+.cell-detail {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  margin-top: var(--mq-space-1);
+  color: var(--mq-color-text-muted);
+  font-size: var(--mq-font-size-xs);
+}
+
+@container (max-width: 53rem) {
+  .stack-table,
+  .stack-table :is(tbody, tr, th, td) {
+    display: block;
+  }
+
+  /* The same number as SHORT in AwsParts.tsx. */
+  .stack-short .stack-table tbody tr:nth-child(n + 6) {
+    display: none;
+  }
+
+  .stack-short ~ .actions {
+    display: none;
+  }
+
+  .app-shell .show-all {
+    display: inline-flex;
+    justify-self: start;
+  }
+
+  .stack-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .stack-table tbody tr {
+    padding-block: var(--mq-space-3);
+    border-bottom: var(--mq-border-width) solid var(--mq-color-border);
+  }
+
+  .stack-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .app-shell .stack-table tbody :is(th, td) {
+    padding: 0;
+    border: 0;
+  }
+
+  .app-shell .stack-table tbody th {
+    font-size: var(--mq-font-size-md);
+  }
+
+  .app-shell .stack-table tbody td {
+    display: flex;
+    gap: var(--mq-space-3);
+    padding-top: var(--mq-space-2);
+    text-align: left;
+    white-space: normal;
+  }
+
+  .stack-table .cell-label {
+    display: block;
+    flex: none;
+    width: 7rem;
+    color: var(--mq-color-text-muted);
+  }
+
+  .stack-table .cell-value {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
 .data-table.cost-table .num {
   white-space: nowrap;
 }
@@ -1247,6 +1499,14 @@
 @media (forced-colors: active) {
   .app-nav-link[aria-current="page"] {
     outline: 2px solid Highlight;
+  }
+
+  .app-shell .tabs button:not([aria-selected="true"]) {
+    border-bottom-color: Canvas;
+  }
+
+  .app-shell .tabs button[aria-selected="true"] {
+    border-bottom-color: Highlight;
   }
 
   .swatch,
