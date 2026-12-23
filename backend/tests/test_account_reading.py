@@ -311,21 +311,37 @@ class TestRequests:
         world.run_reads()
         assert world.read(connection_id)["statusCode"] == 202
 
+    @pytest.mark.parametrize(
+        ("owner", "step", "first", "second"),
+        [
+            (service, "take_slot", 409, 202),
+            (service.WorkQueue, "send_expiry_check", 409, 202),
+            (TenantRepository, "replace_attribute_if", 409, 202),
+            (service.AccountQueues, "send_read", 202, 409),
+        ],
+    )
     def test_of_two_requests_at_the_same_moment_one_reads(
-        self, world: World, monkeypatch: pytest.MonkeyPatch
+        self,
+        world: World,
+        monkeypatch: pytest.MonkeyPatch,
+        owner: Any,
+        step: str,
+        first: int,
+        second: int,
     ) -> None:
         connection_id = world.connect()
-        real, inner = service.take_slot, []
+        real, inner = getattr(owner, step), []
 
-        def meanwhile(*args: Any, **kwargs: Any) -> str:
+        def meanwhile(*args: Any, **kwargs: Any) -> Any:
             if not inner:
                 inner.append(None)
                 inner.append(world.read(connection_id)["statusCode"])
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(service, "take_slot", meanwhile)
-        assert world.read(connection_id)["statusCode"] == 409
-        assert inner == [None, 202]
+        monkeypatch.setattr(owner, step, meanwhile)
+        assert world.read(connection_id)["statusCode"] == first
+        assert inner == [None, second]
+        assert len(world.repo().query("ASSESSMENT#").items) == 1
         assert len(world.messages(world.env.reads_queue_url)) == 1
         assert len(world.repo().query("LIMIT#READ").items) == 1
 

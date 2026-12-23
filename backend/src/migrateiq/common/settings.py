@@ -91,7 +91,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         tests_queue_url=_read_optional(source, "TESTS_QUEUE_URL", _QUEUE_URL),
         retention_days=_read_int(source, "RETENTION_DAYS", DEFAULT_RETENTION_DAYS, 1, 3650),
         pending_max_age_minutes=_read_int(
-            source, "PENDING_MAX_AGE_MINUTES", DEFAULT_PENDING_MAX_AGE_MINUTES, 5, 10_080
+            source, "PENDING_MAX_AGE_MINUTES", DEFAULT_PENDING_MAX_AGE_MINUTES, 30, 10_080
         ),
         queue_max_receives=_read_int(
             source, "QUEUE_MAX_RECEIVES", DEFAULT_QUEUE_MAX_RECEIVES, 1, 10

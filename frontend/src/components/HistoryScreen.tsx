@@ -51,7 +51,7 @@ const WORDS = {
   },
   aws_account: {
     option: "AWS to AWS",
-    empty: "Your assessments are listed here once you have uploaded the file of an AWS account.",
+    empty: "Your assessments are listed here once you have started one for an AWS account.",
   },
 } as const;
 

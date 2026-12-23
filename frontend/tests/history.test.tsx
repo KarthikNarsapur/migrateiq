@@ -89,7 +89,7 @@ describe("parseHistory", () => {
     ["no count field", item(2, { servers_total: undefined })],
     ["of a kind that is null", item(2, { kind: null })],
     ["of an unknown kind", item(2, { kind: "aws" })],
-    ["without a word about a connection", item(2, { connected: undefined })],
+    ["with something else about a connection", item(2, { connected: null })],
     ["connected as text", item(2, { kind: "aws_account", connected: "true" })],
     ["connected but null", item(2, { kind: "aws_account", connected: null })],
     ["a server list from a connection", item(2, { connected: true })],
@@ -239,7 +239,7 @@ describe("the history page", () => {
 
   it.each([
     [HISTORY, [item(2, AWS)], "On-Prem to AWS", "server list", "/on-prem/new"],
-    [AWS_HISTORY, [item(1)], "AWS to AWS", "file of an AWS account", "/aws-to-aws"],
+    [AWS_HISTORY, [item(1)], "AWS to AWS", "started one for an AWS account", "/aws-to-aws"],
   ])("%s with assessments of the other kind only: is empty in its own words", async (path, list, option, upload, start) => {
     const view = render(path);
     await answer(0, body(list));

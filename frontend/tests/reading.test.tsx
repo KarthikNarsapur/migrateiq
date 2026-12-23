@@ -294,7 +294,7 @@ describe("reading an account", () => {
     expect(log).toEqual([`POST /connections/${id(1)}/assessments`, `POST /assessments/${A}/start`]);
     expect(bodies).toEqual([{}, {}]);
     expect(main()).toContain("Reading your AWS account. This can take up to 15 minutes.");
-    expect(main()).toContain("You can close this page; you will find it in History.");
+    expect(main()).toContain("You can close this page. Come back within a day to finish it");
     expect(main()).not.toMatch(/upload|malware/i);
     expect(view.querySelector(".stages")).toBeNull();
     expect([...view.querySelectorAll("main button")].map((b) => b.textContent)).toEqual(["New assessment"]);
@@ -437,7 +437,7 @@ describe("a reading, later", () => {
   it.each([
     ["role_refused", /could not use the role.*test the connection/, PATH],
     ["external_id_not_required", /does not ask for the external ID.*Delete the role/, PATH],
-    ["try_again", /AWS did not answer clearly.*Read it again/, PATH],
+    ["try_again", /did not finish.*read the account again.*may charge you again/, PATH],
     ["account_too_large", /too large.*Run our script/, "/aws-to-aws"],
     ["account_not_read", /could not be read.*Read it again, or run our script/, PATH],
     ["connection_gone", /connection was removed.*Connect the account again/, PATH],
@@ -456,6 +456,21 @@ describe("a reading, later", () => {
     // While the feature is off, that page does not exist.
     await reload(PAGE, OFF);
     expect(view.querySelector(".status-card a")?.getAttribute("href")).toBe("/aws-to-aws");
+  });
+
+  it("warns of a second charge when a reading expired", async () => {
+    rows = [row("EXPIRED")];
+    state = { status: "EXPIRED" };
+    await open(PAGE);
+    expect(view.querySelector(".status-card")?.textContent).toMatch(/Read the account again.*may charge you again/);
+  });
+
+  it("does not send somebody back to a script they never ran", async () => {
+    rows = [row("INVALID")];
+    state = { status: "INVALID", errors: ["file:unknown_field"], errors_truncated: false };
+    await open(PAGE);
+    expect(main()).toContain("What we read from this account could not be processed");
+    expect(main()).not.toMatch(/script again|upload the new file/i);
   });
 
   it("an uploaded file that failed is told to be uploaded again, as before", async () => {

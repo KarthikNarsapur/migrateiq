@@ -15,6 +15,9 @@ export const STATUS_TEXT: Record<AssessmentState["status"], string> = {
 };
 
 /** Why a connected account was not read, and what to do next. */
+/** The reading may have got as far as the calls that cost money. */
+const CHARGED = "AWS may charge you again for a new reading.";
+
 const READING_FAILURES: ReadonlyMap<string, string> = new Map([
   [
     "role_refused",
@@ -24,14 +27,14 @@ const READING_FAILURES: ReadonlyMap<string, string> = new Map([
     "external_id_not_required",
     "Your account was not read, because the role also lets others in: it does not ask for the external ID. Delete the role and create it again with the setup steps, test the connection, then read the account again.",
   ],
-  ["try_again", "AWS did not answer clearly, so your account was not read. Read it again in a few minutes."],
+  ["try_again", `The reading did not finish. You can read the account again in a few minutes. ${CHARGED}`],
   [
     "account_too_large",
     "This account is too large to be read this way. Run our script in your account instead, and upload the file it writes.",
   ],
   [
     "account_not_read",
-    "Your account could not be read. Read it again, or run our script in your account instead and upload the file it writes.",
+    `Your account could not be read. Read it again, or run our script in your account instead and upload the file it writes. ${CHARGED}`,
   ],
   ["connection_gone", "The connection was removed before the account was read. Connect the account again to read it."],
 ]);
@@ -42,7 +45,9 @@ export function endText(state: AssessmentState, connected: boolean): string {
   const known = code === undefined ? undefined : READING_FAILURES.get(code);
   if (known !== undefined) return known;
   const text = STATUS_TEXT[state.status];
-  return connected || code !== undefined ? text.replace("Upload the file again", "Read the account again") : text;
+  if (!connected && code === undefined) return text;
+  const own = text.replace("Upload the file again", "Read the account again");
+  return own === text ? text : `${own} ${CHARGED}`;
 }
 
 export function stagesOf(option: OptionId): readonly string[] {

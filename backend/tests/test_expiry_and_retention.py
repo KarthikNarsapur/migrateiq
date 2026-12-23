@@ -123,8 +123,8 @@ class TestExpiryCheck:
     def test_the_age_limit_is_a_setting(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("PENDING_MAX_AGE_MINUTES", "10")
-        old = seed_assessment(api_env, "tenant-a", extra={"created_at": _ago(minutes=11)})
+        monkeypatch.setenv("PENDING_MAX_AGE_MINUTES", "30")
+        old = seed_assessment(api_env, "tenant-a", extra={"created_at": _ago(minutes=31)})
         run_worker("tenant-a", old.assessment_id, kind="expire")
         assert item_of(api_env, "tenant-a", old)["status"] == "EXPIRED"
 

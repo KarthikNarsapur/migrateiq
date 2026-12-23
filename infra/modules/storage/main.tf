@@ -331,10 +331,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
   bucket = aws_s3_bucket.data[each.key].id
 
   # Uploads: incoming/ holds every upload. The worker reads one only while its
-  # assessment is pending (PENDING_MAX_AGE_MINUTES, 60 by default, or a day after a connected account was
-  # read), and nothing
-  # deletes it afterwards, so this rule removes processed and abandoned uploads
-  # alike. Reports: results/<tenant>/ holds the results. The application keeps
+  # assessment is pending (PENDING_MAX_AGE_MINUTES, 60 by default, or a day
+  # after a connected account was read), and nothing deletes it afterwards, so
+  # this rule removes processed and abandoned uploads alike. Reports: results/<tenant>/ holds the results. The application keeps
   # an assessment for RETENTION_DAYS through DynamoDB TTL; this rule is the
   # backstop that removes a result whose item is gone.
   rule {

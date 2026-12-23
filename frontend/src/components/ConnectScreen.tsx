@@ -92,8 +92,8 @@ function ReadQuestion({
           <strong>AWS charges your account for some of the reads:</strong> about 1 USD at most for one reading.
         </li>
         <li>
-          <strong>It can take up to 15 minutes.</strong> You can close the page meanwhile: you will find the
-          assessment in History.
+          <strong>It can take up to 15 minutes.</strong> You can close the page meanwhile. Come back
+          within a day to finish it: you will find the assessment in History.
         </li>
       </ul>
       <MoveFields
@@ -685,7 +685,8 @@ export function ConnectScreen({
                 {question === "disconnect" && (
                   <div className="lp-card confirm" role="alertdialog" aria-labelledby={questionId}>
                     <p id={questionId}>
-                      Disconnect <bdi>{name}</bdi>? MigrateIQ can then no longer read this account. To connect it again
+                      Disconnect <bdi>{name}</bdi>? MigrateIQ can then no longer read this account; a reading that
+                      already runs can take up to 15 more minutes. To connect it again
                       later, you must delete the role and create a new one.
                     </p>
                     <div className="actions">

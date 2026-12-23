@@ -198,15 +198,6 @@ def request_reading(
     assessment_id = str(uuid.uuid4())
     sk = assessment_sk(assessment_id)
     slot = take_slot(repo, "READ", limit=READINGS_PER_DAY, window_seconds=86_400)
-    if not repo.replace_attribute_if(
-        connection_sk(connection_id),
-        status=CONNECTED,
-        attribute="last_reading",
-        expected=last,
-        new=assessment_id,
-    ):
-        repo.delete_item(slot)
-        raise ReadingInProgressError("connection_changed")
     # First what ends an assessment that waits too long. If this call is cut off later, nothing
     # can stay in READING. Without an assessment the check does nothing.
     try:
@@ -228,6 +219,17 @@ def request_reading(
             **retention_attributes(settings),
         },
     )
+    # Only now, so that whoever finds this assessment on the connection also finds it READING.
+    if not repo.replace_attribute_if(
+        connection_sk(connection_id),
+        status=CONNECTED,
+        attribute="last_reading",
+        expected=last,
+        new=assessment_id,
+    ):
+        repo.delete_item(sk)
+        repo.delete_item(slot)
+        raise ReadingInProgressError("connection_changed")
     try:
         queues.send_read(tenant, assessment_id)
     except Exception as error:

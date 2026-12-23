@@ -103,7 +103,7 @@ export function describeError(error: unknown, context: ErrorContext = "default")
           : error.status === 409
             ? "The assessment changed while this request was running. Reload it to see its state."
             : error.status === 410
-              ? "The result is no longer available. Upload the file again to run a new assessment."
+              ? "The result is no longer available. Start a new assessment to get one."
               : error.status === 413
                 ? "The file is too large."
                 : error.status === 429

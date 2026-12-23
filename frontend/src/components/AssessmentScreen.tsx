@@ -125,7 +125,9 @@ export function AssessmentScreen({
   const fileProblem =
     settled?.status !== "INVALID" || assessment === undefined
       ? null
-      : isAws
+      : isAws && connected
+        ? "What we read from this account could not be processed. Reading it again will probably not help: run our script in your account and upload the file it writes."
+        : isAws
         ? awsFileProblem(settled.errors[0] ?? "")
         : kindKnown(assessment)
           ? null
@@ -232,7 +234,7 @@ export function AssessmentScreen({
             <p role="status">{statusText}</p>
           </div>
           {running && state?.status === "READING" && (
-            <p className="muted">You can close this page; you will find it in History.</p>
+            <p className="muted">You can close this page. Come back within a day to finish it: you will find it in History.</p>
           )}
           {assessment !== undefined && running && state?.status !== "READING" && (
             <>
