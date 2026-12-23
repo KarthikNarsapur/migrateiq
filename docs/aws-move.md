@@ -75,6 +75,7 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
 | `MIN_PRICED_SHARE` | 0.8 | The rest is taken to follow the same ratio. If that is wrong by a quarter for the missing fifth, the estimate is wrong by 5%. It is the smallest of the shares by vCPU, by GB and by list price |
 | `MAX_REAL_TO_LIST` | 1 / 0.8 = 1.25 | Above it, more than a fifth of the real cost comes from something else, such as servers that are gone |
 | `MIN_REAL_TO_LIST` | 0.2 | Below it, no discount explains the difference (AWS's largest Savings Plan discount is 72%): most did not run last month |
+| `COMMITMENT_DISCOUNT` | 0.5 | What a commitment takes off the list price, for the note about an unknown discount. Often near 30% for one year and 50% for three |
 | `MAX_BOTH_SIDES_DAYS` | 365 | A limit for the input |
 | `GP3_IOPS`, `GP3_MIBPS` | 3,000 and 125 | Included in every EBS gp3 volume |
 | `BYTES_PER_GB` | 2^30 | AWS bills storage and transfer in this unit |
@@ -88,9 +89,12 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
   not measured yet, or not readable. It is in no total and not in the priced share. With 0 objects it is empty; with objects but
   no size it stops the estimate. A bucket without its Region is in no total, and stops the estimate for S3.
 - Commitments shared from another account of the organisation are not in the file. If the real cost of servers or
-  databases is below 0.9 of the list price (`FULL_PRICE_TO_LIST`) and no commitment in the file explains it, the
-  estimate carries a note that an unknown discount may not move. The cause can also be a negotiated price, or servers that were off.
-  February has 0.92 of a 730-hour month, so a short month alone does not cause the note.
+  databases is below 0.9 of the list price (`FULL_PRICE_TO_LIST`), and the commitments in the file are too small to
+  explain it, the estimate carries a note that an unknown discount may not move. The cause can also be a negotiated
+  price, or servers that were off. February has 0.92 of a 730-hour month, so a short month alone does not cause the note.
+- The file does not name the term of a commitment, so we take that it halves the price (`COMMITMENT_DISCOUNT`): a plan
+  explains as many USD as it costs, and a reservation half the list price of the size units it covers in its family. A
+  plan without a Region is counted in full for each Region. So a discount can be explained that is not.
 - An Aurora instance whose cluster is not in the file has a price for its hours, and a note that its storage has none.
 - The price of a bucket is None if one of its storage classes has no price.
 - `customer_presentable` checks the source of the prices. Their age is checked when they are loaded.

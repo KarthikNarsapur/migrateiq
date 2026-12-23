@@ -2,15 +2,15 @@
 
 Each random account starts from what is really true: what every server and database is, how it was
 paid for, which discount applies and which commitments exist. A small copy of AWS's billing rules
-makes last month's bill from it, and the cost of a month before and after the suggestions. The
-calculation sees only the inventory and the bill.
+makes last month's bill from it, hour by hour, and the cost of a month before and after the
+suggestions. The calculation sees only the inventory and the bill.
 """
 
 from __future__ import annotations
 
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -18,6 +18,8 @@ from decimal import Decimal
 import pytest
 
 from aws_cost_helpers import (
+    AFTER,
+    BEFORE,
     MONTH,
     ON_DEMAND,
     OTHER,
@@ -49,7 +51,10 @@ LINUX = "RunInstances"
 UNITS = {"medium": 1, "large": 2, "xlarge": 4, "4xlarge": 16}
 RESERVED_RATE = D("0.6")  # of the on-demand price
 
-type Machine = tuple[str, str]  # type and operation
+# The hours of the day a server runs. The bill has only the sum of a month.
+RUNS = {"always": range(24), "office": range(8, 18), "night": range(6), "half": range(12)}
+
+type Machine = tuple[str, str, str]  # type, operation and when it runs
 
 
 @dataclass(frozen=True)
@@ -75,12 +80,12 @@ def hour(fleet: Sequence[Machine], truth: Truth) -> dict[tuple[str, str, str], l
 
     def add(machine: Machine, purchase: str, share: Decimal, gross: Decimal, net: Decimal) -> None:
         for index, value in enumerate((share, gross, net)):
-            rows[*machine, purchase][index] += value
+            rows[*machine[:2], purchase][index] += value
 
     units = dict(truth.reserved)
     open_shares = []
     for machine in fleet:
-        name, operation = machine
+        name, operation, _ = machine
         family, size = split(name)
         used = min(units.get(family, ZERO), D(size)) if operation == LINUX else ZERO
         if used:
@@ -93,13 +98,13 @@ def hour(fleet: Sequence[Machine], truth: Truth) -> dict[tuple[str, str, str], l
     def rate(machine: Machine, plan: Plan) -> Decimal:
         # The price list of the tests has only this EC2 Instance rate, the lowest there is.
         terms = (3, Payment.ALL_UPFRONT) if plan is Plan.INSTANCE else (1, Payment.NO_UPFRONT)
-        return P.ec2_savings_plan(*machine, plan, *terms)
+        return P.ec2_savings_plan(*machine[:2], plan, *terms)
 
     for plan, family, money in (
         (Plan.INSTANCE, *truth.family_plan),
         (Plan.COMPUTE, None, truth.compute_plan),
     ):
-        order = sorted(open_shares, key=lambda o: rate(o[0], plan) / P.ec2_on_demand(*o[0]))
+        order = sorted(open_shares, key=lambda o: rate(o[0], plan) / P.ec2_on_demand(*o[0][:2]))
         for one in order:
             machine, share = one
             if family and split(machine[0])[0] != family:
@@ -112,19 +117,30 @@ def hour(fleet: Sequence[Machine], truth: Truth) -> dict[tuple[str, str, str], l
                 add(machine, PLANS, covered, spent, spent)
     for machine, share in open_shares:
         if share:
-            gross = share * P.ec2_on_demand(*machine)
+            gross = share * P.ec2_on_demand(*machine[:2])
             add(machine, ON_DEMAND, share, gross, gross * (1 - truth.discount[machine[1]]))
+    return rows
+
+
+def month(fleet: Sequence[Machine], truth: Truth) -> dict[tuple[str, str, str], list[Decimal]]:
+    """The bill of 30 days. Hours in which the same servers run are calculated once."""
+    rows: dict[tuple[str, str, str], list[Decimal]] = defaultdict(lambda: [ZERO, ZERO, ZERO])
+    times = Counter(tuple(at in RUNS[runs] for *_, runs in fleet) for at in range(24))
+    for running, count in times.items():
+        now = [machine for machine, on in zip(fleet, running, strict=True) if on]
+        for key, values in hour(now, truth).items():
+            rows[key] = [a + b * count * 30 for a, b in zip(rows[key], values, strict=True)]
     return rows
 
 
 def on_demand(fleet: Sequence[Machine], truth: Truth) -> Decimal:
     """All that can change: commitments are paid in any case."""
-    rows = hour(fleet, truth)
-    return sum((net for (*_, how), (_, _, net) in rows.items() if how == ON_DEMAND), ZERO) * MONTH
+    rows = month(fleet, truth)
+    return sum((net for (*_, how), (_, _, net) in rows.items() if how == ON_DEMAND), ZERO)
 
 
 def server_account(
-    seed: int, *, with_payments: bool = True
+    seed: int, *, with_payments: bool = True, part_time: bool = False
 ) -> tuple[AwsInventory, list[Machine], Truth]:
     pick = random.Random(seed)  # noqa: S311
     machines = [
@@ -135,8 +151,15 @@ def server_account(
         ("t2.medium", LINUX),
         ("m5.xlarge", WINDOWS),
     ]
-    fleet = [pick.choice(machines) for _ in range(pick.randint(1, 14))]
-    gone = [pick.choice(machines) for _ in range(pick.choice((0, 0, 1, 4)))]
+    schedules = ("always", "always", "office", "night", "half") if part_time else ("always",)
+
+    def some(count: int) -> list[Machine]:
+        return [(*pick.choice(machines), pick.choice(schedules)) for _ in range(count)]
+
+    fleet = some(pick.randint(1, 8 if part_time else 14))
+    # Hours of a deleted server are taken for hours of a part-time one of the same type, which the
+    # result says (Limit.NEW_FOR_OLD). So these accounts have only one of the two.
+    gone = [] if part_time else some(pick.choice((0, 0, 1, 4)))
     none = Truth({}, ("m5", ZERO), ZERO, {LINUX: ZERO, WINDOWS: ZERO}, ZERO)
     commitments: list[Commitment] = []
     before = now = none
@@ -177,8 +200,8 @@ def server_account(
     pick.shuffle(order)
     lines: dict[str, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO, ZERO])
     payments = []
-    for (name, operation, how), values in sorted(hour(order, before).items()):
-        share, gross, net = (value.quantize(D("1e-9")) * MONTH for value in values)
+    for (name, operation, how), values in sorted(month(order, before).items()):
+        share, gross, net = (value.quantize(D("1e-6")) for value in values)
         payments.append(paid(f"BoxUsage:{name}", gross, share, how, operation))
         for index, value in enumerate((share, gross, net)):
             lines[name][index] += value
@@ -196,10 +219,11 @@ def server_account(
             number,
             name,
             operation=operation,
+            launched_at=BEFORE if runs == "always" else AFTER,
             cpu=pick.choice((idle, busy, None)),
             memory=pick.choice((None, memory)),
         )
-        for number, (name, operation) in enumerate(fleet, 1)
+        for number, (name, operation, runs) in enumerate(fleet, 1)
     )
     return inventory(cost, servers=servers, commitments=tuple(commitments)), fleet, now
 
@@ -211,8 +235,8 @@ def claimed_and_real(
     main = [one for one in result.suggestions if one.in_total]
     changed = {one.resource.id: one.proposed for one in main if one.resource.kind == "server"}
     after = [
-        (changed.get(one.id, name), operation)
-        for one, (name, operation) in zip(estate.servers, fleet, strict=True)
+        (changed.get(one.id, name), operation, runs)
+        for one, (name, operation, runs) in zip(estate.servers, fleet, strict=True)
     ]
     # The plan already owned and the advised one are of the same kind.
     new_plan = ZERO
@@ -232,6 +256,17 @@ def test_servers(block: int) -> None:
         assert claimed <= real + D("0.01"), seed
         claims += claimed > 0
     assert claims > 40  # not true only because nothing is claimed
+
+
+@pytest.mark.parametrize("block", range(5))
+def test_servers_that_run_by_day_or_by_night(block: int) -> None:
+    claims = 0
+    for seed in range(block * 400, block * 400 + 400):
+        estate, fleet, truth = server_account(seed, part_time=True)
+        claimed, real = claimed_and_real(estate, fleet, truth)
+        assert claimed <= real + D("0.01"), seed
+        claims += claimed > 0
+    assert claims > 80
 
 
 def test_servers_without_the_list_of_payments() -> None:

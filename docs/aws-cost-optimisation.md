@@ -44,7 +44,11 @@ not be shown (`CLAUDE.md`, rule 13).
 - The saving is **what the customer pays, times the ratio of two list prices**, so their discount stays in.
 - A discount is known for a whole line only. Where it may belong to one way of paying, or to one engine, all of it is
   put on the on-demand hours in question: the lowest price they can have.
+- If the list price of the new type is not below what is paid today, the change saves only when today's discount also
+  applies to the new type. Then it is an option outside the total. This is for servers and databases, not for `gp3`.
 - A server that did not run all month has low confidence.
+- The bill has the hours of all servers of a type and operating system together. If some ran part of the month, each
+  gets an equal part, and the change is in the total only if all of them get the same one: only their sum is known.
 - "Newer" means a higher generation number. In `m7a`, `c7a`, `r7a` and later AMD types a vCPU is a full core. Intel types
   and older AMD types need twice as many vCPUs to replace them.
 - Every change of type says that disk and network limits can be lower.
@@ -68,9 +72,45 @@ not be shown (`CLAUDE.md`, rule 13).
   unread commitments in any Region stop only the advice to buy new ones.
 - New commitments are worked out on what the other suggestions in the total leave over, only for resources that ran all
   month, and only where their price is below the lowest the customer can be paying. A plan is counted where AWS uses it
-  first: on the largest discount from list price.
+  first: on the largest discount from list price. If a part-time server comes first there and saves less, the lower
+  saving is counted for all its hours.
+- **The bill does not say in which hours a commitment was used.** It may cover an always-on server only at night, when
+  the office servers are off, and then a new plan is not used by day. So an always-on server counts for a new plan only if:
+  - every server that is on demand runs all month, so all hours are alike; or
+  - no hour of its type was covered, and no existing commitment needs part-time servers to be used up.
+
+  Without commitments, always-on servers get the full advice, whatever the others do.
+- If no 1-year plan is advised, `no_plan` has the reason:
+
+| `NoPlan` | Meaning |
+|---|---|
+| `COMMITMENTS_UNREAD` | The commitments of a Region could not be read |
+| `PLAN_NOT_USED_UP` | An existing Savings Plan has room |
+| `NO_SERVERS` | No server has on-demand cost that we can price |
+| `NONE_ALL_MONTH` | No server ran the whole month |
+| `HOURS_UNKNOWN` | Existing commitments cover hours that the bill does not name |
+| `NO_SAVING` | A plan costs as much as today, or more |
+
 - For servers, Savings Plans are preferred to Reserved Instances, because they follow a server to another family, size
   or Region. For databases there is no plan in the price files, so Reserved Instances are suggested.
+
+## Limits that must be shown
+
+`limits` has typed values. Each one that is present has to be shown with the figures.
+
+| `Limit` | When | Meaning |
+|---|---|---|
+| `LIST_PRICES` | No bill | Estimated from list prices |
+| `SHARED_COMMITMENTS` | Always | Commitments of other accounts are not visible |
+| `DISCOUNTS_MISSING` | The bill has discounts apart | The costs are before discounts |
+| `BILL_RESTATED` | AWS changed the bill during the read | Parts may not fit together |
+| `PAYMENTS_MISSING` | No list of payments | How servers were paid for is a guess from the price |
+| `COMMITMENTS_UNREAD` | In any Region | No new commitment is suggested. Savings on size and type may be on hours that are covered already |
+| `MONTHLY_TOTALS` | With a bill | The hours of the day are not known |
+| `NEW_FOR_OLD` | With a bill | A new resource may have replaced a deleted one and got its cost |
+| `SAME_DISCOUNT` | With a bill | A new type is taken to get today's discount |
+| `PLAN_NEARLY_USED` | A plan is up to 2 % unused | It counts as used up |
+| `HOURS_SHARED` | Several servers of a type, some part-time | They get equal parts of the hours |
 
 ## Constants
 
@@ -104,10 +144,14 @@ held down, so its use says too little.
 
 ## What can still make a saving too high
 
-`tests/test_aws_savings_are_real.py` makes random accounts, bills them with a small copy of AWS's rules, and checks that
-the claimed saving is never above the real one. These cases are outside it:
+`tests/test_aws_savings_are_real.py` makes random accounts, bills them hour by hour with a small copy of AWS's rules, and
+checks that the claimed saving is never above the real one. Servers run always, in office hours, at night or for half of
+the day. These cases are outside it:
 
-- A discount that is only for today's type: the new type is assumed to get the same discount.
+- A discount that is only for today's type, where the new list price is still below today's price: the real saving is then
+  smaller than the one shown.
+- A deleted server together with a part-time one of the same type. The part-time one gets the hours of both, up to a full
+  month, so its saving can be too high.
 - A commitment of another account that is bought or ends after the billed month, or that covers a database whose line also
   has a dearer, deleted engine. It is not visible.
 - Commitments that could not be read, for changes of size and type.

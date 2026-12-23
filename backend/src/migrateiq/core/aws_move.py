@@ -19,6 +19,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from enum import StrEnum
 from typing import Final
 
+from migrateiq.core.aws_costs import _units, family
 from migrateiq.core.aws_inventory import (
     AwsInventory,
     AwsServer,
@@ -55,6 +56,10 @@ MIN_REAL_TO_LIST: Final = Decimal("0.2")
 # Below this the real cost is clearly under the list price. A short month alone is not: February
 # has 672 of the 730 hours, which is 0.92.
 FULL_PRICE_TO_LIST: Final = Decimal("0.9")
+# What a commitment takes off the list price. The file does not name its term. One year without
+# upfront is often near 30%, three years near 50%. Too low a value gives a warning too many, too
+# high a value hides one.
+COMMITMENT_DISCOUNT: Final = Decimal("0.5")
 BYTES_PER_GB: Final = 2**30
 # What an EBS gp3 volume includes. An RDS gp3 volume never includes less.
 GP3_IOPS: Final = 3000
@@ -139,8 +144,9 @@ class EstimateNote(StrEnum):
     # Today's real cost can be lower because of a commitment that stays behind. The estimate then
     # still has that discount, and is too low.
     DISCOUNT_MAY_NOT_MOVE = "discount_may_not_move"
-    # The real cost is clearly below the list price and no commitment in the file explains it. It
-    # can be a discount shared from another account, a negotiated one, or a server that was off.
+    # The real cost is clearly below the list price, and the commitments in the file are too small
+    # to explain it. It can be a discount shared from another account, a negotiated one, or a
+    # server that was off.
     UNKNOWN_DISCOUNT_MAY_NOT_MOVE = "unknown_discount_may_not_move"
     COMMITMENTS_UNREAD = "commitments_unread"  # there may be such a commitment
 
@@ -1111,8 +1117,9 @@ def _service_total(
     real: Decimal | None,
     unread: bool,
     notes: tuple[EstimateNote, ...],
-    explained: bool,
+    explained: Decimal | None,
 ) -> ServiceTotal:
+    """`explained` is what the commitments in the file can save. None: a discount needs no note."""
     both = [i for i in items if i.today is not None and i.target is not None]
     today = sum((i.today or Decimal(0) for i in both), Decimal(0))
     target = sum((i.target or Decimal(0) for i in both), Decimal(0))
@@ -1141,7 +1148,7 @@ def _service_total(
         gap = EstimateGap.SHARE_TOO_SMALL
     elif not MIN_REAL_TO_LIST <= real / today <= MAX_REAL_TO_LIST:
         gap = EstimateGap.BILL_FAR_FROM_LIST
-    elif not explained and real / today < FULL_PRICE_TO_LIST:
+    elif explained is not None and (real + explained) / today < FULL_PRICE_TO_LIST:
         notes += (EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE,)
     return ServiceTotal(
         service=service,
@@ -1210,6 +1217,41 @@ def _discounts(commitment: Commitment) -> set[Service]:
 
 def _covers(commitment: Commitment, service: Service, region: str) -> bool:
     return service in _discounts(commitment) and commitment.region in {None, region}
+
+
+def _explained(
+    service: Service, region: str, inventory: AwsInventory, items: Iterable[_Raw]
+) -> Decimal | None:
+    """USD a month that the commitments in the file can take off the list price. A reservation can
+    do so only for the size units it has, and only for machines of its family."""
+    if service is Service.SERVERS:
+        types = {s.id: s.type for s in inventory.servers if s.region == region}
+    elif service is Service.DATABASES:
+        types = {d.id: d.class_name or "" for d in inventory.databases if d.region == region}
+    else:
+        return None  # commitments discount servers and databases only
+    saved = Decimal(0)
+    bought: dict[str, int] = defaultdict(int)
+    for one in inventory.commitments:
+        if not _covers(one, service, region):
+            continue
+        if one.kind.startswith("reserved"):
+            bought[family(one.description)] += (_units(one.description) or 1) * (one.count or 1)
+        else:
+            replaced = (one.hourly_commitment or 0) / (1 - COMMITMENT_DISCOUNT)
+            saved += replaced * COMMITMENT_DISCOUNT * HOURS_PER_MONTH
+    units: dict[str, int] = defaultdict(int)
+    listed: dict[str, Decimal] = defaultdict(Decimal)
+    for item in items:
+        name = types.get(item.id)
+        if name and item.today:
+            units[family(name)] += _units(name) or 1
+            listed[family(name)] += item.today
+    for name, count in bought.items():
+        if units[name]:
+            share = min(Decimal(count) / units[name], Decimal(1))
+            saved += listed[name] * share * COMMITMENT_DISCOUNT
+    return saved
 
 
 def _estimate_notes(
@@ -1297,9 +1339,7 @@ def _plan(
             service in unread.get(region, ())
             or (service is Service.BUCKETS and bool(lost_buckets)),
             _estimate_notes(service, region, affected, "commitments" in unread.get(region, ())),
-            # Commitments discount servers and databases only.
-            service not in {Service.SERVERS, Service.DATABASES}
-            or any(_covers(c, service, region) for c in inventory.commitments),
+            _explained(service, region, inventory, rows.get((service, region), [])),
         )
         for service in Service
         for region in sources

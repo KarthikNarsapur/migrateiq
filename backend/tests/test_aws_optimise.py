@@ -52,6 +52,7 @@ from migrateiq.core.aws_inventory import (
 from migrateiq.core.aws_optimise import (
     Confidence,
     Kind,
+    NoPlan,
     Optimisation,
     SkipReason,
     Suggestion,
@@ -309,6 +310,129 @@ def test_a_savings_plan_that_is_not_used_up_keeps_servers_out_of_the_total() -> 
     assert (found.saving, found.in_total) == (D("50.40"), False)
     assert "existing Savings Plan is not used up" in found.reason
     assert pick(result, Kind.SAVINGS_PLAN) == []
+
+
+def plan_of(result: Optimisation) -> list[Suggestion]:
+    return [one for one in pick(result, Kind.SAVINGS_PLAN) if one.in_total]
+
+
+def test_part_time_servers_do_not_lower_the_plan_of_the_others() -> None:
+    fleet = (server(1), server(2, launched_at=AFTER))
+    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "204", 1020))
+    result = optimise(cost, servers=fleet)
+    # The same as for the first server alone: 80 % of 0.14 an hour, and of 144 a month.
+    [found] = plan_of(result)
+    assert "0.112 USD per hour" in found.proposed
+    assert (found.today, found.saving) == (D("115.20"), D("34.56"))
+    assert result.no_plan is None
+
+
+def test_a_part_time_server_that_takes_the_plan_with_a_lower_saving_is_counted() -> None:
+    # r5.large comes first (0.09 / 0.13), and with 30 % off it replaces only 1.01 USD for each
+    # USD of the plan.
+    cost = bill(
+        line("APS3-BoxUsage:m5.xlarge", "144", 720),
+        line("APS3-BoxUsage:r5.large", "46.80", 360, net="32.76"),
+        payments=(
+            paid("BoxUsage:m5.xlarge", "144", 720),
+            paid("BoxUsage:r5.large", "46.80", 360),
+        ),
+    )
+    result = optimise(cost, servers=(server(1), server(2, "r5.large", launched_at=AFTER)))
+    [found] = plan_of(result)
+    # 0.112 an hour, 32.40 USD of it a month on r5.large: 48.24 / 0.14 * 0.2 + 32.76.
+    assert found.today == D("101.67")
+
+
+def test_no_plan_where_a_reservation_covers_unknown_hours() -> None:
+    """m5.large runs in office hours and takes the reservation then, m5.xlarge at night."""
+    cost = bill(
+        line("APS3-BoxUsage:m5.xlarge", "129.60", 720),
+        line("APS3-BoxUsage:m5.large", "18", 300),
+        payments=(
+            paid("BoxUsage:m5.xlarge", "30", 150),
+            paid("BoxUsage:m5.xlarge", "68.40", 570, RESERVED),
+            paid("BoxUsage:m5.large", "18", 300, RESERVED),
+        ),
+    )
+    owned = commitment(
+        "reserved_server", region=REGION, description="m5.xlarge", count=1, hourly_commitment=None
+    )
+    fleet = (server(1), server(2, "m5.large", launched_at=AFTER))
+    result = optimise(cost, servers=fleet, commitments=(owned,))
+    assert plan_of(result) == []
+    assert result.no_plan is NoPlan.HOURS_UNKNOWN
+
+
+def test_no_plan_where_a_deleted_server_may_have_used_the_reservation_at_night() -> None:
+    cost = bill(
+        line("APS3-BoxUsage:m4.xlarge", "151.20", 720),
+        line("APS3-BoxUsage:m5.xlarge", "146.40", 1020),
+        payments=(
+            paid("BoxUsage:m4.xlarge", "151.20", 720),
+            paid("BoxUsage:m5.xlarge", "60", 300),
+            paid("BoxUsage:m5.xlarge", "86.40", 720, RESERVED),
+        ),
+    )
+    fleet = (server(1, "m4.xlarge", cpu=BUSY), server(2, launched_at=AFTER))
+    result = optimise(cost, servers=fleet)
+    assert (plan_of(result), result.no_plan) == ([], NoPlan.HOURS_UNKNOWN)
+
+
+def test_the_reason_why_there_is_no_plan() -> None:
+    assert one_server().no_plan is None
+    assert one_server("c5.large", "0.1", operation=RED_HAT).no_plan is NoPlan.NO_SAVING
+    assert one_server(rate="0.14").no_plan is NoPlan.NO_SAVING
+    assert optimise().no_plan is NoPlan.NO_SERVERS
+    late = server(launched_at=BEFORE.replace(month=11, day=16))
+    half = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "72", 360))
+    assert optimise(half, servers=(late,)).no_plan is NoPlan.NONE_ALL_MONTH
+    full = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "144", 720))
+    plan = commitment(hourly_commitment=D("0.1"))
+    unused = optimise(full, servers=(server(),), commitments=(plan,))
+    assert unused.no_plan is NoPlan.PLAN_NOT_USED_UP
+    unread = (RegionStatus(REGION, ("commitments",)),)
+    assert optimise(full, servers=(server(),), regions=unread).no_plan is NoPlan.COMMITMENTS_UNREAD
+
+
+def test_part_time_servers_of_one_type_count_only_when_all_change_alike() -> None:
+    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "120", 600))
+    for second, in_total in ((IDLE, True), (BUSY, False)):
+        fleet = (
+            server(1, cpu=IDLE, launched_at=AFTER),
+            server(2, cpu=second, launched_at=AFTER),
+        )
+        result = optimise(cost, servers=fleet)
+        assert {one.in_total for one in pick(result, Kind.SMALLER)} == {in_total}
+        assert Limit.HOURS_SHARED in result.limits
+    assert Limit.HOURS_SHARED not in optimise(cost, servers=fleet[:1]).limits
+
+
+def test_a_saving_that_needs_the_same_discount_is_not_in_the_total() -> None:
+    """r5.large has a list price of 0.13. The customer pays 0.12 or 0.14 for m5.xlarge."""
+    for net, in_total in (("86.40", False), ("100.80", True)):
+        cost = bill(
+            line("APS3-BoxUsage:m5.xlarge", "144", 720, net=net),
+            payments=(paid("BoxUsage:m5.xlarge", "144", 720),),
+        )
+        result = optimise(cost, servers=(server(cpu=IDLE),))
+        [found] = pick(result, Kind.SMALLER)
+        assert found.in_total is in_total
+        assert ("also applies to the new type" in found.reason) is not in_total
+        assert Limit.SAME_DISCOUNT in result.limits
+        assert (result.saving > 0) is in_total
+
+
+def test_what_the_reader_must_be_told_about_a_bill() -> None:
+    always = {Limit.MONTHLY_TOTALS, Limit.NEW_FOR_OLD, Limit.SAME_DISCOUNT}
+    assert always <= set(one_server().limits)
+    assert not always & set(optimise(servers=(server(),)).limits)
+    # 1.4 % of this plan is unused.
+    for hourly, told in (("0.142", True), ("0.14", False)):
+        cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "100.80", 720, PLANS))
+        plan = commitment(hourly_commitment=D(hourly))
+        result = optimise(cost, servers=(server(),), commitments=(plan,))
+        assert (Limit.PLAN_NEARLY_USED in result.limits) is told
 
 
 def test_unread_commitments_mean_no_advice_on_commitments() -> None:

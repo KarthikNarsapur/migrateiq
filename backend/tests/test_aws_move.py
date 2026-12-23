@@ -831,6 +831,11 @@ def test_a_bucket_that_was_not_measured_is_counted_and_in_no_figure() -> None:
     assert (row.list_today, row.priced_share, row.estimate_gap) == (D("3.00"), D(1), None)
 
 
+PLAN = commitment(
+    kind="savings_plan", region=None, description="Compute", count=None, hourly_commitment=D(1)
+)
+
+
 @pytest.mark.parametrize(
     ("real", "found", "warned"),
     [
@@ -839,7 +844,16 @@ def test_a_bucket_that_was_not_measured_is_counted_and_in_no_figure() -> None:
         ("65.69", (commitment(region=LONDON),), True),
         ("65.69", (commitment(kind="reserved_database"),), True),
         # This one explains it, and follows the servers to the other Region.
-        ("65.69", (commitment(kind="savings_plan", region=None, description="Compute"),), False),
+        ("65.69", (PLAN,), False),
+        # Half off: 0.01 USD an hour explains 7.30 of the 73.00.
+        ("58.40", (replace(PLAN, hourly_commitment=D("0.01")),), False),
+        ("58.39", (replace(PLAN, hourly_commitment=D("0.01")),), True),
+        # The only server is covered in full, so half of the price at most.
+        ("29.20", (commitment(count=1),), False),
+        ("29.19", (commitment(count=9),), True),
+        ("47.45", (commitment(description="m5.medium", count=1),), False),
+        ("47.44", (commitment(description="m5.medium", count=1),), True),
+        ("65.69", (commitment(description="r5.large"),), True),
     ],
 )
 def test_a_discount_that_the_file_does_not_explain_is_a_warning(
@@ -847,8 +861,19 @@ def test_a_discount_that_the_file_does_not_explain_is_a_warning(
 ) -> None:
     cost = bill(line(COMPUTE, "BoxUsage:m5.large", real))
     row = total(move(servers=(server(),), cost=cost, commitments=found), Service.SERVERS)
-    notes = (EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE,) if warned else ()
-    assert row.estimated_target is not None and row.estimated_target.notes == notes
+    assert row.estimated_target is not None
+    unknown = EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE in row.estimated_target.notes
+    assert unknown is warned
+
+
+def test_a_reservation_explains_the_discount_of_a_database_too() -> None:
+    cost = bill(line(RDS, "InstanceUsage:db.t3.medium", "50"))
+    for count in (0, 1):
+        found = (commitment(kind="reserved_database", description="db.t3.medium"),) * count
+        plan = move(databases=ESTATE["databases"], cost=cost, commitments=found)
+        estimate = total(plan, Service.DATABASES).estimated_target
+        assert estimate is not None
+        assert (EstimateNote.UNKNOWN_DISCOUNT_MAY_NOT_MOVE in estimate.notes) is (count == 0)
 
 
 def test_an_unexplained_discount_is_for_servers_and_databases_only() -> None:
