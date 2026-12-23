@@ -1,7 +1,10 @@
-/** What an AWS account has and what it costs. Every text comes from the customer's file. */
+/** What an AWS account has, what it costs, how to pay less and what a move costs. Every text comes from the customer's file. */
 
 import { useState } from "react";
 import type { AwsAccount, AwsCost, CostRow, CountName, UnreadPart } from "../api/awsAccount";
+import { AwsMoveView } from "./AwsMoveView";
+import { regionName } from "./AwsParts";
+import { AwsSavingsView } from "./AwsSavingsView";
 import { grouped } from "./format";
 import { Notice } from "./Notice";
 import { money, PAGE_SIZE, Pager, Panel, TableScroll } from "./ResultsView";
@@ -35,12 +38,6 @@ const NO_COST: Record<Exclude<AwsCost["status"], "available">, string> = {
 
 const MONTH = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 const TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
-
-/** Cost Explorer's own words for a cost without a Region. */
-const REGION_TEXT = new Map([
-  ["global", "Global"],
-  ["NoRegion", "No Region"],
-]);
 
 const percent = (value: number | null): string => (value === null ? "—" : value.toFixed(1));
 
@@ -106,7 +103,8 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
         <h2 id="results-heading">Results</h2>
       </div>
       <p className="results-region">
-        AWS account <bdi className="account-label">{label}</bdi>, read on {TIME.format(new Date(collectedAt))} UTC
+        AWS account <bdi className="account-label">{label}</bdi>, read on {TIME.format(new Date(collectedAt))} UTC.
+        MigrateIQ only recommends: it changes nothing in your account.
       </p>
 
       {unread.length > 0 && (
@@ -157,6 +155,10 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
         </Notice>
       )}
 
+      <AwsSavingsView savings={account.savings} unavailable={account.savingsUnavailable} month={month} />
+      <AwsMoveView move={account.move} unavailable={account.moveUnavailable} />
+
+      <h2>What you have today</h2>
       <div className="panels">
         <Panel title="What is in the account">
           <table className="key-values">
@@ -171,10 +173,6 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
           </table>
         </Panel>
 
-        <Panel title="Savings advice is coming next">
-          <p>This assessment shows what you have and what it costs today. It does not suggest changes yet.</p>
-        </Panel>
-
         {cost.status === "available" && (
           <>
             <CostTable
@@ -186,7 +184,7 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
             <CostTable
               title={`Cost by Region, ${month}`}
               column="Region"
-              rows={cost.byRegion.map((row) => ({ ...row, name: REGION_TEXT.get(row.name) ?? row.name }))}
+              rows={cost.byRegion.map((row) => ({ ...row, name: regionName(row.name) }))}
               currency={cost.currency}
             />
           </>

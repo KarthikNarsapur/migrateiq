@@ -4,7 +4,8 @@
  * A field that is not known here is ignored. Texts come from the customer's file: render as text only.
  */
 
-import { isRecord, isUtcTimestamp } from "./check";
+import { parseAdvice, type AwsAdvice } from "./awsAdvice";
+import { BadValue, check, count, isUtcTimestamp, list, money, oneOf, orNull, percent, record, SHORT_TEXT, text } from "./check";
 
 const PARTS = ["servers", "disks", "cpu", "memory", "databases", "buckets", "commitments"] as const;
 const COUNTS = ["servers", "disks", "databases", "buckets", "commitments"] as const;
@@ -14,10 +15,6 @@ const MAX_REGIONS = 60;
 /** 50, and the rest added up as "Other". */
 const MAX_COST_ROWS = 51;
 const MAX_SERVERS = 500;
-/** Generous: the backend limits texts to 64 and 256 before it normalises them, which can lengthen them. */
-const SHORT_TEXT = 256;
-const LONG_TEXT = 1024;
-const MONEY = /^-?[0-9]{1,15}\.[0-9]{2}$/;
 const MONTH = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
 
 export type UnreadPart = (typeof PARTS)[number];
@@ -58,7 +55,7 @@ export interface AwsServer {
   readonly cpuP95: number | null;
 }
 
-export interface AwsAccount {
+export interface AwsAccount extends AwsAdvice {
   readonly kind: "aws_account";
   readonly label: string;
   /** UTC. */
@@ -70,51 +67,6 @@ export interface AwsAccount {
   /** At most 500; counts.servers is the full number. */
   readonly servers: readonly AwsServer[];
 }
-
-class BadValue extends Error {}
-
-function check(ok: boolean): asserts ok {
-  if (!ok) throw new BadValue();
-}
-
-function record(value: unknown): Record<string, unknown> {
-  check(isRecord(value));
-  return value;
-}
-
-function list<T>(value: unknown, max: number, item: (value: Record<string, unknown>) => T): T[] {
-  check(Array.isArray(value) && value.length <= max);
-  return value.map((one) => item(record(one)));
-}
-
-function text(value: unknown, max = LONG_TEXT): string {
-  // Counted in code points, as the backend does.
-  check(typeof value === "string" && value !== "" && [...value].length <= max);
-  return value;
-}
-
-function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
-  const found = allowed.find((one) => one === value);
-  check(found !== undefined);
-  return found;
-}
-
-function money(value: unknown): string {
-  check(typeof value === "string" && MONEY.test(value));
-  return value;
-}
-
-function count(value: unknown): number {
-  check(typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
-  return value;
-}
-
-function percent(value: unknown): number | null {
-  check(value === null || (typeof value === "number" && value >= 0 && value <= 100));
-  return value;
-}
-
-const orNull = <T>(value: unknown, parse: (value: unknown) => T): T | null => (value === null ? null : parse(value));
 
 function parseCost(value: unknown): AwsCost {
   const cost = record(value);
@@ -171,6 +123,7 @@ function parse(value: unknown): AwsAccount {
     counts,
     cost: parseCost(aws.cost),
     servers,
+    ...parseAdvice(aws),
   };
 }
 

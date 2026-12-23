@@ -19,13 +19,15 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 | Step | Call | Notes |
 |------|------|-------|
 | Upload | `POST /assessments/upload-url` `{file_name, size, content_type}` | Returns a **pre-signed POST form** (not a PUT). The browser posts the signed fields, then the file last, to the uploads bucket. The form's `Content-Type` must equal the file's type and its origin must equal `VITE_UPLOAD_ORIGIN`, or the app refuses it. No token is sent to S3. |
-| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50", region: "eu-west-1"}`, or `{}` for the file of an AWS account | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (given up after 5 tries in a row). |
+| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50", region: "eu-west-1"}`, or `{}` or `{move: {...}}` for the file of an AWS account | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (given up after 5 tries in a row). |
 | List | `GET /assessments` | The last 7 days for History: file name, kind, date, status and server count, newest first, at most 200. |
 | Status | `GET /assessments/{id}` | Polled every 3 s for a minute, then every 10 s, for at most 20 minutes (slower in the background: see "Running assessments"). A 503, a 429 or a network failure is tried again, and given up after 5 tries in a row. 404 not found (or another tenant's), 410 result expired, 503 not presentable. |
 | Report | `GET /assessments/{id}/report/{pdf,csv}` | `{assessment_id, format, url, expires_in}` (`docs/reports.md`); 404, 409 (not completed or `report_not_available`), 410, 503 get generic messages. The link must be on exactly the configured reports origin, with no credentials, the key `results/<tenant>/<id>/<attempt uuid>.<format>`, a signature, and the echoed id and format must match. The download window is opened synchronously in the click (no popup blocking), its opener is cut, and its location is set after the link is checked. |
 
 An AWS account assessment has `kind: "aws_account"` and its own body (`docs/aws-assessment-api.md`), checked in
-`api/awsAccount.ts`. It has no reports, so the page offers none.
+`api/awsAccount.ts` and, for savings and the move, `api/awsAdvice.ts`. Their codes get their words in
+`components/awsWords.ts`; one that is not known there gets a neutral sentence, never the code. It has no
+reports, so the page offers none.
 
 Results of a server list are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
 "aws-price-list"` (CLAUDE.md rule 13, checked again on this side). Errors are shown as fixed,
@@ -39,7 +41,7 @@ API Gateway error responses). React escapes all text; there is no
 | `/` | Overview of On-Prem to AWS (signed in) or the landing page (signed out) |
 | `/on-prem/new` | Upload an inventory; also where a deletion leads |
 | `/on-prem/history` | The assessments of the last 7 days, of both kinds |
-| `/aws-to-aws` | The steps for an AWS account: the collector script, and the upload of its file |
+| `/aws-to-aws` | The steps for an AWS account: the collector script, the upload of its file, and an optional move to compare |
 | `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |

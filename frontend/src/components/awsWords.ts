@@ -1,0 +1,276 @@
+/**
+ * The words for the codes in the savings and the move of an AWS account (docs/aws-assessment-api.md,
+ * docs/aws-cost-optimisation.md and docs/aws-move.md). A test compares them with the backend's codes.
+ */
+
+type Words = Readonly<Record<string, string>>;
+
+/** The words for a code. One that is not known here gives the neutral words, never the code. */
+export function say(code: string, words: Words, neutral: string): string {
+  return Object.hasOwn(words, code) ? (words[code] ?? neutral) : neutral;
+}
+
+/** The same for a list. Codes that are not known give the neutral sentence once. */
+export const sayAll = (codes: readonly string[], words: Words, neutral: string): string[] => [
+  ...new Set(codes.map((code) => say(code, words, neutral))),
+];
+
+export const OTHER_REASON = "There is another reason, which this page cannot name yet.";
+export const OTHER_WARNING = "There is one more thing to check about this figure, which this page cannot name yet.";
+
+const NEW_UPLOAD = "Run the script and upload its new file to try again.";
+const NO_PRICES = "We have no current AWS prices for these Regions, so we show no figures.";
+
+export const SAVINGS_UNAVAILABLE: Words = {
+  prices_unavailable: `${NO_PRICES} ${NEW_UPLOAD}`,
+  no_resources: "The file has no server, disk, database or bucket in a known Region.",
+  calculation_failed: `Something went wrong on our side. ${NEW_UPLOAD}`,
+  result_too_large: "This account has more suggestions than the result can hold.",
+  older_result: "This assessment was made before MigrateIQ could suggest savings. Run the script and upload its new file to get them.",
+};
+
+export const MOVE_UNAVAILABLE: Words = {
+  prices_unavailable: `${NO_PRICES} ${NEW_UPLOAD}`,
+  nothing_to_move: "The Regions you chose have no server, disk, database or bucket to move.",
+  calculation_failed: `Something went wrong on our side. ${NEW_UPLOAD}`,
+  result_too_large: "This account has more to compare than the result can hold.",
+};
+
+export const KIND: Words = {
+  smaller_size: "Smaller size",
+  newer_generation: "Newer type",
+  graviton: "AWS Graviton (ARM) type",
+  gp2_to_gp3: "gp2 disk to gp3",
+  unattached_volume: "Disk that no server uses",
+  disks_of_a_stopped_server: "Disks of a stopped server",
+  s3_infrequent_access: "Cheaper S3 storage class",
+  savings_plan: "Savings Plan",
+  reserved_database: "Reserved database",
+};
+export const OTHER_KIND = "Other change";
+
+const LIMITS_CAN_BE_LOWER = "Check the disk and network limits: they can be lower.";
+const SNAPSHOT = "A snapshot that you keep has its own cost, which is not taken off here.";
+const WHOLE_TERM = "You pay for the whole term, also when nothing uses it.";
+
+export const KIND_REASON: Words = {
+  smaller_size: `It uses less than it has. ${LIMITS_CAN_BE_LOWER}`,
+  newer_generation: `A newer type costs less. ${LIMITS_CAN_BE_LOWER}`,
+  graviton: `Graviton types cost less. Test your software on ARM first. ${LIMITS_CAN_BE_LOWER}`,
+  gp2_to_gp3: "gp3 gives the same speed for less. You can change it while the disk is in use.",
+  unattached_volume: `No server uses this disk. Delete it if nobody needs its data. ${SNAPSHOT}`,
+  disks_of_a_stopped_server: `The server is stopped, but its disks still cost money. Delete both if nobody needs them. ${SNAPSHOT}`,
+  s3_infrequent_access:
+    "Only for data that is read less than once a month. We do not know how often yours is read. Reading it and moving it cost extra.",
+  savings_plan: `Servers cost less when you commit to an amount per hour. ${WHOLE_TERM}`,
+  reserved_database: `Databases that always run cost less when you reserve them. ${WHOLE_TERM}`,
+};
+/** Added for a database that gets another class. */
+export const CHECK_ENGINE = "Check that your database version supports the new class.";
+
+export const SUGGESTION_NOTE: Words = {
+  too_small_for_the_highest_peak: "The new size is too small for the highest peak. Work such as a nightly job would take longer.",
+  memory_not_reduced: "The memory stays the same, because its use was not measured or it is needed.",
+  half_core_vcpus: "A vCPU of the new type is half a processor core, not a full one.",
+  needs_todays_discount: "This saves only if today's discount also applies to the new type.",
+  hours_not_known: "We do not know how long it ran in the month, so its cost here can be too high.",
+  hours_shared: "The bill adds up the hours of several servers that ran part of the time, so each saving is an estimate.",
+  existing_plan_may_already_pay: "You have a Savings Plan that is not used up. It may already pay for this.",
+  instead_of_1_year: "This replaces the 1-year commitment. Never add the two.",
+  a_new_server_may_use_the_plan: "A new server that is not in the bill yet may use the plan first. We do not know what it costs today.",
+};
+
+export const CONFIDENCE: Words = { high: "High", medium: "Medium", low: "Low" };
+
+export const NO_PLAN: Words = {
+  commitments_not_read: "Your Savings Plans and Reserved Instances could not be read in every Region.",
+  an_existing_plan_is_not_used_up: "You have a Savings Plan that is not used up yet.",
+  no_server_with_on_demand_cost: "No server has an on-demand cost that we can price.",
+  no_server_ran_all_month: "No server ran for the whole month.",
+  existing_commitments_cover_unknown_hours: "The bill does not say which hours your existing commitments already pay for.",
+  a_server_that_is_not_in_the_bill_may_use_the_plan:
+    "A new server that is not in the bill yet may use a plan first, so we show the plan as an option only.",
+  a_plan_would_not_be_cheaper: "A plan would cost as much as today, or more.",
+};
+
+/** A server, disk and so on: one, and several. */
+export const RESOURCE: Readonly<Record<string, readonly [string, string]>> = {
+  server: ["server", "servers"],
+  disk: ["disk", "disks"],
+  database: ["database", "databases"],
+  bucket: ["bucket", "buckets"],
+  database_class: ["group of databases of one class", "groups of databases of one class"],
+  servers: ["server", "servers"],
+  disks: ["disk", "disks"],
+  databases: ["database", "databases"],
+  buckets: ["bucket", "buckets"],
+};
+
+export const SKIPPED: Words = {
+  not_priced_or_not_in_the_bill: "It has no price, or no cost in the bill.",
+  no_list_price: "We have no AWS list price for it, for example because of its software licence.",
+  a_commitment_may_already_pay: "A Savings Plan or reservation may already pay for it.",
+  spot: "It runs at a Spot price, which changes all the time.",
+  scheduled_or_capacity_block: "It runs in reserved time slots, which we do not compare.",
+  dedicated_hardware: "It runs on dedicated hardware, which we do not compare.",
+  special_hardware: "It has special hardware, such as local disks or a GPU, which we do not compare.",
+  not_enough_cpu_history: "There is less than one week of CPU data. A newer type can still be suggested.",
+  hours_it_ran_last_month_not_known:
+    "We do not know how long it ran in the month. Its changes are only under the options, not in the total.",
+  not_shown_to_run_all_the_time_so_no_reservation: "It does not seem to run all the time, so we suggest no reservation.",
+  no_reservation_is_sold: "We found no reservation for it: AWS sells none, or we have no price.",
+  a_reservation_would_not_be_cheaper: "A reservation would cost as much as today, or more.",
+};
+
+export const UNMATCHED: Words = {
+  other_service: "Services that we do not analyse",
+  unknown_usage: "Usage that we do not analyse, such as snapshots and requests",
+  commitment_fee: "The unused part of your commitments",
+  no_resource: "Things that were deleted, stopped or restarted, or that could not be read",
+  cannot_split: "Costs that we cannot divide between your resources",
+};
+export const OTHER_UNMATCHED = "Other costs";
+
+export const LIMIT: Words = {
+  estimated_from_list_prices: "The figures come from AWS list prices, not from your bill.",
+  shared_commitments_not_visible: "Savings Plans and reservations that another account shares with you are not in the file.",
+  discounts_not_in_the_costs: "Your bill has discounts that these costs do not include. The real saving can be smaller.",
+  bill_changed_while_it_was_read: "AWS changed the bill while the script read it, so some amounts may not fit together.",
+  how_servers_were_paid_for_is_not_known: "The bill does not say how your servers were paid for. We estimate it from the price.",
+  commitments_not_read_so_none_is_suggested_and_savings_may_be_too_high:
+    "Some Savings Plans and reservations could not be read. We suggest no new ones there, and the savings can be too high.",
+  monthly_totals_do_not_show_the_hours_of_use: "The bill has totals for the month. It does not show at which hours things ran.",
+  hours_of_part_time_servers_of_one_type_are_shared_out:
+    "Some servers of the same type ran part of the month. The bill has their hours together, so we divide them.",
+  a_new_resource_may_have_replaced_a_deleted_one: "Something new can have the cost of something that you deleted last month.",
+  savings_assume_the_new_type_gets_the_same_discount: "We assume that the new types get the same discount as today.",
+  some_servers_have_no_cost_in_the_bill: "Some servers are new and not in the bill yet. Their cost and savings are not in these figures.",
+  a_savings_plan_up_to_2_percent_unused_counts_as_used_up: "A Savings Plan with up to 2% unused counts as fully used.",
+};
+
+export const SERVICE: Words = {
+  servers: "Servers (EC2)",
+  disks: "Disks (EBS)",
+  databases: "Databases (RDS and Aurora)",
+  buckets: "Buckets (S3)",
+};
+export const OTHER_SERVICE = "Other service";
+
+export const ESTIMATE_NOTE: Words = {
+  discount_may_not_move: "This can be too low: a Savings Plan or reservation that lowers your cost today may not move.",
+  unknown_discount_may_not_move: "This can be too low: you pay less than the list price today, and that discount may not move.",
+  commitments_unread: "This can be too low: some Savings Plans and reservations could not be read, and they may not move.",
+};
+
+export const ESTIMATE_GAP: Words = {
+  no_bill: "There is no bill in the file.",
+  part_unread: "The script could not read everything in this Region.",
+  no_real_cost: "The bill has no cost for it.",
+  nothing_to_compare: "Nothing here has a price in both Regions.",
+  size_unknown: "The size of something without a price is not known.",
+  share_too_small: "Too little of it has a price in both Regions.",
+  bill_far_from_list: "The bill is too different from the list prices of the same things.",
+};
+
+export const NOT_PRICED: Words = {
+  today_not_priced: "We have no price for it in its Region today.",
+  target_not_priced: "We have no price for it in the target Region. It may still be sold there.",
+  not_offered: "The target Region does not offer it.",
+  spot: "It runs at a Spot price, which changes all the time.",
+  other_lifecycle: "It runs in reserved time slots, which we do not price.",
+  tenancy: "It runs on dedicated hardware, which we do not price.",
+  serverless: "Its cost depends on use (serverless), which we do not price.",
+  size_unknown: "Its size is not known.",
+  not_measured: "AWS gave no size for it. It may be empty.",
+  cluster_not_in_file: "Its database cluster is not in the file.",
+};
+
+export const ITEM_NOTE: Words = {
+  stopped: "It is stopped, so there is no cost for the machine itself.",
+  deleted: "It is being deleted, so it has no cost.",
+  empty: "It is empty, so it has no cost.",
+  priced_with_cluster: "Its price is counted with its cluster.",
+  requests_not_included: "The price does not include the charge for each read and write.",
+  performance_not_included: "The price does not include the extra speed that you pay for.",
+  cluster_not_in_file: "The price does not include its storage, because its cluster is not in the file.",
+};
+export const OTHER_NOTE = "There is something to check about its price, which this page cannot name yet.";
+
+export const BLOCKER: Words = {
+  server_type: "Server type",
+  database_class: "Database class",
+  disk_type: "Disk type",
+  database_storage: "Database storage",
+  storage_class: "S3 storage class",
+};
+export const OTHER_BLOCKER = "Other";
+
+export const BLOCKER_NOTE: Words = {
+  engine_version_not_checked: "We did not check your database version. An old one may need an upgrade first.",
+};
+
+/** The operation codes of AWS for the system of a server. */
+export const SYSTEM: Words = {
+  RunInstances: "Linux",
+  "RunInstances:0002": "Windows",
+  "RunInstances:0010": "Red Hat Enterprise Linux",
+  "RunInstances:000g": "SUSE Linux",
+};
+
+/** How a database runs: the last part of its description. */
+const DEPLOYMENT: Words = {
+  single: "one zone",
+  multi: "Multi-AZ",
+  cluster: "Multi-AZ cluster",
+  io_optimized: "Aurora I/O-Optimized",
+};
+/** "db.r5.large, postgres, multi" with words for the last part, where it is known. */
+export const databaseText = (text: string): string =>
+  text.replace(/[^ ,]+$/, (last) => say(last, DEPLOYMENT, last));
+
+/** AWS's names for the types of Savings Plans. */
+export const PLAN: Words = {
+  Compute: "Compute Savings Plan",
+  EC2Instance: "EC2 Instance Savings Plan",
+  SageMaker: "SageMaker Savings Plan",
+};
+
+export const LEFT_OUT: Words = {
+  not_in_file: "the file has nothing about this Region",
+  no_prices: "we have no AWS prices for this Region",
+};
+export const OTHER_LEFT_OUT = "it could not be compared";
+
+export const BILL_WARNING: Words = {
+  servers_by_payment_exceeds_lines:
+    "Two parts of the bill do not agree on the cost of your servers, so figures from the bill can be wrong by some amount.",
+};
+
+export const COMMITMENT: Words = {
+  savings_plan: "Savings Plan",
+  reserved_server: "Reserved server",
+  reserved_database: "Reserved database",
+};
+export const OTHER_COMMITMENT = "Other commitment";
+
+export const TIED_TO: Words = {
+  region: "It works only in its own Region.",
+  account: "It stays with the old account. In one AWS organisation it can still help the new account, if sharing is on.",
+};
+export const OTHER_TIE = "It may not move.";
+
+export const NOT_INCLUDED: Words = {
+  snapshots_and_images: "Snapshots, backups and machine images, and the temporary copies that a move makes",
+  network_components: "Load balancers, NAT gateways, public IP addresses, VPN and Direct Connect",
+  data_transfer_at_the_target: "Data transfer after the move: to the internet, between zones and to other Regions",
+  requests: "S3 and disk requests, reading from archive storage, and early deletion",
+  encryption_keys: "Encryption keys, and copying data that is encrypted with them",
+  changes_during_the_move: "Data that changes during the move and is sent again",
+  tools_and_downtime: "Tools, tests, downtime and the time of your people",
+  licences: "Software licences and AWS Marketplace subscriptions, which can belong to one account",
+  transfer_between_zones: "Data transfer between zones, when the copy goes to another zone",
+  object_copy_requests: "The requests that copy each S3 object",
+  shared_snapshots: "Snapshots that you share with the other account",
+  encryption_again: "Encrypting data again with the keys of the other account",
+};
+export const OTHER_NOT_INCLUDED = "Something else that this page cannot name yet";

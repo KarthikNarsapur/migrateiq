@@ -4,7 +4,8 @@
  *   POST /assessments/upload-url        {file_name, size, content_type}
  *        -> 200 {assessment_id, upload: {url, fields}, expires_in}   (pre-signed S3 POST form)
  *   POST /assessments/{id}/start        {current_monthly_cost: "1234.56", region: "eu-west-1"}
- *                                       or {} for the file of an AWS account (docs/aws-assessment-api.md)
+ *                                       or {} or {move: {...}} for the file of an AWS account
+ *                                       (docs/aws-assessment-api.md)
  *        -> 202 {status: "PENDING"}            scan not finished: call start again later
  *        -> 202 {status: "QUEUED", assessment_id}
  *        -> 200 terminal state                  COMPLETED / REJECTED / INVALID / FAILED / EXPIRED
@@ -66,11 +67,23 @@ export interface ServerListStart {
   readonly region: string;
 }
 
+/** The file of an AWS account, with a move to compare as well. `move` is sent as it is. */
+export interface AwsMoveStart {
+  readonly move: {
+    readonly target_region: string;
+    readonly account: "same" | "other";
+    /** A whole number, 0 to 365. */
+    readonly both_sides_days: number;
+    /** Left out: every Region with resources. */
+    readonly source_regions?: readonly string[];
+  };
+}
+
 /**
  * What an assessment is started with. The first start decides; a repeat with other values is no error.
  * The file of an AWS account needs no answers from the user.
  */
-export type StartInput = ServerListStart | "aws_account";
+export type StartInput = ServerListStart | "aws_account" | AwsMoveStart;
 
 export type Cell = string | number | boolean | null;
 
@@ -347,7 +360,11 @@ export async function startAssessment(
     method: "POST",
     path: assessmentPath(assessmentId, "/start"),
     body:
-      input === "aws_account" ? {} : { current_monthly_cost: input.currentMonthlyCost, region: input.region },
+      input === "aws_account"
+        ? {}
+        : "move" in input
+          ? { move: input.move }
+          : { current_monthly_cost: input.currentMonthlyCost, region: input.region },
     ...(signal && { signal }),
   });
   return parseState(response.body);

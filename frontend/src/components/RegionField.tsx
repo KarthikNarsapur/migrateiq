@@ -10,6 +10,8 @@ export const REGION_PROBLEM = "Choose the AWS Region whose prices to use.";
  */
 export function RegionField({
   id,
+  label = "AWS Region for prices",
+  hint = "Prices differ between Regions. The estimate uses the On-Demand prices of the one you choose.",
   value,
   problem,
   disabled = false,
@@ -17,6 +19,8 @@ export function RegionField({
   onChange,
 }: {
   readonly id: string;
+  readonly label?: string;
+  readonly hint?: string;
   /** "" while nothing is chosen. */
   readonly value: string;
   readonly problem: string | null;
@@ -27,10 +31,10 @@ export function RegionField({
   return (
     <>
       <label className="field-label" htmlFor={id}>
-        AWS Region for prices
+        {label}
       </label>
       <p id={`${id}-hint`} className="field-hint">
-        Prices differ between Regions. The estimate uses the On-Demand prices of the one you choose.
+        {hint}
       </p>
       <select
         ref={selectRef}

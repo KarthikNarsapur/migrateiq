@@ -10,7 +10,7 @@ import { parseAwsAccount } from "../src/api/awsAccount";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { AwsResultsView } from "../src/components/AwsResultsView";
 import { PERMISSIONS } from "../src/components/AwsScreen";
-import { fakePolicy, jsonResponse, testConfig } from "./helpers";
+import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -166,7 +166,7 @@ describe("the results", () => {
       ["web-1", "ap-south-1", "t2.medium", "3.1", "12.0", "running", "Linux/UNIX", "i-00000000000000001"],
     ]);
     expect(view.textContent).not.toContain("incomplete");
-    expect(view.textContent).toContain("Savings advice is coming next");
+    expect(view.textContent?.split("MigrateIQ only recommends")).toHaveLength(2);
     expect(view.textContent).not.toMatch(/PDF|CSV|you (can|could|will) save/i);
     expect(view.querySelector("button")).toBeNull();
   });
@@ -399,6 +399,88 @@ describe("the page", () => {
     expect(view.querySelector(".chosen-file")).toBeNull();
   });
 
+  const field = (view: HTMLElement, label: string) =>
+    [...view.querySelectorAll("main label")].find((l) => l.textContent === label)?.querySelector("input") as HTMLInputElement;
+  const tick = (view: HTMLElement, label: string) => act(() => field(view, label).click());
+  function days(view: HTMLElement, value: string): void {
+    const input = view.querySelector("#move-days, #resume-move-days") as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    act(() => void input.dispatchEvent(new Event("input", { bubbles: true })));
+  }
+  const target = (view: HTMLElement) => view.querySelector("main select") as HTMLSelectElement;
+
+  it("offers a move once a file is chosen, and sends exactly what was chosen", async () => {
+    answers = [{ status: "QUEUED" }];
+    const view = await open();
+    expect(view.querySelector(".move-fields")).toBeNull();
+    pick(view, JSON_FILE);
+    expect(view.querySelector(".move-fields")?.textContent).toContain("We delete your file after reading it");
+    tick(view, "Compare a move as well");
+    choose(target(view), "ap-southeast-1");
+    tick(view, "Another account");
+    days(view, "0");
+    tick(view, "Only some Regions");
+    tick(view, "Asia Pacific (Mumbai), ap-south-1");
+    tick(view, "Europe (Ireland), eu-west-1");
+    tick(view, "Europe (Ireland), eu-west-1");
+    await press(view, "Upload and assess");
+    expect(sent[2]).toEqual([
+      "POST",
+      `/${ID}/start`,
+      { move: { target_region: "ap-southeast-1", account: "other", both_sides_days: 0, source_regions: ["ap-south-1"] } },
+    ]);
+  });
+
+  it("moves all Regions for 30 days in the same account unless told otherwise", async () => {
+    answers = [{ status: "QUEUED" }];
+    const view = await open();
+    pick(view, JSON_FILE);
+    tick(view, "Compare a move as well");
+    choose(target(view), "eu-west-1");
+    await press(view, "Upload and assess");
+    expect(sent[2]?.[2]).toEqual({ move: { target_region: "eu-west-1", account: "same", both_sides_days: 30 } });
+  });
+
+  it("refuses a move that is not complete, goes to its field and sends nothing", async () => {
+    const view = await open();
+    pick(view, JSON_FILE);
+    tick(view, "Compare a move as well");
+    const refused = async (id: string, words: string) => {
+      await press(view, "Upload and assess");
+      expect(view.querySelector("[role=alert]")?.textContent).toContain(words);
+      expect(document.activeElement?.id).toBe(id);
+    };
+    await refused("move-target", "Choose the AWS Region to move to.");
+    choose(target(view), "ap-south-1");
+    for (const wrong of ["", "366", "-1", "1.5", "1e2", "ten"]) {
+      days(view, wrong);
+      await refused("move-days", "from 0 to 365");
+    }
+    days(view, "365");
+    tick(view, "Only some Regions");
+    await refused("move-sources", "at least one Region");
+    tick(view, "Asia Pacific (Mumbai), ap-south-1");
+    await refused("move-sources", "cannot move to itself");
+    expect(sent).toEqual([]);
+    tick(view, "Compare a move as well");
+    answers = [{ status: "QUEUED" }];
+    await press(view, "Upload and assess");
+    expect(sent[2]?.[2]).toEqual({});
+  });
+
+  it("offers the move again for one that was left waiting", async () => {
+    list = [listed("PENDING")];
+    answers = [{ status: "PENDING" }];
+    const view = await open(`/assessments/${ID}`);
+    tick(view, "Compare a move as well");
+    await press(view, "Start");
+    expect(document.activeElement?.id).toBe("resume-move-target");
+    choose(target(view), "eu-west-1");
+    answers = [{ status: "QUEUED" }];
+    await press(view, "Start");
+    expect(sent.at(-1)?.[2]).toEqual({ move: { target_region: "eu-west-1", account: "same", both_sides_days: 30 } });
+  });
+
   it("shows its own stages while it runs, and is listed on its own page only", async () => {
     answers = [{ status: "QUEUED" }];
     const view = await open();
@@ -419,7 +501,7 @@ describe("the page", () => {
     list = [listed("PENDING")];
     answers = [{ status: "PENDING" }];
     const view = await open(`/assessments/${ID}`);
-    expect(view.querySelector("main input, main select")).toBeNull();
+    expect(view.querySelector("main select, main input:not([type=checkbox])")).toBeNull();
     answers = [{ status: "QUEUED" }];
     await press(view, "Start");
     expect(sent.at(-1)).toEqual(["POST", `/${ID}/start`, {}]);
@@ -442,7 +524,7 @@ describe("the page", () => {
     list = [listed("PENDING")];
     await press(view, "Try again");
     expect(view.querySelector("main [role=alert]")).toBeNull();
-    expect(view.querySelector("main input, main select")).toBeNull();
+    expect(view.querySelector("main select, main input:not([type=checkbox])")).toBeNull();
     answers = [{ status: "QUEUED" }];
     await press(view, "Start");
     expect(sent.at(-1)).toEqual(["POST", `/${ID}/start`, {}]);

@@ -4,13 +4,24 @@
  * test ties the names, the command and the limits to the script.
  */
 
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type FormEvent,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import { AlertIcon, ArrowRightIcon, CheckIcon, DownloadIcon, ScanIcon } from "../landing/icons";
 import { AWS_GUARD_MESSAGES } from "../messages";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { AWS_INVENTORY_TYPES, JSON_TYPE } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
 import { FileField } from "./FileField";
+import { MoveFields, NO_MOVE, readMove, type MoveDraft, type MoveProblem } from "./MoveFields";
 import { RunningPanel } from "./RunningPanel";
 import { useUpload } from "./useUpload";
 
@@ -104,24 +115,32 @@ function Points({ items }: { readonly items: readonly ReactNode[] }) {
   );
 }
 
+/** What is filled in but not submitted. The App holds it, so it outlives a visit to another page. */
+export interface AwsDraft {
+  readonly file: File | null;
+  readonly move: MoveDraft;
+}
+
+export const EMPTY_AWS_DRAFT: AwsDraft = { file: null, move: NO_MOVE };
+
 export function AwsScreen({
   tracker,
   assessments,
-  file,
-  onFile,
+  draft: { file, move },
+  onDraft,
   onUploaded,
 }: {
   readonly tracker: AssessmentTracker;
   readonly assessments: readonly TrackedAssessment[];
-  /** Chosen but not submitted. The App holds it, so it outlives a visit to another page. */
-  readonly file: File | null;
-  readonly onFile: (file: File | null) => void;
+  readonly draft: AwsDraft;
+  readonly onDraft: Dispatch<SetStateAction<AwsDraft>>;
   readonly onUploaded: (assessmentId: string) => void;
 }) {
   const [problem, setProblem] = useState<string | null>(null);
+  const [moveProblem, setMoveProblem] = useState<MoveProblem | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const clearFile = useCallback(() => onFile(null), [onFile]);
-  const { busy, status, error, clearError, uploading, upload } = useUpload(tracker, clearFile, onUploaded);
+  const clearDraft = useCallback(() => onDraft(EMPTY_AWS_DRAFT), [onDraft]);
+  const { busy, status, error, clearError, uploading, upload } = useUpload(tracker, clearDraft, onUploaded);
 
   // After a refused submit, go to the field to correct (once it is enabled again).
   useEffect(() => {
@@ -131,12 +150,18 @@ export function AwsScreen({
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setProblem(null);
+    setMoveProblem(null);
     clearError();
     if (file === null) {
       setProblem("Choose a file to upload.");
       return;
     }
-    const failure = await upload(file, AWS_INVENTORY_TYPES, "aws-to-aws", "aws_account");
+    const input = readMove(move);
+    if (typeof input === "object" && "field" in input) {
+      setMoveProblem(input);
+      return;
+    }
+    const failure = await upload(file, AWS_INVENTORY_TYPES, "aws-to-aws", input);
     if (failure !== null) setProblem(AWS_GUARD_MESSAGES[failure]);
   }
 
@@ -145,8 +170,9 @@ export function AwsScreen({
       <header className="start-hero">
         <h1>AWS to AWS</h1>
         <p>
-          See what is in your AWS account and what it costs. You run our read-only script in your
-          account, then upload the file it writes.
+          See what is in your AWS account, what it costs, how to pay less, and what a move to another
+          Region or account would cost. You run our read-only script in your account, then upload the
+          file it writes.
         </p>
       </header>
 
@@ -233,11 +259,23 @@ export function AwsScreen({
                   disabled={busy}
                   inputRef={fileInput}
                   onChoose={(next) => {
-                    onFile(next);
+                    onDraft((draft) => ({ ...draft, file: next }));
                     setProblem(null);
                   }}
                   onProblem={setProblem}
                 />
+                {file !== null && (
+                  <MoveFields
+                    id="move"
+                    draft={move}
+                    problem={moveProblem}
+                    disabled={busy}
+                    onChange={(next) => {
+                      onDraft((draft) => ({ ...draft, move: next }));
+                      setMoveProblem(null);
+                    }}
+                  />
+                )}
                 <div className="form-submit">
                   <button type="submit" className="lp-btn lp-btn-primary lp-btn-lg" disabled={busy}>
                     {busy && <span className="spinner" aria-hidden="true" />}

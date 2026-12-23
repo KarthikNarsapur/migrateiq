@@ -9,7 +9,7 @@ import { beginSignIn, beginSignUp, signOut } from "./auth/oauth";
 import { getSession, subscribe } from "./auth/tokenStore";
 import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
-import { AwsScreen } from "./components/AwsScreen";
+import { AwsScreen, EMPTY_AWS_DRAFT, type AwsDraft } from "./components/AwsScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
 import { PlannedScreen } from "./components/PlannedScreen";
@@ -66,7 +66,7 @@ function SignedInApp({
   const { assessments, notices, failedUploads } = useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
   useEffect(() => tracker.connect(), [tracker]);
   const [draft, setDraft] = useState<UploadDraft>(EMPTY_DRAFT);
-  const [awsFile, setAwsFile] = useState<File | null>(null);
+  const [awsDraft, setAwsDraft] = useState<AwsDraft>(EMPTY_AWS_DRAFT);
 
   function open(id: string): void {
     navigate({ name: "assessment", assessmentId: id });
@@ -113,10 +113,10 @@ function SignedInApp({
         <AwsScreen
           tracker={tracker}
           assessments={assessments}
-          file={awsFile}
-          onFile={setAwsFile}
+          draft={awsDraft}
+          onDraft={setAwsDraft}
           onUploaded={(id) => {
-            setAwsFile(null);
+            setAwsDraft(EMPTY_AWS_DRAFT);
             open(id);
           }}
         />
