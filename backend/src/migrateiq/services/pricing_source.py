@@ -28,12 +28,15 @@ from migrateiq.core.price_snapshot import (
     EXPIRY_WARNING_DAYS,
     SnapshotPricingProvider,
     SnapshotRefusedError,
+    VerifiedSnapshot,
     load_snapshot,
 )
 from migrateiq.core.pricing import PricingProvider
 from migrateiq.core.regions import REGION_NAMES
+from migrateiq.core.service_prices import ServicePrices, load_service_prices
 
 SNAPSHOT_DIR = Path(__file__).resolve().parents[1] / "core" / "price_snapshots"
+SERVICE_PRICES_DIR = SNAPSHOT_DIR.with_name("service_prices")
 
 # The alarm metric filters match these messages exactly.
 EXPIRING_EVENT = "price_snapshot_expiring"
@@ -77,6 +80,33 @@ def get_pricing_provider(region: str) -> PricingProvider:
         _cached.pop(region, None)
         _logger.error(REFUSED_EVENT, reason=str(error), region=region)
         raise ServiceUnavailableError(_UNAVAILABLE) from error
+    _warn_if_expiring(provider, now)
+    return provider
+
+
+def service_price_regions() -> frozenset[str]:
+    """The Regions with prices for AWS account assessments (docs/aws-service-prices.md)."""
+    return _packaged(SERVICE_PRICES_DIR)
+
+
+def get_service_prices(region: str) -> ServicePrices:
+    """The Region's verified prices for savings and moves. Read each time: a file takes about
+    30 ms, and all of them together would hold about 50 MB of a warm Lambda."""
+    if region not in service_price_regions():
+        raise ServiceUnavailableError(_UNAVAILABLE)
+    now = datetime.now(UTC)
+    try:
+        prices = load_service_prices(SERVICE_PRICES_DIR / f"{region}.json", now=now)
+        if prices.region != region:
+            raise SnapshotRefusedError("service prices are for another region")
+    except SnapshotRefusedError as error:
+        _logger.error(REFUSED_EVENT, reason=str(error), region=region)
+        raise ServiceUnavailableError(_UNAVAILABLE) from error
+    _warn_if_expiring(prices, now)
+    return prices
+
+
+def _warn_if_expiring(provider: VerifiedSnapshot, now: datetime) -> None:
     days_left = provider.days_until_refusal(now)
     if days_left <= EXPIRY_WARNING_DAYS:
         _logger.warning(
@@ -84,6 +114,5 @@ def get_pricing_provider(region: str) -> PricingProvider:
             days_left=days_left,
             generated_at=provider.generated_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             price_list_version=provider.price_list_version,
-            region=region,
+            region=provider.region,
         )
-    return provider

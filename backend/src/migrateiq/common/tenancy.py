@@ -41,7 +41,7 @@ VIOLATION_EVENT = "tenant_isolation_violation"
 # The only attributes replace_attribute_if may change. Extend it only by editing this file: the
 # method compares and sets a value without a status change, so it must not reach anything that
 # decides access, location, retention or state.
-REPLACEABLE_ATTRIBUTES = frozenset({"requeued_at"})
+REPLACEABLE_ATTRIBUTES = frozenset({"requeued_at", "move"})
 
 _RESERVED_ATTRIBUTES = frozenset({PK_ATTRIBUTE.lower(), SK_ATTRIBUTE.lower()})
 # Names a transition may set: lower snake case. Status values: upper snake case.
@@ -260,6 +260,7 @@ class TenantRepository:
         self, sk: str, *, status: str, attribute: str, expected: Any, new: Any
     ) -> bool:
         """Set one attribute only if the item is in `status` and still holds `expected` there.
+        None also matches an attribute that is not there.
 
         Returns False when the condition fails (someone else got there first). It never creates
         an item and never changes the status; the partition key comes from the tenant context.
@@ -269,11 +270,12 @@ class TenantRepository:
         if attribute not in REPLACEABLE_ATTRIBUTES:
             raise ValidationError("attribute_not_replaceable")
         self._validate_transition_attributes({attribute: new})
+        same = "(attribute_not_exists(#a) OR #a = :old)" if expected is None else "#a = :old"
         try:
             response = self._table.update_item(
                 Key={PK_ATTRIBUTE: self._pk, SK_ATTRIBUTE: sk},
                 UpdateExpression="SET #a = :new",
-                ConditionExpression="attribute_exists(#pk) AND #status = :status AND #a = :old",
+                ConditionExpression=f"attribute_exists(#pk) AND #status = :status AND {same}",
                 ExpressionAttributeNames={
                     "#pk": PK_ATTRIBUTE,
                     "#status": STATUS_ATTRIBUTE,

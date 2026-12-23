@@ -25,11 +25,14 @@ from api_helpers import (
     run_worker,
     seed_assessment,
 )
+from aws_cost_helpers import price_file
 from core_helpers import csv_row, to_csv
 from migrateiq.common import deadline
 from migrateiq.common.auth import TenantContext
+from migrateiq.common.errors import ServiceUnavailableError
 from migrateiq.common.tenancy import VIOLATION_EVENT, TenantRepository
 from migrateiq.core import aws_inventory
+from migrateiq.core.regions import REGION_NAMES
 from migrateiq.handlers import (
     assessment_get,
     assessment_list,
@@ -46,17 +49,21 @@ from test_aws_inventory import encode, line, server, valid, without_cost
 JSON_TYPE = "application/json"
 OK = {"batchItemFailures": []}
 SERVER_BODY = {"current_monthly_cost": "1000.00", "region": "ap-south-1"}
+MOVE = {"target_region": "ap-southeast-1", "account": "same", "both_sides_days": 30}
+OTHER_MOVE = {"target_region": "us-east-1", "account": "other", "both_sides_days": 0}
 
 
 @pytest.fixture(autouse=True)
-def _no_prices(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No price list is available: this kind must never ask for one."""
+def _prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The price list of server assessments is not available: this kind must never ask for it. Its
+    own prices are made up."""
 
     def refuse(_region: str) -> Any:
         raise AssertionError("an AWS account assessment asked for prices")
 
     monkeypatch.setattr(assessment_start, "get_pricing_provider", refuse)
     monkeypatch.setattr(assessment_worker, "get_pricing_provider", refuse)
+    monkeypatch.setattr(processing, "get_service_prices", price_file)
 
 
 def item_of(env: Any, assessment: SimpleNamespace, tenant: str = "tenant-a") -> dict[str, Any]:
@@ -128,6 +135,18 @@ def completed_servers(env: Any, monkeypatch: pytest.MonkeyPatch) -> SimpleNamesp
     return assessment
 
 
+def stored_document(env: Any, assessment: SimpleNamespace) -> dict[str, Any]:
+    key = item_of(env, assessment)["result_key"]
+    document = json.loads(env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read())
+    assert isinstance(document, dict)
+    return document
+
+
+def store_document(env: Any, assessment: SimpleNamespace, document: dict[str, Any]) -> None:
+    key = item_of(env, assessment)["result_key"]
+    env.s3.put_object(Bucket=REPORTS_BUCKET, Key=key, Body=json.dumps(document).encode())
+
+
 def is_visible(env: Any, key: str) -> bool:
     return bool(env.s3.list_objects_v2(Bucket=UPLOAD_BUCKET, Prefix=key).get("Contents"))
 
@@ -182,6 +201,10 @@ class TestStart:
             (CSV_TYPE, {}),
             (XLSX_TYPE, {}),
             (CSV_TYPE, {"kind": "aws_account"}),
+            (CSV_TYPE, {"move": MOVE}),
+            (XLSX_TYPE, {"move": MOVE}),
+            (CSV_TYPE, SERVER_BODY | {"move": MOVE}),
+            (JSON_TYPE, SERVER_BODY | {"move": MOVE}),
         ],
     )
     def test_the_wrong_body_for_the_stored_type_is_a_400_before_anything_happens(
@@ -197,7 +220,184 @@ class TestStart:
         assert queued_messages(api_env) == []
         assert item_of(api_env, assessment)["status"] == "UPLOAD_PENDING"
 
-    @pytest.mark.parametrize("body", [{}, SERVER_BODY])
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"account": "same", "source_regions": None},
+            {"account": "other", "source_regions": ["ap-southeast-1"]},
+            {
+                "both_sides_days": 0,
+                "source_regions": sorted(REGION_NAMES.keys() - {"ap-southeast-1"}),
+            },
+            {"both_sides_days": 365},
+        ],
+    )
+    def test_the_choices_of_a_move_are_stored_and_a_later_call_does_not_change_them(
+        self, api_env: Any, changes: dict[str, Any]
+    ) -> None:
+        assessment = uploaded(api_env)
+        move = {name: value for name, value in (MOVE | changes).items() if value is not None}
+        assert response_body(start(assessment.assessment_id, {"move": move}))["status"] == "QUEUED"
+        assert item_of(api_env, assessment)["move"] == move
+        for later in ({}, {"move": MOVE | {"target_region": "us-east-1"}}):
+            assert start(assessment.assessment_id, later)["statusCode"] == 202
+        assert item_of(api_env, assessment)["move"] == move
+
+    @pytest.mark.parametrize(
+        ("bodies", "stored"),
+        [
+            ([{"move": MOVE}, {}], MOVE),
+            ([{}, {"move": MOVE}], MOVE),
+            ([{"move": MOVE}, {"move": OTHER_MOVE}, {}], OTHER_MOVE),
+            ([{"move": OTHER_MOVE}, {"move": MOVE}, {"move": MOVE}, {}], MOVE),
+        ],
+    )
+    def test_choices_made_before_the_scan_is_done_are_kept(
+        self, api_env: Any, bodies: list[dict[str, Any]], stored: dict[str, Any]
+    ) -> None:
+        assessment = uploaded(api_env, tag=None)
+        for body in bodies:
+            assert response_body(start(assessment.assessment_id, body)) == {"status": "PENDING"}
+        put_object(api_env, assessment.key, encode(valid()), content_type=JSON_TYPE)
+        assert response_body(start(assessment.assessment_id, {}))["status"] == "QUEUED"
+        assert item_of(api_env, assessment)["move"] == stored
+
+    @pytest.mark.parametrize(("body", "stored"), [({}, MOVE), ({"move": OTHER_MOVE}, OTHER_MOVE)])
+    def test_choices_are_kept_when_the_worker_sends_it_back(
+        self, api_env: Any, body: dict[str, Any], stored: dict[str, Any]
+    ) -> None:
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        update(api_env, assessment, status="UPLOAD_PENDING")
+        assert response_body(start(assessment.assessment_id, body))["status"] == "QUEUED"
+        assert item_of(api_env, assessment)["move"] == stored
+
+    @pytest.mark.parametrize("scanned", [True, False])
+    @pytest.mark.parametrize("moment", ["get_item", "get_object_tagging"])
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ({}, {"move": MOVE}),
+            ({"move": MOVE}, {}),
+            ({"move": MOVE | {"source_regions": ["ap-south-1"]}}, {"move": OTHER_MOVE}),
+        ],
+    )
+    def test_two_starts_at_once_never_mix_choices(
+        self,
+        api_env: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        first: dict[str, Any],
+        second: dict[str, Any],
+        moment: str,
+        scanned: bool,
+    ) -> None:
+        """The second call runs as a whole after the first has read the item or the scan tag."""
+        assessment = uploaded(api_env, **({} if scanned else {"tag": None}))
+        real = TenantRepository.get_item
+        answers: list[Any] = []
+
+        def second_call() -> None:
+            if not answers:
+                answers.append(None)
+                answers[0] = start(assessment.assessment_id, second)
+
+        if moment == "get_item":
+
+            def read(self: TenantRepository, sk: str) -> Any:
+                item = real(self, sk)
+                second_call()
+                return item
+
+            monkeypatch.setattr(TenantRepository, "get_item", read)
+        else:
+            after_call(api_env.s3, "GetObjectTagging", lambda _: second_call())
+        answer = start(assessment.assessment_id, first)
+        assert answer["statusCode"] == answers[0]["statusCode"] == 202
+        status = "QUEUED" if scanned else "PENDING"
+        assert response_body(answer)["status"] == response_body(answers[0])["status"] == status
+        assert len(queued_messages(api_env)) == int(scanned)
+        # The second is ahead of a first that has only read. So its choices win, and when it has
+        # none and queues the assessment, the first one is too late.
+        too_late = scanned and moment == "get_item"
+        expected = second.get("move") or (None if too_late else first.get("move"))
+        assert item_of(api_env, assessment).get("move") == expected
+
+    def test_a_delete_just_before_the_move_is_written_is_a_404(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = uploaded(api_env)
+        real = TenantRepository.replace_attribute_if
+
+        def deleted_first(self: TenantRepository, sk: str, **values: Any) -> bool:
+            self.delete_item(sk)
+            return real(self, sk, **values)
+
+        monkeypatch.setattr(TenantRepository, "replace_attribute_if", deleted_first)
+        assert start(assessment.assessment_id, {"move": MOVE})["statusCode"] == 404
+        assert api_env.table.scan()["Count"] == 0
+        assert queued_messages(api_env) == []
+
+    def test_a_start_after_processing_changes_nothing(self, api_env: Any) -> None:
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        before = item_of(api_env, assessment)
+        for later in ({}, {"move": OTHER_MOVE}):
+            assert response_body(start(assessment.assessment_id, later))["status"] == "COMPLETED"
+        assert item_of(api_env, assessment) == before
+
+    def test_choices_stay_in_the_callers_tenant(self, api_env: Any) -> None:
+        theirs = uploaded(api_env, tenant="tenant-b", tag=None)
+        start(theirs.assessment_id, {"move": MOVE}, "tenant-b")
+        assert start(theirs.assessment_id, {"move": OTHER_MOVE})["statusCode"] == 404
+        assert item_of(api_env, theirs, "tenant-b")["move"] == MOVE
+        assert api_env.table.scan()["Count"] == 1
+
+    @pytest.mark.parametrize(
+        "move",
+        [
+            None,
+            [],
+            "ap-southeast-1",
+            {},
+            {"target_region": "ap-southeast-1"},
+            MOVE | {"tenant": "tenant-b"},
+            MOVE | {"target_region": "ap-southeast-99"},
+            MOVE | {"target_region": "../us-east-1"},
+            MOVE | {"target_region": "AP-SOUTHEAST-1"},
+            MOVE | {"target_region": ["ap-southeast-1"]},
+            MOVE | {"target_region": None},
+            MOVE | {"account": "Same"},
+            MOVE | {"account": True},
+            MOVE | {"account": ["same"]},
+            MOVE | {"both_sides_days": -1},
+            MOVE | {"both_sides_days": 366},
+            MOVE | {"both_sides_days": 30.0},
+            MOVE | {"both_sides_days": "30"},
+            MOVE | {"both_sides_days": True},
+            MOVE | {"source_regions": None},
+            MOVE | {"source_regions": []},
+            MOVE | {"source_regions": "ap-south-1"},
+            MOVE | {"source_regions": {"ap-south-1": 1}},
+            MOVE | {"source_regions": ["ap-south-1", "ap-south-1"]},
+            MOVE | {"source_regions": ["ap-south-1", "nowhere-1"]},
+            MOVE | {"source_regions": ["ap-south-1", ["us-east-1"]]},
+            MOVE | {"source_regions": ["ap-south-1", 7]},
+            MOVE | {"source_regions": ["ap-south-1"] * 36},
+            MOVE | {"source_regions": ["ap-south-1", "ap-southeast-1"]},  # the target, same account
+        ],
+    )
+    def test_a_move_that_is_not_exactly_right_is_a_400(self, api_env: Any, move: Any) -> None:
+        assessment = uploaded(api_env)
+        api_env.calls.clear()
+        response = start(assessment.assessment_id, {"move": move})
+        assert response["statusCode"] == 400
+        assert response_body(response)["error"]["code"] == "validation_error"
+        assert "ap-southeast" not in response["body"] and "nowhere" not in response["body"]
+        assert api_env.calls.operations == [] and queued_messages(api_env) == []
+        assert "move" not in item_of(api_env, assessment)
+
+    @pytest.mark.parametrize("body", [{}, SERVER_BODY, {"move": MOVE}])
     def test_another_tenants_file_looks_unknown_whatever_the_body(
         self, api_env: Any, body: dict[str, str]
     ) -> None:
@@ -220,7 +420,10 @@ class TestResult:
         assessment = completed(api_env)
         response = get(assessment.assessment_id)
         assert response["statusCode"] == 200
-        assert response_body(response) == {
+        body = response_body(response)
+        savings = body["aws"].pop("savings")
+        assert savings["today"] == "36.00" and savings["basis"] == "bill"
+        assert body == {
             "status": "COMPLETED",
             "assessment_id": assessment.assessment_id,
             "kind": "aws_account",
@@ -265,8 +468,68 @@ class TestResult:
                     }
                 ],
                 "servers_shown": 1,
+                "savings_unavailable": None,
+                "move": None,
+                "move_unavailable": None,
             },
         }
+
+    def test_a_move_is_compared_with_the_stored_choices(self, api_env: Any) -> None:
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE | {"source_regions": ["ap-south-1"]}})
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        account = response_body(get(assessment.assessment_id))["aws"]
+        assert account["move_unavailable"] is None and account["savings"]
+        assert account["move"]["target_region"] == "ap-southeast-1"
+        assert account["move"]["source_regions"] == ["ap-south-1"]
+        assert account["move"]["both_sides"]["days"] == 30
+
+    def test_a_move_of_another_tenant_is_a_404(self, api_env: Any) -> None:
+        theirs = uploaded(api_env, tenant="tenant-b")
+        start(theirs.assessment_id, {"move": MOVE}, "tenant-b")
+        assert run_worker("tenant-b", theirs.assessment_id) == OK
+        assert response_body(get(theirs.assessment_id, "tenant-b"))["aws"]["move"]
+        api_env.calls.clear()
+        assert get(theirs.assessment_id)["statusCode"] == 404
+        assert api_env.calls.operations == []
+
+    def test_old_prices_leave_the_inventory_and_the_bill(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(_region: str) -> Any:
+            raise ServiceUnavailableError("pricing_provider_not_available")
+
+        monkeypatch.setattr(processing, "get_service_prices", refuse)
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        account = response_body(get(assessment.assessment_id))["aws"]
+        assert account["cost"]["total"] == "39.40" and account["servers_shown"] == 1
+        assert (account["savings"], account["move"]) == (None, None)
+        assert account["savings_unavailable"] == account["move_unavailable"] == "prices_unavailable"
+
+    def test_a_result_from_before_savings_is_still_shown(self, api_env: Any) -> None:
+        assessment = completed(api_env)
+        document = stored_document(api_env, assessment)
+        del document["advice_pricing_source"]
+        for name in ("savings", "savings_unavailable", "move", "move_unavailable"):
+            del document["aws"][name]
+        store_document(api_env, assessment, document)
+        account = response_body(get(assessment.assessment_id))["aws"]
+        assert account["cost"]["total"] == "39.40"
+        assert (account["savings"], account["savings_unavailable"]) == (None, "older_result")
+        assert (account["move"], account["move_unavailable"]) == (None, None)
+
+    @pytest.mark.parametrize("source", ["fixture", "aws-cost-explorer", None])
+    def test_savings_from_another_price_source_are_never_shown(
+        self, api_env: Any, source: str | None
+    ) -> None:
+        assessment = completed(api_env)
+        document = stored_document(api_env, assessment)
+        store_document(api_env, assessment, document | {"advice_pricing_source": source})
+        response = get(assessment.assessment_id)
+        assert response["statusCode"] == 503
+        assert "39.40" not in response["body"]
 
     def test_an_unknown_cost_is_null_and_never_zero(self, api_env: Any) -> None:
         assessment = completed(api_env, encode(valid() | {"cost": without_cost("denied")}))
@@ -381,9 +644,8 @@ class TestTheTwoKindsNeverMix:
         self, api_env: Any, changes: dict[str, Any]
     ) -> None:
         assessment = completed(api_env)
-        where = {"Bucket": REPORTS_BUCKET, "Key": item_of(api_env, assessment)["result_key"]}
-        document = json.loads(api_env.s3.get_object(**where)["Body"].read())
-        api_env.s3.put_object(**where, Body=json.dumps(document | changes).encode())
+        document = stored_document(api_env, assessment)
+        store_document(api_env, assessment, document | changes)
         response = get(assessment.assessment_id)
         assert response["statusCode"] == 503
         assert "39.40" not in response["body"]
@@ -447,6 +709,46 @@ class TestWorker:
         body = response_body(get(assessment.assessment_id))
         assert body == {"status": "INVALID", "errors": ["file:result_too_large"]}
         assert "PutObject" not in api_env.calls.operations
+
+    def test_savings_that_do_not_fit_are_left_out_and_the_rest_is_kept(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(processing, "MAX_RESULT_BYTES", 1_500)
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        account = response_body(get(assessment.assessment_id))["aws"]
+        assert account["cost"]["total"] == "39.40"
+        assert (account["savings"], account["move"]) == (None, None)
+        assert account["savings_unavailable"] == account["move_unavailable"] == "result_too_large"
+
+    @pytest.mark.parametrize(
+        "move",
+        ["x", MOVE | {"target_region": "../x"}, MOVE | {"both_sides_days": Decimal("1.5")}, {}],
+    )
+    @pytest.mark.parametrize("limit", [None, 1_500])
+    def test_stored_choices_that_are_not_valid_only_cost_the_move(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, move: Any, limit: int | None
+    ) -> None:
+        if limit:
+            monkeypatch.setattr(processing, "MAX_RESULT_BYTES", limit)
+        assessment = queued(api_env)
+        update(api_env, assessment, move=move)
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        account = response_body(get(assessment.assessment_id))["aws"]
+        assert (account["move"], account["move_unavailable"]) == (None, "stored_move_not_valid")
+        assert account["savings_unavailable"] == ("result_too_large" if limit else None)
+        assert not is_visible(api_env, assessment.key)
+
+    def test_no_name_id_or_amount_is_logged(
+        self, api_env: Any, log_capture: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        for secret in ("shop", "Shop", "orders", "i-0a", "vol-", "39.4", "36.0"):
+            assert secret not in log_capture.text
 
     def test_only_the_scanned_version_is_read(self, api_env: Any) -> None:
         assessment = completed(api_env)

@@ -20,6 +20,9 @@ KIND_AWS_ACCOUNT = "aws_account"
 # The cost source of an AWS account assessment: the customer's own bill, not a price list.
 COST_EXPLORER_SOURCE = "aws-cost-explorer"
 
+# The field of the stored result with the source of the prices for its savings and move.
+ADVICE_SOURCE = "advice_pricing_source"
+
 UPLOAD_EXPIRY_SECONDS = 300
 GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"
 SCAN_CLEAN = "NO_THREATS_FOUND"
@@ -43,6 +46,9 @@ REPORT_FORMATS = frozenset(REPORT_KEY_ATTRIBUTES)
 
 # The item attribute with the AWS Region whose prices the assessment uses, set when it is queued.
 PRICING_REGION_ATTRIBUTE = "pricing_region"
+
+# The move that an AWS account assessment compares, as in the start body, or None.
+MOVE_ATTRIBUTE = "move"
 
 _ASSESSMENT_PREFIX = "ASSESSMENT#"
 

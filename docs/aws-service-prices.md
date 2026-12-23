@@ -2,8 +2,8 @@
 
 What the customer runs today is priced from `backend/src/migrateiq/core/service_prices/<region>.json`,
 one file for each of the 35 Regions. `scripts/build_service_prices.py` builds them from AWS's public price
-list, and `backend/src/migrateiq/core/service_prices.py` reads them. Nothing uses them yet: no service, API or
-page. The migration assessment keeps its own files (`core/price_snapshots`), which this does not change.
+list, and `backend/src/migrateiq/core/service_prices.py` reads them. The savings and
+move calculations of an AWS account assessment use them (`docs/aws-assessment-api.md`). The migration assessment keeps its own files (`core/price_snapshots`), which this does not change.
 
 ## Refresh
 

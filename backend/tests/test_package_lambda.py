@@ -11,6 +11,8 @@ from types import ModuleType
 
 import pytest
 
+from migrateiq.core.regions import REGION_NAMES
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "package_lambda.py"
 GOOD_HASH = "a" * 64
@@ -220,6 +222,10 @@ def test_every_committed_regional_snapshot_is_packaged_unchanged(
         assert packaged == [f"{pkg.SNAPSHOT_PREFIX}{path.name}" for path in committed]
         for name, path in zip(packaged, committed, strict=True):
             assert archive.read(name) == path.read_bytes()
+        services = {n for n in archive.namelist() if n.startswith("migrateiq/core/service_prices/")}
+        assert {Path(name).stem for name in services} == REGION_NAMES.keys()
+        # AWS allows 250 MB unzipped. The dependencies add about 5 MB.
+        assert sum(one.file_size for one in archive.infolist()) < 100_000_000
     assert f"price snapshots included: {len(committed)}" in capsys.readouterr().err
 
 
