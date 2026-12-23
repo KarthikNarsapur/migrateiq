@@ -206,6 +206,7 @@ resource "aws_api_gateway_model" "upload_request" {
         enum = [
           "text/csv",
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "application/json",
         ]
       }
     }
@@ -219,24 +220,69 @@ resource "aws_api_gateway_model" "start_request" {
   content_type = "application/json"
 
   schema = jsonencode({
-    "$schema"            = "http://json-schema.org/draft-04/schema#"
-    title                = "StartRequest"
-    type                 = "object"
-    additionalProperties = false
-    required             = ["current_monthly_cost", "region"]
-    properties = {
-      current_monthly_cost = {
-        type      = "string"
-        minLength = 1
-        maxLength = 32
-      }
-      # The Lambda checks it against the Regions it has prices for.
-      region = {
-        type      = "string"
-        minLength = 1
-        maxLength = 32
-      }
-    }
+    "$schema" = "http://json-schema.org/draft-04/schema#"
+    title     = "StartRequest"
+    oneOf = [
+      # A server list.
+      {
+        type                 = "object"
+        additionalProperties = false
+        required             = ["current_monthly_cost", "region"]
+        properties = {
+          current_monthly_cost = {
+            type      = "string"
+            minLength = 1
+            maxLength = 32
+          }
+          # The Lambda checks it against the Regions it has prices for.
+          region = {
+            type      = "string"
+            minLength = 1
+            maxLength = 32
+          }
+        }
+      },
+      # An AWS inventory file: {}, or the move to compare. The Lambda checks that the body fits
+      # the stored file, and the Regions.
+      {
+        type                 = "object"
+        additionalProperties = false
+        properties = {
+          move = {
+            type                 = "object"
+            additionalProperties = false
+            required             = ["target_region", "account", "both_sides_days"]
+            properties = {
+              target_region = {
+                type      = "string"
+                minLength = 1
+                maxLength = 32
+              }
+              account = {
+                type = "string"
+                enum = ["same", "other"]
+              }
+              both_sides_days = {
+                type    = "integer"
+                minimum = 0
+                maximum = 365
+              }
+              source_regions = {
+                type        = "array"
+                minItems    = 1
+                maxItems    = 35
+                uniqueItems = true
+                items = {
+                  type      = "string"
+                  minLength = 1
+                  maxLength = 32
+                }
+              }
+            }
+          }
+        }
+      },
+    ]
   })
 }
 

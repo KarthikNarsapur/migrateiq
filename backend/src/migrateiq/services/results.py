@@ -4,6 +4,11 @@ CLAUDE.md rule 13: nothing derived from the test fixture may be shown to a custo
 is deny by default: the stored flag must be exactly True and the stored source exactly the AWS
 Price List, and the stored result document must agree. Until then the response is a 503 and the
 result object is not even read.
+
+An AWS account assessment has its own check, just as strict: the flag must be exactly True and the
+source exactly the customer's own bill, on the item and in the document, and the document must say
+it is of that kind. Neither kind passes the other's check. Its savings and move, if it has any, also
+need the AWS Price List as the source of their prices.
 """
 
 from __future__ import annotations
@@ -29,11 +34,16 @@ from migrateiq.common.tenancy import (
 )
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.core.tco import suppress_unavailable_savings_plan
+from migrateiq.services.aws_advice import OLDER_RESULT, no_advice
 from migrateiq.services.models import (
+    ADVICE_SOURCE,
+    COST_EXPLORER_SOURCE,
+    KIND_AWS_ACCOUNT,
     MAX_RESULT_BYTES,
     AssessmentStatus,
     assessment_sk,
     has_prefix,
+    kind_of,
     past_retention,
     past_ttl,
     result_prefix,
@@ -61,6 +71,35 @@ def _presentable(flag: object, source: object) -> bool:
     return flag is True and source == AWS_PRICE_LIST_SOURCE
 
 
+def _presentable_aws_account(flag: object, source: object) -> bool:
+    return flag is True and source == COST_EXPLORER_SOURCE
+
+
+def _aws_account_outcome(assessment_id: str, document: dict[str, Any]) -> Outcome:
+    if document.get("kind") != KIND_AWS_ACCOUNT or not _presentable_aws_account(
+        document.get("customer_presentable"), document.get("pricing_source")
+    ):
+        raise ServiceUnavailableError("result_not_customer_presentable")
+    account = document.get("aws")
+    if not isinstance(account, dict):
+        raise InternalError("result_corrupt")
+    # A result stored before savings existed has none of the four fields.
+    account = no_advice(OLDER_RESULT, None) | account
+    if (account["savings"] or account["move"]) and (
+        document.get(ADVICE_SOURCE) != AWS_PRICE_LIST_SOURCE
+    ):
+        raise ServiceUnavailableError("result_not_customer_presentable")
+    return Outcome(
+        200,
+        {
+            "status": "COMPLETED",
+            "assessment_id": assessment_id,
+            "kind": KIND_AWS_ACCOUNT,
+            "aws": account,
+        },
+    )
+
+
 def get_assessment(
     *,
     tenant: TenantContext,
@@ -83,7 +122,9 @@ def get_assessment(
         outcome = outcome_from_item(item)
         return Outcome(200, outcome.body)
 
-    if not _presentable(item.get("customer_presentable"), item.get("pricing_source")):
+    aws_account = kind_of(item) == KIND_AWS_ACCOUNT
+    presentable = _presentable_aws_account if aws_account else _presentable
+    if not presentable(item.get("customer_presentable"), item.get("pricing_source")):
         raise ServiceUnavailableError("result_not_customer_presentable")
 
     key = item.get("result_key")
@@ -123,6 +164,8 @@ def get_assessment(
         raise InternalError("result_corrupt") from None
     if not isinstance(document, dict) or document.get("assessment_id") != assessment_id:
         raise InternalError("result_mismatch")
+    if aws_account:
+        return _aws_account_outcome(assessment_id, document)
     tco = document.get("tco")
     servers = document.get("servers")
     if not isinstance(tco, dict) or not isinstance(servers, list):

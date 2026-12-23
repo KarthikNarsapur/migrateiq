@@ -8,16 +8,21 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from migrateiq.common.errors import ValidationError
-from migrateiq.core import inventory
+from migrateiq.core import aws_inventory, inventory
+from migrateiq.core.aws_move import MAX_BOTH_SIDES_DAYS
+from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.tco import InvalidCostError, parse_monthly_cost
-from migrateiq.services.models import CSV_TYPE, EXTENSIONS, XLSX_TYPE
-from migrateiq.services.pricing_source import available_regions
+from migrateiq.services.models import CSV_TYPE, EXTENSIONS, JSON_TYPE
+from migrateiq.services.pricing_source import available_regions, service_price_regions
 
 MAX_FILE_NAME_LENGTH = 255
 _FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _FORMULA_PREFIX = "=+-@\t\r"
 _UPLOAD_FIELDS = frozenset({"file_name", "size", "content_type"})
 _START_FIELDS = frozenset({"current_monthly_cost", "region"})
+_MOVE_FIELDS = frozenset(
+    {"target_region", "account", "both_sides_days"}
+)  # source_regions: optional
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,8 +38,31 @@ class StartRequest:
     region: str
 
 
+@dataclass(frozen=True, slots=True)
+class MoveRequest:
+    """The move that an AWS account assessment compares (docs/aws-assessment-api.md)."""
+
+    target_region: str
+    same_account: bool
+    both_sides_days: int
+    source_regions: tuple[str, ...] | None  # None: every Region with resources
+
+    def stored(self) -> dict[str, object]:
+        """The body it came from, which `validate_move` reads again in the worker."""
+        body: dict[str, object] = {
+            "target_region": self.target_region,
+            "account": "same" if self.same_account else "other",
+            "both_sides_days": self.both_sides_days,
+        }
+        if self.source_regions is not None:
+            body["source_regions"] = list(self.source_regions)
+        return body
+
+
 def size_limit(content_type: str) -> int:
     """Per-type upload limit. Read at call time so the parser's limits stay the single source."""
+    if content_type == JSON_TYPE:
+        return aws_inventory.MAX_BYTES
     return inventory.MAX_CSV_BYTES if content_type == CSV_TYPE else inventory.MAX_XLSX_BYTES
 
 
@@ -63,7 +91,7 @@ def _file_name(value: object, content_type: str) -> str:
 def validate_upload_request(body: Mapping[str, object]) -> UploadRequest:
     _require_exact_fields(body, _UPLOAD_FIELDS)
     content_type = body["content_type"]
-    if not isinstance(content_type, str) or content_type not in (CSV_TYPE, XLSX_TYPE):
+    if not isinstance(content_type, str) or content_type not in EXTENSIONS:
         raise ValidationError("unsupported_content_type")
     size = body["size"]
     if type(size) is not int or not 1 <= size <= size_limit(content_type):
@@ -71,7 +99,42 @@ def validate_upload_request(body: Mapping[str, object]) -> UploadRequest:
     return UploadRequest(_file_name(body["file_name"], content_type), size, content_type)
 
 
-def validate_start_request(body: Mapping[str, object]) -> StartRequest:
+def _move_region(value: object) -> str:
+    # Exact membership: nothing is trimmed, folded or built into a path.
+    if not isinstance(value, str) or value not in service_price_regions():
+        raise ValidationError("invalid_region")
+    return value
+
+
+def validate_move(value: object) -> MoveRequest:
+    if not isinstance(value, dict):
+        raise ValidationError("invalid_move")
+    _require_exact_fields({k: v for k, v in value.items() if k != "source_regions"}, _MOVE_FIELDS)
+    account, days = value["account"], value["both_sides_days"]
+    if not isinstance(account, str) or account not in ("same", "other"):
+        raise ValidationError("invalid_account")
+    if type(days) is not int or not 0 <= days <= MAX_BOTH_SIDES_DAYS:
+        raise ValidationError("invalid_days")
+    target = _move_region(value["target_region"])
+    sources: tuple[str, ...] | None = None
+    if "source_regions" in value:
+        listed = value["source_regions"]
+        if not isinstance(listed, list) or not 1 <= len(listed) <= len(REGION_NAMES):
+            raise ValidationError("invalid_source_regions")
+        sources = tuple(map(_move_region, listed))
+        if len(set(sources)) != len(sources) or (account == "same" and target in sources):
+            raise ValidationError("invalid_source_regions")
+    return MoveRequest(target, account == "same", days, sources)
+
+
+def validate_start_request(body: Mapping[str, object]) -> StartRequest | MoveRequest | None:
+    """None for exactly `{}` and a `MoveRequest` for `{"move": {...}}`, the two bodies of an AWS
+    account assessment. Whether that is the right body depends on the stored item:
+    services/starting.py checks it."""
+    if not body:
+        return None
+    if set(body) == {"move"}:
+        return validate_move(body["move"])
     _require_exact_fields(body, _START_FIELDS)
     cost = body["current_monthly_cost"]
     if not isinstance(cost, str):

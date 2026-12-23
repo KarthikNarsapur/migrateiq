@@ -356,6 +356,19 @@ class TestReplaceAttributeIf:
         assert stored is not None
         assert stored["requeued_at"] == "t1" and stored[STATUS_ATTRIBUTE] == "QUEUED"
 
+    def test_expecting_none_also_matches_an_attribute_that_is_not_there(
+        self, table: Any, repo: TenantRepository, tenant_b: TenantContext
+    ) -> None:
+        args = {"status": "UPLOAD_PENDING", "attribute": "move", "expected": None}
+        other = TenantRepository(table, tenant_b)
+        assert other.replace_attribute_if(SK, **args, new={"n": 0}) is False
+        assert table.scan()["Count"] == 1
+        assert repo.replace_attribute_if(SK, **args, new=None) is True
+        assert repo.replace_attribute_if(SK, **args, new={"n": 1}) is True
+        assert repo.replace_attribute_if(SK, **args, new={"n": 2}) is False
+        stored = repo.get_item(SK)
+        assert stored is not None and stored["move"] == {"n": 1}
+
     def test_never_creates_an_item_and_never_crosses_tenants(
         self, table: Any, repo: TenantRepository, tenant_b: TenantContext
     ) -> None:

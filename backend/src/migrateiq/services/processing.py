@@ -18,6 +18,10 @@ does not carry a clean scan tag (and so denies HeadObject too):
 Results are stored as a new S3 object per attempt, and the conditional status transition decides
 which attempt counts, so redelivery and concurrent deliveries are idempotent: the loser reports
 whatever the winner stored.
+
+An AWS account assessment (docs/aws-assessment-api.md) takes the same path up to the bytes, with no
+price provider: only its savings and move need prices, and they are left out when there are none.
+Its uploaded file is deleted once the assessment is COMPLETED or INVALID.
 """
 
 from __future__ import annotations
@@ -34,7 +38,12 @@ from botocore.exceptions import ClientError
 
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.deadline import Deadline
-from migrateiq.common.errors import InternalError, ServiceUnavailableError, TenantIsolationError
+from migrateiq.common.errors import (
+    InternalError,
+    ServiceUnavailableError,
+    TenantIsolationError,
+    ValidationError,
+)
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import (
     STATUS_ATTRIBUTE,
@@ -43,6 +52,7 @@ from migrateiq.common.tenancy import (
     TenantRepository,
 )
 from migrateiq.core import inventory
+from migrateiq.core.aws_inventory import AwsInventoryError, parse_aws_inventory
 from migrateiq.core.estimate import estimate_documents
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, PricingProvider
@@ -56,13 +66,25 @@ from migrateiq.core.report import (
 )
 from migrateiq.core.sizing import ServerSizing, SizingReport, size_servers
 from migrateiq.core.tco import InvalidCostError, TcoResult, compute_tco, parse_monthly_cost
+from migrateiq.services.aws_account import aws_account_document
+from migrateiq.services.aws_advice import (
+    RESULT_TOO_LARGE,
+    STORED_MOVE_NOT_VALID,
+    advice,
+    no_advice,
+)
 from migrateiq.services.models import (
+    ADVICE_SOURCE,
+    COST_EXPLORER_SOURCE,
     CSV_TYPE,
     GENERIC_FAILURE,
     GENERIC_REJECTION,
     GUARDDUTY_TAG,
+    JSON_TYPE,
+    KIND_AWS_ACCOUNT,
     MAX_ERROR_CODES,
     MAX_RESULT_BYTES,
+    MOVE_ATTRIBUTE,
     PRICING_REGION_ATTRIBUTE,
     REJECTED_EVENT,
     REPORT_KEY_ATTRIBUTES,
@@ -75,11 +97,13 @@ from migrateiq.services.models import (
     assessment_id_of,
     assessment_sk,
     attachment,
+    has_prefix,
+    kind_of,
     result_prefix,
     upload_prefix,
 )
-from migrateiq.services.pricing_source import available_regions
-from migrateiq.services.validation import size_limit
+from migrateiq.services.pricing_source import available_regions, get_service_prices
+from migrateiq.services.validation import MoveRequest, size_limit, validate_move
 
 _NOT_THERE = {"NoSuchKey", "NoSuchVersion", "404"}
 _CENT = Decimal("0.01")
@@ -301,8 +325,22 @@ def process_assessment(
         logger.warning("assessment_missing")
         return None
     status = item.get(STATUS_ATTRIBUTE)
+    aws_account = kind_of(item) == KIND_AWS_ACCOUNT
     if status in TERMINAL:
-        return outcome_from_item(item)  # a duplicate or lost delivery: report what is stored
+        outcome = outcome_from_item(item)  # a duplicate or lost delivery: report what is stored
+        if aws_account:
+            # The delivery that finished may have stopped before it deleted the file.
+            _delete_upload(
+                tenant,
+                assessment_id,
+                item.get("upload_key"),
+                outcome,
+                s3,
+                settings,
+                logger,
+                correlation_id,
+            )
+        return outcome
     if status != AssessmentStatus.QUEUED:
         # Back in UPLOAD_PENDING (the starter could not send, or the upload was replaced).
         logger.warning("assessment_not_queued")
@@ -316,28 +354,42 @@ def process_assessment(
             tenant=tenant, repo=repo, sk=sk, settings=settings, logger=logger,
             correlation_id=correlation_id,
         )  # fmt: skip
-    if content_type not in (CSV_TYPE, XLSX_TYPE):
+    if content_type not in (CSV_TYPE, XLSX_TYPE, JSON_TYPE):
         logger.error("assessment_failed", reason="unknown_content_type")
         return settle(
             repo, sk, AssessmentStatus.FAILED, {"failed_reason": "content_type"}, settings
         )
-    try:
-        current_monthly_cost = parse_monthly_cost(item.get("current_monthly_cost"))
-    except InvalidCostError:
-        logger.error("assessment_failed", reason="stored_cost")
-        return settle(repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_cost"}, settings)
+    provider: PricingProvider | None = None
+    move: MoveRequest | None = None
+    move_refused = False
+    if aws_account:
+        try:
+            move = _stored_move(item.get(MOVE_ATTRIBUTE))
+        except ValidationError:
+            # Such as a Region that is no longer offered. The rest of the result does not need it.
+            logger.error("aws_stored_move_refused")
+            move_refused = True
+    else:
+        try:
+            current_monthly_cost = parse_monthly_cost(item.get("current_monthly_cost"))
+        except InvalidCostError:
+            logger.error("assessment_failed", reason="stored_cost")
+            return settle(
+                repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_cost"}, settings
+            )
 
-    # Queued before the Region was a choice: those were promised Mumbai prices.
-    region = item.get(PRICING_REGION_ATTRIBUTE, LEGACY_REGION)
-    if not isinstance(region, str) or region not in available_regions():
-        logger.error("assessment_failed", reason="stored_region")
-        return settle(
-            repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_region"}, settings
-        )
+        # Queued before the Region was a choice: those were promised Mumbai prices.
+        region = item.get(PRICING_REGION_ATTRIBUTE, LEGACY_REGION)
+        if not isinstance(region, str) or region not in available_regions():
+            logger.error("assessment_failed", reason="stored_region")
+            return settle(
+                repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_region"}, settings
+            )
 
+        deadline.check()
+        # Rule 13 is enforced at the first use of prices: no provider means a 503 and a retry.
+        provider = provider_factory(region)
     deadline.check()
-    # Rule 13 is enforced at the first use of prices: no provider means a 503 and a retry.
-    provider = provider_factory(region)
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
     except ClientError as error:
@@ -392,6 +444,13 @@ def process_assessment(
             repo, sk, AssessmentStatus.REJECTED, {"rejected_reason": "object_size"}, settings
         )
     deadline.check()
+
+    if provider is None:
+        outcome = _finish_aws_account(
+            data, move, move_refused, tenant, assessment_id, repo, s3, settings, deadline, logger
+        )
+        _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger, correlation_id)
+        return outcome
 
     parse = inventory.parse_csv if content_type == CSV_TYPE else inventory.parse_rvtools_xlsx
     # The parse checks the budget itself every few hundred rows and raises when it is gone, so it
@@ -465,6 +524,104 @@ def process_assessment(
     )
     logger.info("assessment_completed", servers=tco.servers_total)
     return outcome
+
+
+def _stored_move(value: object) -> MoveRequest | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        days = value.get("both_sides_days")
+        if isinstance(days, Decimal) and days == int(days):  # DynamoDB has no other whole number
+            value = value | {"both_sides_days": int(days)}
+    return validate_move(value)
+
+
+def _finish_aws_account(
+    data: bytes,
+    move: MoveRequest | None,
+    move_refused: bool,
+    tenant: TenantContext,
+    assessment_id: str,
+    repo: TenantRepository,
+    s3: Any,
+    settings: Settings,
+    deadline: Deadline,
+    logger: Any,
+) -> Outcome:
+    """Read the scanned bytes, store the result and end the assessment."""
+    sk = assessment_sk(assessment_id)
+    parsed = parse_aws_inventory(data)
+    deadline.check()
+    if isinstance(parsed, AwsInventoryError):
+        logger.warning("assessment_invalid", error_count=1)
+        return settle(
+            repo, sk, AssessmentStatus.INVALID, {"error_codes": [f"file:{parsed.code}"]}, settings
+        )
+    document = aws_account_document(assessment_id, parsed)
+    # Checked again before savings or a move are shown (services/results.py).
+    document[ADVICE_SOURCE] = AWS_PRICE_LIST_SOURCE
+    refused = {"move_unavailable": STORED_MOVE_NOT_VALID} if move_refused else {}
+    document["aws"] |= advice(parsed, move, get_service_prices, logger) | refused
+    deadline.check()
+    payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    if len(payload) > MAX_RESULT_BYTES:
+        logger.warning("aws_advice_left_out")
+        document["aws"] |= no_advice(RESULT_TOO_LARGE, move) | refused
+        payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    if len(payload) > MAX_RESULT_BYTES:
+        logger.warning("assessment_invalid", error_count=1)
+        return settle(
+            repo, sk, AssessmentStatus.INVALID, {"error_codes": ["file:result_too_large"]},
+            settings,
+        )  # fmt: skip
+    deadline.check()
+    result_key = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}.json"
+    _store(s3, settings, result_key, payload, "application/json")
+    outcome = settle(
+        repo,
+        sk,
+        AssessmentStatus.COMPLETED,
+        {
+            "result_key": result_key,
+            "summary": {"servers_total": len(parsed.servers)},
+            "customer_presentable": True,
+            "pricing_source": COST_EXPLORER_SOURCE,
+        },
+        settings,
+    )
+    logger.info("assessment_completed", servers=len(parsed.servers))
+    return outcome
+
+
+def _delete_upload(
+    tenant: TenantContext,
+    assessment_id: str,
+    key: object,
+    outcome: Outcome,
+    s3: Any,
+    settings: Settings,
+    logger: Any,
+    correlation_id: str,
+) -> None:
+    """Delete the file of an ended AWS account assessment. Never raises: the result is stored.
+
+    The bucket is versioned and the permissions boundary allows no DeleteObjectVersion, so this
+    adds a delete marker and the lifecycle removes the bytes (docs/aws-assessment-api.md).
+    """
+    if outcome.body["status"] not in (AssessmentStatus.COMPLETED, AssessmentStatus.INVALID):
+        return
+    if not has_prefix(key, upload_prefix(tenant.tenant_id, assessment_id)):
+        logger.error(
+            VIOLATION_EVENT,
+            tenant_id=tenant.tenant_id,
+            correlation_id=correlation_id,
+            operation="delete_upload",
+        )
+        return
+    try:
+        s3.delete_object(Bucket=settings.upload_bucket, Key=key)
+    except Exception as error:
+        logger.error("upload_delete_failed", error_type=type(error).__name__)
 
 
 def _store(

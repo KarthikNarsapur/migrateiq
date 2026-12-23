@@ -33,6 +33,7 @@ from migrateiq.services.models import (
     AssessmentStatus,
     assessment_id_of,
     assessment_sk,
+    kind_of,
     past_ttl,
     utc_now,
 )
@@ -110,6 +111,7 @@ def _row(item: dict[str, Any], cutoff: datetime) -> dict[str, Any] | None:
         "created_at": created_at,
         "status": _client_status(item),
         "servers_total": _servers_total(item),
+        "kind": kind_of(item),
     }
 
 

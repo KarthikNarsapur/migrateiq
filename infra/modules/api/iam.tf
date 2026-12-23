@@ -499,6 +499,16 @@ data "aws_iam_policy_document" "assessment_worker" {
     resources = [local.upload_incoming_objects_arn]
   }
 
+  # The worker deletes the file of an ended AWS account assessment. On the
+  # versioned bucket this adds a delete marker; the lifecycle removes the bytes.
+  # The boundary allows no s3:DeleteObjectVersion.
+  statement {
+    sid       = "DeleteFinishedUploads"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObject"]
+    resources = [local.upload_incoming_objects_arn]
+  }
+
   statement {
     sid       = "WriteResults"
     effect    = "Allow"

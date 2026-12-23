@@ -251,6 +251,9 @@ class ServicePrices(VerifiedSnapshot):
     def ec2_size(self, instance_type: str) -> Size | None:
         return self._ec2_sizes.get(instance_type)
 
+    def ec2_types(self) -> tuple[str, ...]:
+        return tuple(sorted(self._ec2))
+
     def ec2_on_demand(self, instance_type: str, operation: str) -> Decimal | None:
         return _cell(self._ec2, instance_type, operation, EC2_COLUMNS, "on_demand")
 
@@ -271,6 +274,9 @@ class ServicePrices(VerifiedSnapshot):
     def database_size(self, db_class: str) -> Size | None:
         """The size of one server of the class, whatever the deployment."""
         return self._database_sizes.get(db_class)
+
+    def database_classes(self) -> tuple[str, ...]:
+        return tuple(sorted(self._databases))
 
     def database_on_demand(
         self, db_class: str, engine: str, licence: str | None, deployment: Deployment

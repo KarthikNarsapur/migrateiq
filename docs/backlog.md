@@ -43,7 +43,7 @@ Item IDs follow `docs/product-plan.md` section 4. Updated 2026-12-22 by the orch
 | T3-3 | Price snapshot; report download and Savings Plan fixes | done, verified live | #40, #41 |
 
 ## Added 2026-12-21
-**Phase-0 closed by the owner on 2026-12-22**, with one check still to be done by the owner (T5-12).
+**Phase-0 closed by the owner on 2026-12-22.** The last check (T5-12) passed on 2026-12-23.
 
 Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory in; TCO and per-service monthly cost out; export as PDF and CSV. Phase-1 (AWS to AWS) starts only once Phase-0 is complete, passes every security check and gives accurate results on complex inventories; the owner's further features belong to Phase-1 onwards and are discussed first (2026-12-22).
 
@@ -71,7 +71,7 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-9 | Reports: assumptions and the disclaimer were cut at 256 characters, PDF headings and operating systems shortened to "..." | done, live once this change deploys | this change |
 | T5-10 | Accuracy check in place of a real export: today's AWS price list against all 683 types in the snapshot (no difference), and a made-up 594-row export against a separate calculation (575 servers: 569 equal to the cent, 5 differ because `x1e` is excluded on purpose, 1 because `u-6tb1` is missing). Found and fixed: vCLS VMs and unreadable entries rejected the whole file | done, deployed; the owner's own check is T5-12 | #76 |
 | T5-11 | Read the `u-*tb1` names in `scripts/build_price_snapshot.py` | done with T5-13 | #78 |
-| T5-12 | Owner's check: upload the 5-server file on dev (expected total 1,070.14 USD, 4 rows left out) and compare the 5 servers with the AWS Pricing Calculator | open, owner, planned for 2026-12-23; a mismatch reopens Phase-0 | - |
+| T5-12 | Owner's check: upload the 5-server file on dev (expected total 1,070.14 USD, 4 rows left out) and compare the 5 servers with the AWS Pricing Calculator | done on 2026-12-23: 1,070.14 USD on dev and in the calculator, all 5 servers equal to the cent | - |
 | T5-13 | The user chooses the AWS Region for prices before starting an assessment (missed in the Phase-0 scope; owner request): 35 regional snapshots built from the public AWS price list, region on the page and in both reports | done, deployed; a signed-in run is part of T5-12 | #78 |
 | T5-14 | Refresh all regional snapshots monthly with `scripts/build_price_snapshot.py` (no AWS credentials needed). The ones of 2026-12-22 are refused from 2027-01-26 | open; next by 2027-01-19 | - |
 
