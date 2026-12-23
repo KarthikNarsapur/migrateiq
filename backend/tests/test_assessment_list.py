@@ -30,7 +30,7 @@ from migrateiq.handlers import assessment_list
 from migrateiq.services import history
 
 NOW = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC)
-ROW_FIELDS = {"assessment_id", "file_name", "created_at", "status", "servers_total"}
+ROW_FIELDS = {"assessment_id", "file_name", "created_at", "status", "servers_total", "kind"}
 
 
 @pytest.fixture(autouse=True)
@@ -347,6 +347,7 @@ class TestRows:
                     "created_at": stamp(NOW - timedelta(hours=1)),
                     "status": "COMPLETED",
                     "servers_total": 12,
+                    "kind": "servers",
                 }
             ],
         }

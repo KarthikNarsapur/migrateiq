@@ -12,7 +12,13 @@ from migrateiq.common.tenancy import TTL_ATTRIBUTE
 
 CSV_TYPE = "text/csv"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-EXTENSIONS = {CSV_TYPE: ".csv", XLSX_TYPE: ".xlsx"}
+JSON_TYPE = "application/json"
+EXTENSIONS = {CSV_TYPE: ".csv", XLSX_TYPE: ".xlsx", JSON_TYPE: ".json"}
+
+KIND_SERVERS = "servers"
+KIND_AWS_ACCOUNT = "aws_account"
+# The cost source of an AWS account assessment: the customer's own bill, not a price list.
+COST_EXPLORER_SOURCE = "aws-cost-explorer"
 
 UPLOAD_EXPIRY_SECONDS = 300
 GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"
@@ -68,6 +74,11 @@ def assessment_sk(assessment_id: str) -> str:
 
 def assessment_id_of(sk: str) -> str:
     return sk.removeprefix(_ASSESSMENT_PREFIX)
+
+
+def kind_of(item: dict[str, Any]) -> str:
+    """Decided by the content type stored when the upload link was issued, never by a request."""
+    return KIND_AWS_ACCOUNT if item.get("content_type") == JSON_TYPE else KIND_SERVERS
 
 
 def upload_prefix(tenant_id: str, assessment_id: str) -> str:

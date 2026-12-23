@@ -551,7 +551,7 @@ class TestPricingRegion:
     def test_every_packaged_region_is_accepted(self) -> None:
         for region in pricing_source.available_regions():
             request = validate_start_request({"current_monthly_cost": "1", "region": region})
-            assert request.region == region
+            assert request is not None and request.region == region
 
     def test_the_chosen_regions_prices_are_the_ones_checked_and_stored(
         self, api_env: Any, monkeypatch: pytest.MonkeyPatch

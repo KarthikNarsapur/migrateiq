@@ -6,6 +6,7 @@ only checks and signs. What a caller can learn:
 - 404 for an unknown assessment and for another tenant's: the item is read under the caller's
   own TENANT# partition, so the two cases are the same lookup and the same answer. An item past
   its TTL (`expires_at`) is answered the same way, because DynamoDB deletes it only later.
+- 404 for an AWS account assessment, whatever its status: it has no reports.
 - 409 while the assessment is not COMPLETED (still waiting, or ended without a result), and for
   a completed one that has no report key (logged as report_not_available).
 - 503 when the result is not customer presentable (CLAUDE.md rule 13), before any S3 call.
@@ -38,12 +39,14 @@ from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRe
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.core.report import CSV_CONTENT_TYPE, PDF_CONTENT_TYPE
 from migrateiq.services.models import (
+    KIND_AWS_ACCOUNT,
     REPORT_KEY_ATTRIBUTES,
     REPORT_URL_EXPIRY_SECONDS,
     AssessmentStatus,
     assessment_sk,
     attachment,
     has_prefix,
+    kind_of,
     past_retention,
     past_ttl,
     result_prefix,
@@ -80,6 +83,8 @@ def create_report_url(
         raise NotFoundError("assessment_not_found")
     if past_ttl(item, now):
         raise NotFoundError("assessment_past_ttl")
+    if kind_of(item) == KIND_AWS_ACCOUNT:
+        raise NotFoundError("no_reports_for_this_kind")
     if item.get(STATUS_ATTRIBUTE) != AssessmentStatus.COMPLETED:
         raise ConflictError("report_not_available")
     if past_retention(item, settings.retention_days, now):

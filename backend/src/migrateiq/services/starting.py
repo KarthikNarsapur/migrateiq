@@ -4,17 +4,19 @@ Nothing here reads the uploaded bytes or parses anything: the object is only tag
 the heavy work is left to the worker (services/processing.py). That keeps the API call short
 however large the workbook is.
 
-1. The stored assessment must exist for this tenant and be UPLOAD_PENDING (or already QUEUED or
-   finished, in which case the stored state is returned and no work is queued twice).
-2. The chosen Region's prices must be available. If they are not, the answer is a 503 and
-   nothing is queued, because the work could not produce a presentable result (CLAUDE.md rule 13).
+1. The stored assessment must exist for this tenant, the body must be the one for its stored file
+   type (400 otherwise), and it must be UPLOAD_PENDING (or already QUEUED or finished, in which
+   case the stored state is returned and no work is queued twice).
+2. For a server list, the chosen Region's prices must be available. If they are not, the answer is
+   a 503 and nothing is queued, because the work could not produce a presentable result (CLAUDE.md
+   rule 13). An AWS account assessment uses no price list.
 3. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
    any value but the exact clean one is rejected. The worker re-checks this on the exact
    version before it reads a byte.
 4. The conditional transition UPLOAD_PENDING -> QUEUED stores the cost and the Region the client
-   sent. Whoever loses the race, or calls again with other values, gets what is stored. Only the
-   winner sends the message, and if the send fails the transition is undone so the client can
-   simply call again.
+   sent, if any. Whoever loses the race, or calls again with other values, gets what is stored.
+   Only the winner sends the message, and if the send fails the transition is undone so the
+   client can simply call again.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from migrateiq.common.errors import (
     NotFoundError,
     ServiceUnavailableError,
     TenantIsolationError,
+    ValidationError,
 )
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
@@ -39,6 +42,8 @@ from migrateiq.core.pricing import PricingProvider
 from migrateiq.services.models import (
     CSV_TYPE,
     GUARDDUTY_TAG,
+    JSON_TYPE,
+    KIND_AWS_ACCOUNT,
     PRICING_REGION_ATTRIBUTE,
     REJECTED_EVENT,
     REQUEUE_AFTER_SECONDS,
@@ -47,6 +52,7 @@ from migrateiq.services.models import (
     XLSX_TYPE,
     AssessmentStatus,
     assessment_sk,
+    kind_of,
     past_ttl,
     upload_prefix,
     utc_now,
@@ -82,7 +88,7 @@ def start_assessment(
     *,
     tenant: TenantContext,
     assessment_id: str,
-    request: StartRequest,
+    request: StartRequest | None,
     repo: TenantRepository,
     s3: Any,
     queue: WorkQueue,
@@ -98,6 +104,8 @@ def start_assessment(
         raise NotFoundError("assessment_not_found")
     if past_ttl(item, utc_now()):
         raise NotFoundError("assessment_past_ttl")
+    if (request is None) != (kind_of(item) == KIND_AWS_ACCOUNT):
+        raise ValidationError("body_does_not_match_file_type")
     status = item.get(STATUS_ATTRIBUTE)
     if status in TERMINAL:
         return outcome_from_item(item)
@@ -116,11 +124,17 @@ def start_assessment(
             operation="start_assessment",
         )
         raise TenantIsolationError("foreign_object_key")
-    if item.get("content_type") not in (CSV_TYPE, XLSX_TYPE):
+    if item.get("content_type") not in (CSV_TYPE, XLSX_TYPE, JSON_TYPE):
         raise InternalError("unknown_content_type")
 
-    # Rule 13: with no real price source nothing is queued. The provider itself is not used here.
-    require_fresh_prices(provider_factory(request.region))
+    chosen: dict[str, str] = {}
+    if request is not None:
+        # Rule 13: with no real price source nothing is queued. The provider is not used here.
+        require_fresh_prices(provider_factory(request.region))
+        chosen = {
+            "current_monthly_cost": str(request.current_monthly_cost),
+            PRICING_REGION_ATTRIBUTE: request.region,
+        }
     deadline.check()
     try:
         tagging = s3.get_object_tagging(Bucket=settings.upload_bucket, Key=key)
@@ -151,8 +165,7 @@ def start_assessment(
         expected=AssessmentStatus.UPLOAD_PENDING.value,
         new=AssessmentStatus.QUEUED.value,
         attributes={
-            "current_monthly_cost": str(request.current_monthly_cost),
-            PRICING_REGION_ATTRIBUTE: request.region,
+            **chosen,
             "queued_at": queued_at,
             "requeued_at": queued_at,
         },
