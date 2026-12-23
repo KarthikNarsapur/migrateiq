@@ -34,6 +34,7 @@ export const MOVE_UNAVAILABLE: Words = {
   nothing_to_move: "The Regions that move have no server, disk, database or bucket to move.",
   calculation_failed: `Something went wrong on our side. ${NEW_UPLOAD}`,
   result_too_large: "This account has more to compare than the result can hold.",
+  stored_move_not_valid: `We can no longer use the move you chose, for example because its Region is not offered any more. ${NEW_UPLOAD}`,
 };
 
 export const KIND: Words = {
@@ -78,7 +79,9 @@ export const SUGGESTION_NOTE: Words = {
   hours_shared: "The bill adds up the hours of several servers that ran part of the time, so each saving is an estimate.",
   existing_plan_may_already_pay: "You have a Savings Plan that is not used up. It may already pay for this.",
   instead_of_1_year: "This replaces the 1-year commitment. Never add the two.",
-  a_new_server_may_use_the_plan: "A new server that is not in the bill yet may use the plan first. We do not know what it costs today.",
+  a_new_server_may_use_the_plan: "A server that has no cost in the bill may use the plan first. We do not know what it costs today.",
+  a_server_with_a_commitment_may_use_the_plan:
+    "Another commitment may pay for only a part of a server. The rest may use this plan first, and we do not know what it costs.",
 };
 
 export const CONFIDENCE: Words = { high: "High", medium: "Medium", low: "Low" };
@@ -90,7 +93,9 @@ export const NO_PLAN: Words = {
   no_server_ran_all_month: "No server ran for the whole month.",
   existing_commitments_cover_unknown_hours: "The bill does not say which hours your existing commitments already pay for.",
   a_server_that_is_not_in_the_bill_may_use_the_plan:
-    "A new server that is not in the bill yet may use a plan first, so we show the plan as an option only.",
+    "A server that has no cost in the bill may use a plan first, so we show the plan as an option only.",
+  a_server_that_a_commitment_may_cover_may_use_the_plan:
+    "Another commitment may pay for only a part of a server. The rest may use a plan first, and we do not know its price, so we show the plan as an option only.",
   a_plan_would_not_be_cheaper: "A plan would cost as much as today, or more.",
 };
 

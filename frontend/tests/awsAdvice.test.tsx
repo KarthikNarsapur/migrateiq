@@ -337,6 +337,7 @@ describe("the move", () => {
   it.each([
     ["prices_unavailable", "no current AWS prices"],
     ["nothing_to_move", "The Regions that move have no server"],
+    ["stored_move_not_valid", "We can no longer use the move you chose"],
     ["calculation_failed", "went wrong on our side"],
     ["result_too_large", "more to compare than the result can hold"],
     [NEW_CODE, "another reason"],
