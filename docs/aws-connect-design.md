@@ -70,8 +70,6 @@ page -> API: create, test, delete a connection; start a reading
   nothing is read. The assessment is marked as failed only if the reading started more than 15 minutes ago, because
   a second copy can arrive while the first is still working. One message at a time, and the queue hides a message
   for longer than the function can run.
-- The reader uses short timeouts and few attempts for each AWS call, so that a call that hangs also ends within the
-  2 minutes between the collector's limit and the function's.
 - A test must not wait behind a reading. Tests have their own queue and their own small function, which shares the
   reader's role and makes no inventory calls.
 
@@ -90,14 +88,15 @@ that before it writes the file, and writes nothing.
 
 ### The collector inside a function
 
-The script was written for one person and one run. Lambda reuses a process for the next customer, so:
+The script was written for one person and one run, and Lambda reuses a process for the next customer. So the reader
+starts the unchanged script **in a process of its own** for every reading (`services/account_access.py`):
 
-- **No cache on disk.** The script keeps finished Regions for 24 hours. In a shared process that could show one
-  tenant what another one read, so the reader has none.
-- **Nothing left over.** Every reading makes new clients and a new collector object, and waits for all its threads
-  before it ends. The script does not wait today.
-- **No printed output.** The script prints progress and cost lines, which Lambda would log. The reader drops them.
-- The script the customer downloads keeps its behaviour.
+- **Only the customer's sign-in.** The process gets the temporary credentials and none of our settings or rights, so it
+  cannot read our own account by mistake.
+- **No cache from another reading.** Its folder is new and is removed afterwards.
+- **Nothing left over.** At the time limit the process is ended with all its threads, also when a call hangs.
+- **No output in our logs.** The script prints costs, so what it prints is dropped.
+- The script that the customer downloads is the same file.
 
 ## Security controls
 
