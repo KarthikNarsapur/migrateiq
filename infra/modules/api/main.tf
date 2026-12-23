@@ -83,6 +83,15 @@ locals {
       api         = true
       queue       = false
     }
+    # The customer's connected AWS accounts: create, list, delete. One function for
+    # the three routes, because each function costs two alarms a month.
+    connections = {
+      handler     = "migrateiq.handlers.connections.handler"
+      memory_size = 1769
+      timeout     = 10
+      api         = true
+      queue       = false
+    }
     assessment_worker = {
       handler     = "migrateiq.handlers.assessment_worker.handler"
       memory_size = 1769

@@ -1,8 +1,8 @@
 """API Gateway proxy plumbing: request body, path parameter, responses and error mapping.
 
-This is the only module that reads the raw request. It reads two parts only, the JSON body and
-the path parameters, and it validates both strictly. It never reads the tenant or any user
-identity: that comes from common.auth.
+This is the only module that reads the raw request. It reads three parts only, the JSON body,
+the path parameters and the HTTP method, and it validates them strictly. It never reads the
+tenant or any user identity: that comes from common.auth.
 """
 
 from __future__ import annotations
@@ -57,6 +57,14 @@ def parse_json_body(event: object) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValidationError("body_not_an_object")
     return parsed
+
+
+def request_method(event: object, choices: frozenset[str]) -> str:
+    """The HTTP method, exactly one of those that the function serves."""
+    value = event.get("httpMethod") if isinstance(event, Mapping) else None
+    if not isinstance(value, str) or value not in choices:
+        raise ValidationError("invalid_method")
+    return value
 
 
 def path_parameter(event: object, name: str) -> str:

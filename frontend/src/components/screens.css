@@ -303,6 +303,7 @@
 
 .form-step-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--mq-space-2);
 }
 
@@ -479,7 +480,8 @@
   border-color: var(--mq-color-danger-text);
 }
 
-.region-select {
+.region-select,
+.text-input {
   width: 100%;
   max-width: 22rem;
   min-height: var(--mq-cta-height);
@@ -498,7 +500,7 @@
   color: var(--mq-color-text);
 }
 
-.region-select[aria-invalid="true"] {
+:is(.region-select, .text-input)[aria-invalid="true"] {
   border-color: var(--mq-color-danger-text);
 }
 
@@ -662,6 +664,26 @@
 
 .command [role="status"]:empty {
   position: absolute;
+}
+
+/* A policy: its lines stay as they are, so a long one scrolls. */
+.command pre {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-height: 28rem;
+  margin: 0;
+  padding: var(--mq-space-3);
+  overflow: auto;
+  border: var(--mq-border-width) solid var(--mq-color-border);
+  border-radius: var(--mq-radius-md);
+  background: var(--mq-color-surface-alt);
+  line-height: 1.4;
+}
+
+.command pre code {
+  padding: 0;
+  border: 0;
+  overflow-wrap: normal;
 }
 
 .more summary {
@@ -1501,6 +1523,55 @@
     width: 4.5rem;
     color: var(--mq-color-text-muted);
   }
+}
+
+/* Connect an AWS account */
+.connect-link {
+  margin-top: var(--mq-space-4);
+}
+
+.connect-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-5);
+  margin-top: var(--mq-space-4);
+}
+
+.connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-4);
+  padding-block: var(--mq-space-4);
+}
+
+.connection + .connection {
+  border-top: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.connection:last-child {
+  padding-bottom: 0;
+}
+
+.app-shell .connection h3 {
+  overflow-wrap: anywhere;
+}
+
+.setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-4);
+}
+
+.setup h2 {
+  overflow-wrap: anywhere;
+}
+
+.setup > .aws-steps {
+  margin-top: 0;
+}
+
+.setup .more .aws-steps {
+  margin-block: var(--mq-space-3);
 }
 
 /* Forced colours (Windows High Contrast): the current item and the controls stay recognisable. */

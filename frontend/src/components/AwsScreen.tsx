@@ -5,7 +5,6 @@
  */
 
 import {
-  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -15,14 +14,17 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import READ_ACTIONS from "../connect/readActions.json";
 import { AlertIcon, ArrowRightIcon, CheckIcon, DownloadIcon, ScanIcon } from "../landing/icons";
 import { AWS_GUARD_MESSAGES } from "../messages";
+import { RouteLink } from "../shell/RouteLink";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { AWS_INVENTORY_TYPES, JSON_TYPE } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
 import { FileField } from "./FileField";
 import { MoveFields, NO_MOVE, readMove, type MoveDraft, type MoveProblem } from "./MoveFields";
 import { RunningPanel } from "./RunningPanel";
+import { Command, Step } from "./Steps";
 import { useUpload } from "./useUpload";
 
 /** Set by collector.plugin.ts: the address of the script on this site, and its SHA-256. */
@@ -31,76 +33,6 @@ declare const __COLLECTOR_SHA256__: string;
 
 const SCRIPT = "migrateiq_collect.py";
 const RESULT = "migrateiq-aws-inventory.json";
-
-/** The smallest set that lets the script read everything (docs/aws-collector.md). */
-export const PERMISSIONS = [
-  "ce:GetCostAndUsage",
-  "cloudwatch:GetMetricData",
-  "cloudwatch:ListMetrics",
-  "ec2:DescribeInstances",
-  "ec2:DescribeRegions",
-  "ec2:DescribeReservedInstances",
-  "ec2:DescribeVolumes",
-  "rds:DescribeDBClusters",
-  "rds:DescribeDBInstances",
-  "rds:DescribeReservedDBInstances",
-  "s3:GetBucketLocation",
-  "s3:ListAllMyBuckets",
-  "savingsplans:DescribeSavingsPlans",
-] as const;
-
-function Step({ number, title, children }: { readonly number: number; readonly title: string; readonly children: ReactNode }) {
-  return (
-    <li className="form-step">
-      <span className="step-number" aria-hidden="true">
-        {number}
-      </span>
-      <div className="form-step-body">
-        <h3 className="field-label">
-          <span className="visually-hidden">Step {number}: </span>
-          {title}
-        </h3>
-        {children}
-      </div>
-    </li>
-  );
-}
-
-/** A command to copy. It can be selected too, where the browser does not allow copying. */
-function Command({ label, text }: { readonly label: string; readonly text: string }) {
-  const [said, setSaid] = useState("");
-  return (
-    <div className="command">
-      <code>
-        {/* A word such as --label breaks only when it does not fit on a line of its own. */}
-        {text.split(" ").map((word, index) => (
-          <Fragment key={index}>
-            {index > 0 && " "}
-            <span>{word}</span>
-          </Fragment>
-        ))}
-      </code>
-      <button
-        type="button"
-        className="lp-btn btn-secondary"
-        onClick={() => {
-          // Also throws where there is no clipboard at all.
-          Promise.resolve()
-            .then(() => navigator.clipboard.writeText(text))
-            .then(
-              () => setSaid("Copied"),
-              () => setSaid("Not copied. Select the text and copy it."),
-            );
-        }}
-      >
-        Copy<span className="visually-hidden"> {label}</span>
-      </button>
-      <p className="field-hint" role="status">
-        {said}
-      </p>
-    </div>
-  );
-}
 
 function Points({ items }: { readonly items: readonly ReactNode[] }) {
   return (
@@ -124,12 +56,15 @@ export interface AwsDraft {
 export const EMPTY_AWS_DRAFT: AwsDraft = { file: null, move: NO_MOVE };
 
 export function AwsScreen({
+  canConnect,
   tracker,
   assessments,
   draft: { file, move },
   onDraft,
   onUploaded,
 }: {
+  /** Whether an account can be connected instead. */
+  readonly canConnect: boolean;
   readonly tracker: AssessmentTracker;
   readonly assessments: readonly TrackedAssessment[];
   readonly draft: AwsDraft;
@@ -202,7 +137,7 @@ export function AwsScreen({
                   (<code>*</code>):
                 </p>
                 <ul className="column-list">
-                  {PERMISSIONS.map((action) => (
+                  {READ_ACTIONS.map((action) => (
                     <li key={action}>
                       <code>{action}</code>
                     </li>
@@ -293,6 +228,18 @@ export function AwsScreen({
         </section>
 
         <div className="start-side">
+          {canConnect && (
+            <section className="lp-card" aria-labelledby="connect-heading">
+              <h2 id="connect-heading">Without a script</h2>
+              <p>Create a read-only role in your AWS account, and MigrateIQ can read the account itself.</p>
+              <div className="actions connect-link">
+                <RouteLink to={{ name: "aws-connect" }} className="lp-btn btn-secondary">
+                  Connect an AWS account
+                  <ArrowRightIcon className="icon icon-sm" />
+                </RouteLink>
+              </div>
+            </section>
+          )}
           <section className="lp-card" aria-labelledby="safe-heading">
             <h2 id="safe-heading">Before you run it</h2>
             <Points

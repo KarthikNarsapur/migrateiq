@@ -56,7 +56,7 @@ export const NAV_OPTIONS: readonly NavOption[] = [
       { label: "New assessment", route: { name: "aws-to-aws" } },
       { label: "History", route: { name: "aws-history" } },
     ],
-    routes: ["aws-to-aws", "aws-history"],
+    routes: ["aws-to-aws", "aws-history", "aws-connect"],
   },
   {
     id: "azure-to-aws",

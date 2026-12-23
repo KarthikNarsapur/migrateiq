@@ -5,7 +5,7 @@
 
 The zip holds the hash-pinned runtime dependencies from backend/requirements-runtime.txt at its root
 and the backend/src/migrateiq package beside them (only .py, .json and .typed files, so
-every core/price_snapshots/<region>.json is included). No tests, no bytecode, no pip scripts.
+every core/price_snapshots/<region>.json is included), and collector/migrateiq_collect.py. No tests, no bytecode, no pip scripts.
 
 Safety rules, all enforced here and covered by backend/tests/test_package_lambda.py:
 
@@ -34,6 +34,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REQUIREMENTS = ROOT / "backend" / "requirements-runtime.txt"
 DEFAULT_SOURCE = ROOT / "backend" / "src" / "migrateiq"
+# The public collector script. services/account_access.py runs this same file for a connected account.
+COLLECTOR = ROOT / "collector" / "migrateiq_collect.py"
 DEFAULT_OUTPUT = ROOT / "dist" / "lambda.zip"
 
 PLATFORM = "manylinux2014_aarch64"
@@ -189,6 +191,7 @@ def build(requirements: Path, source: Path, output: Path) -> str:
         if lxml:
             raise PackagingError(f"lxml must not be packaged: {lxml[0]}")
         own = _collect(source, "migrateiq", _excluded_source)
+        own[COLLECTOR.name] = COLLECTOR
         clashes = sorted(set(entries) & set(own))
         if clashes:
             raise PackagingError(f"a dependency overlaps the application package: {clashes[0]}")

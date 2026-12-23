@@ -12,6 +12,32 @@ export const VALID_ENV = {
   VITE_REPORTS_ORIGIN: "https://example-reports.s3.ap-south-1.amazonaws.com",
 } as const;
 
+/** An invented account. Setting it turns the page for connecting an account on. */
+export const READER_ROLE_ARN = "arn:aws:iam::111122223333:role/migrateiq-account-reader-dev";
+
+/** Values that must never become part of a policy. */
+export const BAD_ROLE_ARNS = [
+  "",
+  "*",
+  ` ${READER_ROLE_ARN}`,
+  `${READER_ROLE_ARN}\n`,
+  `${READER_ROLE_ARN}","*`,
+  `${READER_ROLE_ARN}/x`,
+  "arn:aws:iam::111122223333:root",
+  "arn:aws:iam::11112222333:role/migrateiq-account-reader-dev",
+  "arn:aws:iam::1111222233334:role/migrateiq-account-reader-dev",
+  "arn:aws:iam::*:role/migrateiq-account-reader-dev",
+  "arn:aws-cn:iam::111122223333:role/migrateiq-account-reader-dev",
+  "arn:aws:iam::111122223333:user/migrateiq-account-reader-dev",
+  "arn:aws:iam::111122223333:role/migrateiq-account-reader-",
+  "arn:aws:iam::111122223333:role/migrateiq-account-reader-Dev",
+  "arn:aws:iam::111122223333:role/migrateiq-account-reader-*",
+  "arn:aws:iam::111122223333:role/path/migrateiq-account-reader-dev",
+  "arn:aws:iam::111122223333:role/other",
+  // Longer than the 64 characters of a role name.
+  `arn:aws:iam::111122223333:role/migrateiq-account-reader-${"a".repeat(40)}`,
+];
+
 export function testConfig(): AppConfig {
   return loadConfig(VALID_ENV);
 }

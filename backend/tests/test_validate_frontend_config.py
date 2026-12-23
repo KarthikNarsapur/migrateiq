@@ -40,6 +40,17 @@ def test_a_gated_off_empty_value_passes_and_null_is_refused(key: str) -> None:
     assert mod.errors({**GOOD, key: None}) == [f"{key}: not a string"]
 
 
+def test_the_reader_role_may_be_absent_but_never_empty_or_odd() -> None:
+    good = "arn:aws:iam::111122223333:role/migrateiq-account-reader-dev"
+    assert mod.errors({**GOOD, "accountReaderRoleArn": good}) == []
+    odd = ["", good + "\n", good + "/x", good.replace("111122223333", "*"), good.upper()]
+    odd += ["arn:aws:iam::111122223333:role/Admin", "arn:aws:iam::111122223333:root"]
+    for value in odd:
+        assert mod.errors({**GOOD, "accountReaderRoleArn": value}) == [
+            "accountReaderRoleArn: not the ARN of an account reader role"
+        ]
+
+
 def test_the_dev_output_never_emits_null() -> None:
     outputs = (SCRIPT.parents[1] / "infra" / "envs" / "dev" / "outputs.tf").read_text("utf-8")
     start = outputs.index('output "frontend_build_env"')

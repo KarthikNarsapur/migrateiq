@@ -445,6 +445,57 @@ data "aws_iam_policy_document" "assessment_delete" {
   }
 }
 
+# connections works on the caller's connection records only. It has no way to
+# sign in to a customer's account: that is the reader's role alone.
+data "aws_iam_policy_document" "connections" {
+  #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
+
+  # X-Ray write APIs do not support resource-level permissions, so "*" is the
+  # only possible resource. Write only: no read or sampling-rule actions.
+  statement {
+    sid       = "WriteXRayTraces"
+    effect    = "Allow"
+    actions   = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"]
+    resources = ["*"] # AWS X-Ray write APIs have no resource-level permissions.
+  }
+
+  statement {
+    sid       = "WriteOwnLogs"
+    effect    = "Allow"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.function["connections"].arn}:*"]
+  }
+
+  statement {
+    sid    = "ManageConnectionItems"
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteItem",
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:Query",
+    ]
+    resources = [var.table_arn]
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "dynamodb:LeadingKeys"
+      values   = ["TENANT#*"]
+    }
+  }
+
+  statement {
+    sid       = "UseTableKeyThroughDynamoDb"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey"]
+    resources = [var.table_kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.${local.region}.amazonaws.com"]
+    }
+  }
+}
+
 data "aws_iam_policy_document" "assessment_worker" {
   #checkov:skip=CKV_AWS_356: X-Ray write APIs have no resource-level permissions, so "*" is the only resource.
 
@@ -571,6 +622,7 @@ locals {
     assessment_worker = data.aws_iam_policy_document.assessment_worker.json
     report_url        = data.aws_iam_policy_document.report_url.json
     assessment_delete = data.aws_iam_policy_document.assessment_delete.json
+    connections       = data.aws_iam_policy_document.connections.json
   }
 }
 

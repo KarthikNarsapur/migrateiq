@@ -12,6 +12,7 @@ from types import ModuleType
 import pytest
 
 from migrateiq.core.regions import REGION_NAMES
+from migrateiq.services import account_access
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "package_lambda.py"
@@ -157,6 +158,13 @@ def test_zip_has_no_tests_bytecode_or_scripts_and_keeps_data_files(
     assert not [n for n in names if n.startswith("bin/")]
     assert not [n for n in names if n.split("/")[0].lower().startswith("lxml")]
     assert digest == hashlib.sha256(out.read_bytes()).hexdigest()
+    # The reader runs the very script that customers can download, from the path it expects.
+    public = Path(__file__).resolve().parents[2] / "collector" / "migrateiq_collect.py"
+    assert zipfile.ZipFile(out).read("migrateiq_collect.py") == public.read_bytes()
+    module = Path(account_access.__file__)
+    root = module.parents[2]
+    assert module.relative_to(root).as_posix() == "migrateiq/services/account_access.py"
+    assert root / "migrateiq_collect.py" == account_access.COLLECTOR
 
 
 @pytest.mark.parametrize("entry", ["lxml/__init__.py", "lxml-6.1.3.dist-info/METADATA"])

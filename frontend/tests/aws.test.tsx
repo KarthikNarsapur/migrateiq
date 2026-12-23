@@ -9,7 +9,7 @@ import { parseState, UnexpectedResponseError } from "../src/api/assessments";
 import { parseAwsAccount } from "../src/api/awsAccount";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { AwsResultsView } from "../src/components/AwsResultsView";
-import { PERMISSIONS } from "../src/components/AwsScreen";
+import READ_ACTIONS from "../src/connect/readActions.json";
 import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -377,7 +377,7 @@ describe("the page", () => {
     const actions = [...block.matchAll(/\("(\w+)", "(\w+)"\)/g)].map(([, service, call]) => `${service}:${call}`);
     // Needs no permission; and S3 names this one differently.
     const needed = actions.filter((a) => a !== "sts:GetCallerIdentity").map((a) => (a === "s3:ListBuckets" ? "s3:ListAllMyBuckets" : a));
-    expect(needed.sort()).toEqual([...PERMISSIONS].sort());
+    expect(needed.sort()).toEqual(READ_ACTIONS);
   });
 
   it("copies the command, and says so when it cannot", async () => {

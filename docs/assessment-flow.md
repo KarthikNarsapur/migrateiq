@@ -14,6 +14,7 @@ open. The code is in `backend/src/migrateiq/handlers/`, `services/`, `core/` and
 | `assessment_list` | `GET /assessments` | Return the tenant's assessments of the last 7 days (see Listing recent assessments). |
 | `report_url` | `GET /assessments/{assessment_id}/report/{pdf\|csv}` | Return a 5 minute pre-signed GET for the PDF or CSV report (see `docs/reports.md`). |
 | `assessment_delete` | `DELETE /assessments/{assessment_id}` | Delete the assessment's item and the objects it names (see Deleting an assessment). |
+| `connections` | `POST /connections`, `GET /connections`, `DELETE /connections/{connection_id}` | The records of connected AWS accounts (see `docs/aws-connect-design.md`). |
 
 All the API handlers take the tenant only from the Cognito **ID token** claim `custom:tenant_id` through
 `common.auth`. Access tokens do not carry custom attributes, so the API Gateway authorizer must be
@@ -218,12 +219,15 @@ prefix, the options are:
 
 Neither is built.
 
-**Retention.** Every item carries `expires_at` (Unix epoch seconds, a Number), the table's
+**Retention.** Every assessment item carries `expires_at` (Unix epoch seconds, a Number), the table's
 DynamoDB TTL attribute (`TTL_ATTRIBUTE` in `common/tenancy.py`, pinned to the Terraform table by
 `tests/test_table_schema.py`), and the `retention_days` it was computed from. It is set at creation
 and reset when the assessment finishes, so it is `completed_at` plus `RETENTION_DAYS`. The storage
 module expires `results/` objects after the same retention plus a 7-day margin, and the dev stack
 passes one retention value to both. `assessment_get` then answers, in this order:
+
+A connection record (`CONNECTION#<id>`) has no `expires_at`. It holds the AWS account ID, and it stays until the
+customer disconnects the account.
 
 1. `expires_at` has passed (at or before now): **404**, exactly like an unknown assessment;
    `assessment_start` and `report_url` do the same (`past_ttl` in `services/models.py`).
@@ -367,6 +371,7 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 | `assessment_list` | `Query` on the table (no index) | none | none | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
 | `report_url` | `GetItem` | none | `s3:GetObject` on `results/*` (signs the download, `HeadObject`) | `Decrypt` |
 | `assessment_delete` | `GetItem`, `DeleteItem` | `s3:DeleteObject` on `incoming/*` | `s3:DeleteObject` on `results/*` | `Decrypt`, `DescribeKey` on the table key only (through DynamoDB) |
+| `connections` | `PutItem`, `Query`, `GetItem`, `DeleteItem` on the table | none | none | `Decrypt`, `DescribeKey`, `GenerateDataKey` on the table key only (through DynamoDB) |
 
 The permissions boundary allows `s3:DeleteObject` on exactly these two prefixes
 (`DeleteAssessmentObjects` in `infra/bootstrap/boundary.tf`).

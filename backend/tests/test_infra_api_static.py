@@ -37,6 +37,7 @@ EXPECTED_FUNCTIONS = {
     "assessment_worker",
     "report_url",
     "assessment_delete",
+    "connections",
 }
 API_FUNCTIONS = {
     "upload_url",
@@ -45,6 +46,7 @@ API_FUNCTIONS = {
     "assessment_list",
     "report_url",
     "assessment_delete",
+    "connections",
 }
 
 
@@ -660,7 +662,7 @@ def test_report_route_is_a_get_with_both_path_parameters() -> None:
     assert "aws_api_gateway_resource.report_format" in code
     deployment = _resources("aws_api_gateway_deployment")[0][1]
     assert "aws_api_gateway_resource.report," in deployment
-    assert "aws_api_gateway_resource.report_format]" in deployment
+    assert "aws_api_gateway_resource.report_format," in deployment
 
 
 def test_worker_reads_incoming_writes_results_and_resends() -> None:
@@ -900,8 +902,8 @@ def test_delete_route_is_a_delete_on_the_assessment_resource_with_cors_for_it() 
     )
     assert cors
     assert 'methods = "GET,DELETE,OPTIONS"' in cors.group(1)
-    # DELETE is allowed on that one resource only.
-    assert code.count("DELETE,") == 1
+    # DELETE is allowed on one assessment and on one connection only.
+    assert code.count("DELETE,") == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1022,3 +1024,43 @@ def test_known_boundary_gaps_are_still_gaps() -> None:
     boundary = _boundary_allowed_actions()
     for name, actions in KNOWN_BOUNDARY_GAPS.items():
         assert not actions & boundary, name
+
+
+def test_the_connections_function_can_only_use_the_table() -> None:
+    assert _allowed_actions("connections") == {
+        "xray:PutTelemetryRecords",
+        "xray:PutTraceSegments",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "dynamodb:DeleteItem",
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:Query",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:GenerateDataKey",
+    }
+    document = _document("connections")
+    assert '"TENANT#*"' in document
+    for other in ("sts:", "s3", "aws_sqs_queue", "data_kms_key"):
+        assert other not in document, other
+
+
+def test_the_connection_routes() -> None:
+    expected = {
+        "connection_create": ("POST", "connections", "[]"),
+        "connection_list": ("GET", "connections", "[]"),
+        "connection_delete": ("DELETE", "connection", '["connection_id"]'),
+    }
+    for name, (method, resource, parameters) in expected.items():
+        route = _route(name)
+        assert route["function"] == '"connections"'
+        assert route["method"] == f'"{method}"'
+        assert route["resource_id"] == f"aws_api_gateway_resource.{resource}.id"
+        assert route["path_parameters"] == parameters
+    triggers = _resources("aws_api_gateway_deployment")[0][1]
+    assert "aws_api_gateway_resource.connections, aws_api_gateway_resource.connection]" in triggers
+    assert "aws_api_gateway_model.connection_request.schema]" in triggers
+    code = re.sub(r"\s+", " ", _code())
+    assert 'methods = "GET,POST,OPTIONS"' in code
+    assert 'methods = "DELETE,OPTIONS"' in code

@@ -68,7 +68,7 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-6 | Running assessments remembered across pages | done, live | #69 |
 | T5-7 | Owner's test round (2026-12-22): History, running label, new sign-up, wrong password, reset, sign-out and a made-up 46-server RVTools file all passed; it found codes in the Notes column (#70) and cut-off text in the reports (T5-9) | done; a real export stays open as T4-7 (the owner has none yet) | #70 |
 | T5-8 | Security testing of the pilot on dev (2026-12-22, `docs/ftr/evidence/security-2026-12-22.md`): run, including the access token check (2.5); what was not tested is listed there; no access-control, tenant or upload failure; three low findings: the owner accepted G-HOST-7 and asked for G-API-6 and G-ENC-6 to be fixed | done: both fixes checked on dev | - |
-| T5-9 | Reports: assumptions and the disclaimer were cut at 256 characters, PDF headings and operating systems shortened to "..." | done, live once this change deploys | this change |
+| T5-9 | Reports: assumptions and the disclaimer were cut at 256 characters, PDF headings and operating systems shortened to "..." | done, live | #71 |
 | T5-10 | Accuracy check in place of a real export: today's AWS price list against all 683 types in the snapshot (no difference), and a made-up 594-row export against a separate calculation (575 servers: 569 equal to the cent, 5 differ because `x1e` is excluded on purpose, 1 because `u-6tb1` is missing). Found and fixed: vCLS VMs and unreadable entries rejected the whole file | done, deployed; the owner's own check is T5-12 | #76 |
 | T5-11 | Read the `u-*tb1` names in `scripts/build_price_snapshot.py` | done with T5-13 | #78 |
 | T5-12 | Owner's check: upload the 5-server file on dev (expected total 1,070.14 USD, 4 rows left out) and compare the 5 servers with the AWS Pricing Calculator | done on 2026-12-23: 1,070.14 USD on dev and in the calculator, all 5 servers equal to the cent | - |
@@ -82,9 +82,9 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P1-1 | Collector script, inventory reader, upload and page | done, live | #84, #87 |
 | P1-2 | Service prices for 35 Regions | done, live | - |
 | P1-3 | Savings and move comparison, API and pages | done, live | #91, #92 |
-| P1-4 | Owner's first real account (2026-12-23): the costs matched the bill. Found: no report download, one history for both products, old costs on new disks, a move headline from almost no cost, reload losing the page | done, live once this change deploys | this change |
+| P1-4 | Owner's first real account (2026-12-23): the costs matched the bill. Found: no report download, one history for both products, old costs on new disks, a move headline from almost no cost, reload losing the page | done, live; the owner confirmed reports, separate histories and reload | #93 |
 | P1-5 | A real account with databases, Savings Plans and reservations: their names in Cost Explorer are not checked on a real bill yet | open; needs a customer's agreement | - |
-| P1-6 | Stage 4, connecting an account directly: design first | open; needs the owner's approval | - |
+| P1-6 | Stage 4, connecting an account directly: design in `aws-connect-design.md` | approved by the owner 2026-12-23; being built | - |
 | P1-7 | Stage 5, more services; stage 6, security test and accuracy check | open | - |
 | P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
 

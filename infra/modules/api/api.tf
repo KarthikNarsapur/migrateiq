@@ -12,6 +12,8 @@
 #   GET  /assessments/{assessment_id}              -> assessment_get
 #   GET  /assessments/{assessment_id}/report/{report_format} -> report_url
 #   DELETE /assessments/{assessment_id}            -> assessment_delete
+#   POST, GET /connections                         -> connections
+#   DELETE /connections/{connection_id}            -> connections
 #
 # Request validation here is a first filter. API Gateway validates a body only
 # when its Content-Type is application/json, so the handlers' own strict
@@ -68,6 +70,30 @@ locals {
       model           = null
       path_parameters = ["assessment_id", "report_format"]
     }
+    connection_create = {
+      function        = "connections"
+      method          = "POST"
+      path            = "/connections"
+      resource_id     = aws_api_gateway_resource.connections.id
+      model           = aws_api_gateway_model.connection_request.name
+      path_parameters = []
+    }
+    connection_list = {
+      function        = "connections"
+      method          = "GET"
+      path            = "/connections"
+      resource_id     = aws_api_gateway_resource.connections.id
+      model           = null
+      path_parameters = []
+    }
+    connection_delete = {
+      function        = "connections"
+      method          = "DELETE"
+      path            = "/connections/*"
+      resource_id     = aws_api_gateway_resource.connection.id
+      model           = null
+      path_parameters = ["connection_id"]
+    }
   }
 
   # Resources that answer a CORS preflight, with the methods they allow.
@@ -91,6 +117,14 @@ locals {
     report_format = {
       resource_id = aws_api_gateway_resource.report_format.id
       methods     = "GET,OPTIONS"
+    }
+    connections = {
+      resource_id = aws_api_gateway_resource.connections.id
+      methods     = "GET,POST,OPTIONS"
+    }
+    connection = {
+      resource_id = aws_api_gateway_resource.connection.id
+      methods     = "DELETE,OPTIONS"
     }
   }
 }
@@ -165,6 +199,18 @@ resource "aws_api_gateway_resource" "report_format" {
   rest_api_id = aws_api_gateway_rest_api.this.id
   parent_id   = aws_api_gateway_resource.report.id
   path_part   = "{report_format}"
+}
+
+resource "aws_api_gateway_resource" "connections" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_rest_api.this.root_resource_id
+  path_part   = "connections"
+}
+
+resource "aws_api_gateway_resource" "connection" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.connections.id
+  path_part   = "{connection_id}"
 }
 
 # --- Request validation -----------------------------------------------------
@@ -283,6 +329,32 @@ resource "aws_api_gateway_model" "start_request" {
         }
       },
     ]
+  })
+}
+
+resource "aws_api_gateway_model" "connection_request" {
+  rest_api_id  = aws_api_gateway_rest_api.this.id
+  name         = "ConnectionRequest"
+  description  = "Body of POST /connections"
+  content_type = "application/json"
+
+  schema = jsonencode({
+    "$schema"            = "http://json-schema.org/draft-04/schema#"
+    title                = "ConnectionRequest"
+    type                 = "object"
+    additionalProperties = false
+    required             = ["account_id", "label"]
+    properties = {
+      account_id = {
+        type    = "string"
+        pattern = "^[0-9]{12}$"
+      }
+      label = {
+        type      = "string"
+        minLength = 1
+        maxLength = 64
+      }
+    }
   })
 }
 
@@ -440,12 +512,12 @@ resource "aws_api_gateway_deployment" "this" {
     redeployment = sha1(jsonencode([
       aws_api_gateway_rest_api.this.security_policy,
       aws_api_gateway_rest_api.this.endpoint_access_mode,
-      [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start, aws_api_gateway_resource.report, aws_api_gateway_resource.report_format] : [r.parent_id, r.path_part]],
+      [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start, aws_api_gateway_resource.report, aws_api_gateway_resource.report_format, aws_api_gateway_resource.connections, aws_api_gateway_resource.connection] : [r.parent_id, r.path_part]],
       [for m in aws_api_gateway_method.api : [m.resource_id, m.http_method, m.authorization, m.authorizer_id, m.request_validator_id, m.request_models, m.request_parameters]],
       [for i in aws_api_gateway_integration.api : [i.resource_id, i.http_method, i.type, i.integration_http_method, i.uri]],
       [aws_api_gateway_authorizer.cognito.type, aws_api_gateway_authorizer.cognito.provider_arns, aws_api_gateway_authorizer.cognito.identity_source, aws_api_gateway_authorizer.cognito.authorizer_result_ttl_in_seconds],
       [aws_api_gateway_request_validator.all.validate_request_body, aws_api_gateway_request_validator.all.validate_request_parameters],
-      [aws_api_gateway_model.upload_request.schema, aws_api_gateway_model.start_request.schema],
+      [aws_api_gateway_model.upload_request.schema, aws_api_gateway_model.start_request.schema, aws_api_gateway_model.connection_request.schema],
       [for r in [aws_api_gateway_gateway_response.client_error, aws_api_gateway_gateway_response.server_error] : [r.response_type, r.status_code, r.response_templates, r.response_parameters]],
       [for m in aws_api_gateway_method.options : [m.resource_id, m.http_method, m.authorization]],
       [for i in aws_api_gateway_integration.options : [i.resource_id, i.http_method, i.type, i.request_templates]],

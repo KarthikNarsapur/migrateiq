@@ -42,6 +42,7 @@ flowchart LR
     L4["Lambda report_url"]
     L5["Lambda assessment_delete"]
     L6["Lambda assessment_list"]
+    L7["Lambda connections"]
     W["Lambda assessment_worker"]
     Q["SQS work queue (KMS)"]
     DLQ["SQS dead-letter queue (KMS)"]
@@ -80,7 +81,7 @@ flowchart LR
   U -- "managed login: code + PKCE, MFA" --> COG
   COG -- "invoke on every token" --> PTG
   APIGW -- verifies JWT --> COG
-  APIGW --> L1 & L2 & L3 & L4 & L5 & L6
+  APIGW --> L1 & L2 & L3 & L4 & L5 & L6 & L7
   U -- "pre-signed POST (5 min)" --> S3U
   S3U --> GD -- writes scan tag --> S3U
   GD --> EB --> CW
@@ -95,15 +96,16 @@ flowchart LR
   L5 -- "delete only" --> S3U
   L5 -- "delete only" --> S3R
   L6 -- "query only" --> DDB
+  L7 -- "connection records" --> DDB
   U -- "pre-signed GET (5 min)" --> S3R
-  L1 & L2 & L3 & L4 & L5 & L6 & W --> CW
+  L1 & L2 & L3 & L4 & L5 & L6 & L7 & W --> CW
   CW --> SNS -- email --> OPS["Operator (human)"]
   S3U & S3R & S3W --> S3L
   GH --> PLAN & APPLY --> STATE
   classDef off stroke-dasharray: 5 5,color:#666
   class CF,WAFW,S3W off
   GH -- "package, sha256 checked" --> S3A
-  S3A --> L1 & L2 & L3 & L4 & L5 & L6 & W & PTG
+  S3A --> L1 & L2 & L3 & L4 & L5 & L6 & L7 & W & PTG
   GH -- "publish job, no AWS credentials" --> CFP
 ```
 
