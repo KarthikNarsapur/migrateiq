@@ -301,6 +301,26 @@ class TestContent:
         ):
             assert sentence in text and sentence in notes
 
+    @pytest.mark.parametrize(
+        ("small", "sentence"),
+        [(1, "1 more row rounds to USD 0.00."), (40, "40 more rows round to USD 0.00.")],
+    )
+    def test_the_pdf_counts_rows_of_zero_and_the_csv_lists_them(
+        self, small: int, sentence: str
+    ) -> None:
+        made = document(estate())
+        unmatched = made["aws"]["savings"]["unmatched"]
+        base = unmatched["rows"][0] | {"service": "Large", "amount": "9.00"}
+        tiny = [base | {"service": f"Tiny{n}.", "amount": "0.00"} for n in range(small)]
+        unmatched |= {"rows": [base, *tiny], "count": 1 + small}
+        reports = build(made)
+        text = text_of(reports)
+        assert sentence in text and "Large" in text and "Tiny0." not in text
+        assert "Showing the largest" not in text
+        assert len(rows_of(reports, "Cost not analysed, by service")) == 1 + small
+        unmatched |= {"rows": tiny, "count": small}
+        assert sentence in text_of(build(made))
+
     @pytest.mark.parametrize("reason", list(aws_move.NoEstimate))
     def test_a_move_without_an_estimate_says_why(self, reason: aws_move.NoEstimate) -> None:
         made = document(estate())

@@ -829,6 +829,24 @@ def _table(pages: _Pages, table: Sequence[_Column], rows: Iterable[tuple[_Cells,
     pages.advance(4)
 
 
+def _cost_table(
+    pages: _Pages,
+    table: Sequence[_Column],
+    found: Sequence[Mapping[str, Any]],
+    count: int,
+    cells: Callable[[Mapping[str, Any]], _Cells],
+) -> None:
+    """Rows that round to 0.00 are counted, not listed: a small account can have dozens."""
+    shown = [one for one in found if Decimal(one["amount"])]
+    small = len(found) - len(shown)
+    if shown:
+        rows = _cut(pages, shown, count - small, "largest")
+        _table(pages, table, [(cells(one), "") for one in rows])
+    if small:
+        rows_round = "1 more row rounds" if small == 1 else f"{small:,} more rows round"
+        _paragraph(pages, f"{rows_round} to USD 0.00. The CSV file lists them.")
+
+
 def _cut(pages: _Pages, rows: Sequence[Any], count: int, order: str) -> Sequence[Any]:
     """The rows that the PDF shows. Says how many it leaves out."""
     shown = rows[:MAX_PDF_ROWS]
@@ -867,10 +885,14 @@ def _layout(aws: Mapping[str, Any], assessment_id: str, generated: str) -> list[
     cost = aws["cost"]
     if cost["by_service"]:
         _section(pages, f"Cost by service, {_month(cost)}")
-        rows = [
-            ((one["name"], _figure(one["amount"], NOT_KNOWN)), "") for one in cost["by_service"]
-        ]
-        _table(pages, _SERVICES, rows)
+        found = cost["by_service"]
+        _cost_table(
+            pages,
+            _SERVICES,
+            found,
+            len(found),
+            lambda one: (one["name"], _figure(one["amount"], NOT_KNOWN)),
+        )
     pages.ensure(110)  # the counts stay together
     _section(pages, "What is in the account")
     _pairs(pages, [(label, f"{aws['counts'][field]:,}") for label, field in _COUNTS])
@@ -1003,19 +1025,18 @@ def _savings(pages: _Pages, savings: Mapping[str, Any]) -> None:
         ]
         _table(pages, _BY_REASON, rows)
         pages.advance(4)
-        rows = [
-            (
-                (
-                    one["service"],
-                    _region(one["region"]),
-                    words.UNMATCHED[one["reason"]],
-                    _figure(one["amount"], NOT_KNOWN),
-                ),
-                "",
-            )
-            for one in _cut(pages, unmatched["rows"], unmatched["count"], "largest")
-        ]
-        _table(pages, _UNMATCHED, rows)
+        _cost_table(
+            pages,
+            _UNMATCHED,
+            unmatched["rows"],
+            unmatched["count"],
+            lambda one: (
+                one["service"],
+                _region(one["region"]),
+                words.UNMATCHED[one["reason"]],
+                _figure(one["amount"], NOT_KNOWN),
+            ),
+        )
 
 
 def _move(pages: _Pages, aws: Mapping[str, Any]) -> None:
