@@ -1,4 +1,4 @@
-"""The messages of the queues and the SQS event it arrives in.
+"""The messages of the queues and the SQS events they arrive in.
 
 The message is data, not authority. Its tenant is validated like any tenant (the same rules as
 the JWT claim) and is used only to build the TENANT#<tenant> keys, and the worker then checks

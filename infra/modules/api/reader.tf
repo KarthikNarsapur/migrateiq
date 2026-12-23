@@ -97,7 +97,7 @@ resource "aws_sqs_queue" "account" {
     maxReceiveCount     = var.queue_max_receive_count
   })
 
-  depends_on = [aws_kms_alias.queue]
+  depends_on = [aws_kms_alias.queue, aws_sqs_queue_redrive_allow_policy.dlq]
 }
 
 data "aws_iam_policy_document" "account_queue_tls" {

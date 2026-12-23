@@ -270,7 +270,10 @@ class TestRequests:
         if action == "test":
             codes = [world.test(mine)["statusCode"] for _ in range(limit)]
         else:
-            codes = [world.read(mine)["statusCode"] for _ in range(limit)]
+            codes = []
+            for _ in range(limit):
+                codes.append(world.read(mine)["statusCode"])
+                world.run_reads()
         assert set(codes) == {202}
         refused = getattr(world, action)(mine)
         assert refused["statusCode"] == 429
@@ -296,6 +299,61 @@ class TestRequests:
         assert world.stored(connection_id)["status"] == "CONNECTED"
         assert world.repo().query("ASSESSMENT#").items == []
         assert getattr(world, action)(connection_id)["statusCode"] == 202
+
+    def test_a_connection_is_read_once_at_a_time(self, world: World) -> None:
+        connection_id = world.connect()
+        assert world.read(connection_id)["statusCode"] == 202
+        for _ in range(8):  # more than the limit of a day: a refusal uses none of it
+            again = world.read(connection_id)
+            assert again["statusCode"] == 409
+            assert response_body(again)["error"]["code"] == "reading_in_progress"
+        assert len(world.repo().query("ASSESSMENT#").items) == 1
+        world.run_reads()
+        assert world.read(connection_id)["statusCode"] == 202
+
+    def test_of_two_requests_at_the_same_moment_one_reads(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connection_id = world.connect()
+        real, inner = service.take_slot, []
+
+        def meanwhile(*args: Any, **kwargs: Any) -> str:
+            if not inner:
+                inner.append(None)
+                inner.append(world.read(connection_id)["statusCode"])
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(service, "take_slot", meanwhile)
+        assert world.read(connection_id)["statusCode"] == 409
+        assert inner == [None, 202]
+        assert len(world.messages(world.env.reads_queue_url)) == 1
+        assert len(world.repo().query("LIMIT#READ").items) == 1
+
+    @pytest.mark.parametrize("cut_off_at", ["send_read", "send_expiry_check"])
+    def test_a_request_that_is_cut_off_leaves_nothing_that_cannot_end(
+        self, world: World, monkeypatch: pytest.MonkeyPatch, cut_off_at: str
+    ) -> None:
+        def stopped(*_: Any) -> None:
+            raise KeyboardInterrupt
+
+        owner = service.AccountQueues if cut_off_at == "send_read" else service.WorkQueue
+        monkeypatch.setattr(owner, cut_off_at, stopped)
+        with pytest.raises(KeyboardInterrupt):
+            world.read(world.connect())
+        waiting = len(world.repo().query("ASSESSMENT#").items)
+        assert waiting == delayed_message_count(world.env) == (cut_off_at == "send_read")
+
+    def test_without_an_expiry_check_nothing_is_read(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(*_: Any) -> None:
+            raise RuntimeError
+
+        monkeypatch.setattr(service.WorkQueue, "send_expiry_check", broken)
+        assert world.read(world.connect())["statusCode"] == 503
+        for prefix in ("ASSESSMENT#", "LIMIT#"):
+            assert world.repo().query(prefix).items == []
+        assert world.messages(world.env.reads_queue_url) == []
 
     def test_a_reading_is_in_the_history_and_has_an_expiry_check(self, world: World) -> None:
         assessment_id = world.reading()
@@ -503,6 +561,7 @@ class TestTheReading:
         assert world.run_reads() == OK
         assert got(assessment_id)["code"] == "connection_gone"
         assert world.sts.calls == []
+        assert delete(assessment_id) == 200  # at once: there was no upload form to wait for
 
     def test_our_own_account_is_never_read(self, world: World) -> None:
         assessment_id = world.reading()
@@ -569,6 +628,38 @@ class TestTheReading:
         assert world.collected == []
         assert world.deliver(message) == OK
         assert len(world.collected) == 1
+
+    @pytest.mark.parametrize("failures", [2, 3])
+    def test_a_paid_reading_is_not_lost_to_a_short_database_failure(
+        self, world: World, monkeypatch: pytest.MonkeyPatch, failures: int
+    ) -> None:
+        assessment_id = world.reading()
+        real, left = TenantRepository.transition_status, [None] * failures
+        monkeypatch.setattr(account_reading.time, "sleep", lambda _: None)
+
+        def flaky(*args: Any, **kwargs: Any) -> bool:
+            if left:
+                left.pop()
+                raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(TenantRepository, "transition_status", flaky)
+        (message,) = world.messages(world.env.reads_queue_url)
+        failed = world.deliver(message)["batchItemFailures"]
+        assert len(failed) == (failures == 3)
+        if failures == 3:
+            world.clock.forward(minutes=16)
+            assert world.deliver(message) == OK
+            assert got(assessment_id)["code"] == "try_again"
+        else:
+            assert start(assessment_id) == {"status": "PENDING"}
+        assert len(world.collected) == 1
+
+    def test_a_failed_write_of_the_file_ends_the_assessment(self, world: World) -> None:
+        assessment_id = world.reading()
+        world.env.s3.delete_bucket(Bucket=UPLOAD_BUCKET)
+        assert world.run_reads() == OK
+        assert got(assessment_id)["code"] == "try_again"
 
     def test_no_identifier_and_no_credential_reaches_a_log(self, world: World) -> None:
         connection_id = world.connect()

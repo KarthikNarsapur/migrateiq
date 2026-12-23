@@ -10,6 +10,7 @@ and then only marks the assessment as FAILED.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -42,6 +43,7 @@ from migrateiq.services.processing import retention_attributes, settle
 COLLECT_SECONDS = 720.0
 # Left after the collector's time limit, to write the file and the state.
 FINISH_SECONDS = 45.0
+FINISH_ATTEMPTS = 3
 # No reading runs longer than the function (840 seconds, infra/modules/api/main.tf).
 STARTED_LONG_AGO_SECONDS = 900
 # Logged when the customer's role refused us or lets others in. infra/modules/alarms matches it.
@@ -177,13 +179,21 @@ def _read(
         logger.error("account_reading_crashed", error_type=type(error).__name__)
         fail(AccessProblem.TRY_AGAIN)
         return
-    repo.transition_status(
-        sk,
-        expected=AssessmentStatus.READING.value,
-        new=AssessmentStatus.UPLOAD_PENDING.value,
-        attributes={READ_AT_ATTRIBUTE: _now(), **retention_attributes(settings)},
-    )
-    logger.info("account_read", size=len(data))
+    for attempt in range(FINISH_ATTEMPTS):  # the customer has paid for this reading
+        try:
+            won = repo.transition_status(
+                sk,
+                expected=AssessmentStatus.READING.value,
+                new=AssessmentStatus.UPLOAD_PENDING.value,
+                attributes={READ_AT_ATTRIBUTE: _now(), **retention_attributes(settings)},
+            )
+            break
+        except Exception:  # noqa: BLE001 - the last one goes to the handler
+            if attempt == FINISH_ATTEMPTS - 1:
+                raise
+            time.sleep(1)
+    if won:
+        logger.info("account_read", size=len(data))
 
 
 def handle_account_message(

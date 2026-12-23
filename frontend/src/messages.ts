@@ -28,7 +28,7 @@ function describeConnectionAction(error: unknown, reads: boolean): string | null
   if (status === 404) return CONNECTION_NOT_FOUND;
   if (status === 409) {
     return reads
-      ? "The account cannot be read, because its connection is not in the state Connected. Test the connection, then try again."
+      ? "The account is being read already, or its connection is not in the state Connected. Look in the AWS to AWS history, or test the connection, then try again."
       : "The connection changed at the same moment. Test it again.";
   }
   // It may have started all the same, and AWS charges for each reading.

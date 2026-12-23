@@ -12,7 +12,7 @@ variable "name_prefix" {
 # decision). The defaults match what the application uses today.
 
 variable "uploads_incoming_expiration_days" {
-  description = "Days after which an upload under incoming/ expires, processed or abandoned. Pending CloudThat confirmation. The worker needs an upload only while its assessment is pending (PENDING_MAX_AGE_MINUTES, 60 by default), so any whole number of days is far above that; the lower bound of 5 also keeps uploads past the work queue's 4-day message retention."
+  description = "Days after which an upload under incoming/ expires, processed or abandoned. Pending CloudThat confirmation. The worker needs an upload only while its assessment is pending (PENDING_MAX_AGE_MINUTES, 60 by default, or a day after a connected account was read), so any whole number of days is far above that; the lower bound of 5 also keeps uploads past the work queue's 4-day message retention."
   type        = number
   default     = 7
 

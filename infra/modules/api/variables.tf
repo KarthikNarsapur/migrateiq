@@ -104,13 +104,13 @@ variable "retention_days" {
 }
 
 variable "pending_max_age_minutes" {
-  description = "Age in minutes after which an assessment still waiting is marked EXPIRED. Passed to the functions as PENDING_MAX_AGE_MINUTES."
+  description = "Age in minutes after which an assessment still waiting is marked EXPIRED. Passed to the functions as PENDING_MAX_AGE_MINUTES. At least 30, because reading a connected account takes up to 15."
   type        = number
   default     = 60
 
   validation {
-    condition     = var.pending_max_age_minutes >= 5 && var.pending_max_age_minutes <= 10080
-    error_message = "pending_max_age_minutes must be between 5 and 10080."
+    condition     = var.pending_max_age_minutes >= 30 && var.pending_max_age_minutes <= 10080
+    error_message = "pending_max_age_minutes must be between 30 and 10080."
   }
 }
 

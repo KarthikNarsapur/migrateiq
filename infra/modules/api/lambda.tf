@@ -1,5 +1,6 @@
-# The functions that have a role of their own (reader.tf has the other two). Code comes from S3 (the packaging workflow, T2-4, builds
-# the zip and uploads it); environment variables carry configuration only.
+# The functions that have a role of their own (reader.tf has the other two).
+# Code comes from S3 (the packaging workflow, T2-4, builds the zip and uploads
+# it); environment variables carry configuration only.
 #
 # Not set, and why:
 # - Tracing: Lambda active tracing is on and each role has the two X-Ray write

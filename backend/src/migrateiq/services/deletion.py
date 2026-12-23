@@ -53,6 +53,7 @@ from migrateiq.common.errors import ConflictError, InternalError, NotFoundError
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
 from migrateiq.services.models import (
+    CONNECTION_ATTRIBUTE,
     EXPIRABLE,
     REPORT_KEY_ATTRIBUTES,
     TERMINAL,
@@ -160,8 +161,9 @@ def delete_assessment(
     if status in (AssessmentStatus.READING, AssessmentStatus.QUEUED):
         raise ConflictError("assessment_in_progress")
     # Any status: an assessment can be REJECTED or COMPLETED while its form is still valid, and
-    # a late upload would then land under incoming/ with nothing pointing at it.
-    if _upload_window_open(item, now):
+    # a late upload would then land under incoming/ with nothing pointing at it. An assessment
+    # of a connected account never had a form.
+    if CONNECTION_ATTRIBUTE not in item and _upload_window_open(item, now):
         raise ConflictError("upload_window_open")
 
     # All keys are checked before the first delete, so a bad one deletes nothing.

@@ -347,14 +347,14 @@ body, path or query parameter, so nothing in the request can widen the window or
 ```json
 {"window_days": 7, "truncated": false, "assessments": [
   {"assessment_id": "<uuid>", "file_name": "servers.csv", "created_at": "2026-12-22T09:15:00Z",
-   "status": "COMPLETED", "servers_total": 42}]}
+   "status": "COMPLETED", "servers_total": 42, "kind": "servers", "connected": false}]}
 ```
 
-- **Fields.** Exactly these five, from an allowlist: no cost figures, keys, tenant or error detail.
+- **Fields.** Only these, from an allowlist: no cost figures, keys, tenant or error detail.
   `file_name` is the name the customer gave the upload; clients must render it as text.
   `servers_total` is null unless the assessment is `COMPLETED` and the count is stored.
   `connected` is true when the assessment was read through a connected AWS account; `file_name` is then its label.
-- **Status.** The words the other endpoints use: `PENDING` (stored as `UPLOAD_PENDING`), `QUEUED`,
+- **Status.** The words the other endpoints use: `READING`, `PENDING` (stored as `UPLOAD_PENDING`), `QUEUED`,
   `COMPLETED`, `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`. `COMPLETED` does not promise a result:
   `assessment_get` still applies rule 13 and retention and may answer 503 or 410.
 - **Left out.** Assessments created before the window (even if they finished inside it) and items

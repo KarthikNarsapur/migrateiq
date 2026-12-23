@@ -563,7 +563,7 @@ def test_receive_count_variable_matches_the_settings_range() -> None:
     assert block and ">= 1" in block.group(1) and "<= 3650" in block.group(1)
     block = re.search(r'variable "pending_max_age_minutes"\s*\{(.*?)\n\}', variables, re.DOTALL)
     assert block and re.search(r"default\s*=\s*60\b", block.group(1))
-    assert ">= 5" in block.group(1) and "<= 10080" in block.group(1)
+    assert ">= 30" in block.group(1) and "<= 10080" in block.group(1)
     assert "expiry_schedule_expression" not in variables
 
 
@@ -772,7 +772,11 @@ def test_dlq_only_accepts_redrive_from_the_queues_of_this_module() -> None:
     assert len(policies) == 1
     body = policies[0][1]
     assert "byQueue" in body
-    assert "concat([aws_sqs_queue.work.arn], values(aws_sqs_queue.account)[*].arn)" in body
+    assert "aws_sqs_queue.work.arn" in body and "for queue in local.account_queues" in body
+    # SQS refuses to create a queue that this list does not name yet, so the list comes first.
+    assert "aws_sqs_queue.account" not in body
+    account = dict(_resources("aws_sqs_queue"))["account"]
+    assert re.search(r"depends_on = \[.*aws_sqs_queue_redrive_allow_policy\.dlq\]", account)
     assert "aws_sqs_queue.dlq.url" in body
 
 

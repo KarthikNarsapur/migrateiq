@@ -132,6 +132,9 @@ useless without our reader's role.
   because AWS permissions here do not separate tenants. The tenant repository in our code does. A serious bug in the
   reader is therefore the worst case of this design, and it gets the most tests. No other function can sign in to a
   customer.
+- **One customer can make others wait.** Two accounts are read at once, for all tenants together, so a tenant with
+  several connections can hold the queue for a while. A reading that waits for 60 minutes expires and must be
+  asked for again.
 - **One role per AWS account.** The role has a fixed name and one external ID. If the same account is connected
   again, or by a second tenant, the customer must update or delete the old stack first.
 - **The first connected accounts are on the dev system.** Real customers should wait for the production account.
@@ -185,6 +188,7 @@ Customers who prefer the terminal get the same template with one CloudShell comm
 | Limit | Value |
 |-------|-------|
 | Connections per tenant | 10 |
+| Readings of the same connection at the same time | 1 |
 | Tests per tenant | 10 an hour (fixed hours, UTC) |
 | Readings per tenant | 5 a day (UTC days) |
 | Readings at the same time, all tenants | 2 |

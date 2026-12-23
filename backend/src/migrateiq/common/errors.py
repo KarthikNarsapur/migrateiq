@@ -59,6 +59,13 @@ class ConflictError(AppError):
     public_message = "Request conflicts with the current state"
 
 
+class ReadingInProgressError(ConflictError):
+    """The connected account is being read already. A second reading would cost again."""
+
+    code = "reading_in_progress"
+    public_message = "This account is being read already"
+
+
 class LimitReachedError(AppError):
     """The tenant used up what it may do in one hour or one day."""
 

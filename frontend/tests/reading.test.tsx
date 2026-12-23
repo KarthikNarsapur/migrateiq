@@ -359,7 +359,7 @@ describe("reading an account", () => {
   });
 
   it.each<[string, () => Response | "none", RegExp]>([
-    ["not connected any more", () => jsonResponse(409, {}), /not in the state Connected/],
+    ["not connected any more", () => jsonResponse(409, {}), /being read already, or .*not in the state Connected/],
     ["the limit", () => jsonResponse(429, LIMIT), /limit of 5 readings a day/],
     ["API Gateway's own 429", () => jsonResponse(429, { error: "request_rejected" }), /Too many requests\. Wait a moment/],
     ["an unknown connection", () => jsonResponse(404, {}), /connection was not found/],

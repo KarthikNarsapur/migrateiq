@@ -30,6 +30,7 @@ from migrateiq.common.errors import (
     ConflictError,
     InternalError,
     NotFoundError,
+    ReadingInProgressError,
     ServiceUnavailableError,
     ValidationError,
 )
@@ -158,6 +159,7 @@ def request_test(
     slot = take_slot(repo, "TEST", limit=TESTS_PER_HOUR, window_seconds=3600)
     before = item[STATUS_ATTRIBUTE]
     if before != TESTING and not repo.transition_status(sk, expected=before, new=TESTING):
+        repo.delete_item(slot)
         raise ConflictError("connection_changed")
     try:
         queues.send_test(tenant, connection_id)
@@ -180,13 +182,40 @@ def request_reading(
     settings: Settings,
     logger: Any,
 ) -> dict[str, Any]:
-    """Create the assessment and queue the reading of the account."""
+    """Create the assessment and queue the reading of the account.
+
+    The connection names its last reading, and only one of several calls at once can put its own
+    there. So a double click, or a repeat after a lost answer, does not read and charge twice.
+    """
     item = _existing(repo, connection_id)
     if item[STATUS_ATTRIBUTE] != CONNECTED:
         raise ConflictError("connection_not_connected")
-    slot = take_slot(repo, "READ", limit=READINGS_PER_DAY, window_seconds=86_400)
+    last = item.get("last_reading")
+    if last is not None:
+        running = repo.get_item(assessment_sk(last))
+        if running is not None and running.get(STATUS_ATTRIBUTE) == AssessmentStatus.READING:
+            raise ReadingInProgressError("reading_in_progress")
     assessment_id = str(uuid.uuid4())
     sk = assessment_sk(assessment_id)
+    slot = take_slot(repo, "READ", limit=READINGS_PER_DAY, window_seconds=86_400)
+    if not repo.replace_attribute_if(
+        connection_sk(connection_id),
+        status=CONNECTED,
+        attribute="last_reading",
+        expected=last,
+        new=assessment_id,
+    ):
+        repo.delete_item(slot)
+        raise ReadingInProgressError("connection_changed")
+    # First what ends an assessment that waits too long. If this call is cut off later, nothing
+    # can stay in READING. Without an assessment the check does nothing.
+    try:
+        first_check = min(settings.pending_max_age_minutes * 60, MAX_DELAY_SECONDS)
+        work_queue.send_expiry_check(tenant, assessment_id, first_check)
+    except Exception as error:
+        repo.delete_item(slot)
+        logger.error("expiry_check_not_queued", error_type=type(error).__name__)
+        raise ServiceUnavailableError("queue_unavailable") from None
     repo.put_item(
         sk,
         {
@@ -206,11 +235,6 @@ def request_reading(
         repo.delete_item(slot)
         logger.error("queue_send_failed", error_type=type(error).__name__)
         raise ServiceUnavailableError("queue_unavailable") from None
-    try:
-        first_check = min(settings.pending_max_age_minutes * 60, MAX_DELAY_SECONDS)
-        work_queue.send_expiry_check(tenant, assessment_id, first_check)
-    except Exception as error:  # noqa: BLE001 - as for an upload, the item's TTL still removes it
-        logger.error("expiry_check_not_queued", error_type=type(error).__name__)
     return {"assessment_id": assessment_id, "status": AssessmentStatus.READING.value}
 
 
