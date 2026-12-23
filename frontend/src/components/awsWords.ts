@@ -78,6 +78,8 @@ export const SUGGESTION_NOTE: Words = {
   hours_not_known: "We do not know how long it ran in the month, so its cost here can be too high.",
   hours_shared: "The bill adds up the hours of several servers that ran part of the time, so each saving is an estimate.",
   existing_plan_may_already_pay: "You have a Savings Plan that is not used up. It may already pay for this.",
+  an_existing_plan_may_move_to_another_server:
+    "With the new type, your Savings Plan may pay for other servers, where it can save less. Your total cost can then fall by less than shown.",
   instead_of_1_year: "This replaces the 1-year commitment. Never add the two.",
   a_new_server_may_use_the_plan: "A server that has no cost in the bill may use the plan first. We do not know what it costs today.",
   a_server_with_a_commitment_may_use_the_plan:
