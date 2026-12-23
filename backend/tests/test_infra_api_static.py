@@ -12,8 +12,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from migrateiq.core.aws_move import MAX_BOTH_SIDES_DAYS
+from migrateiq.core.regions import REGION_NAMES
 from migrateiq.services.models import EXTENSIONS
 from migrateiq.services.validation import (
+    _MOVE_FIELDS,
     _START_FIELDS,
     _UPLOAD_FIELDS,
     size_limit,
@@ -325,8 +328,24 @@ def test_request_models_accept_exactly_what_the_backend_requires() -> None:
     servers, aws_account = start["oneOf"]
     assert servers["type"] == "object" and servers["additionalProperties"] is False
     assert set(servers["required"]) == set(servers["properties"]) == _START_FIELDS
-    # Exactly {}, the one other body the backend accepts. It lacks the fields the first requires.
-    assert aws_account == {"type": "object", "additionalProperties": False, "properties": {}}
+    # {} or {"move": {...}}. It lacks the fields the first requires, so only one can match.
+    assert set(aws_account) == {"type", "additionalProperties", "properties"}
+    assert aws_account["type"] == "object" and aws_account["additionalProperties"] is False
+    assert set(aws_account["properties"]) == {"move"}
+    move = aws_account["properties"]["move"]
+    assert move["type"] == "object" and move["additionalProperties"] is False
+    assert set(move["required"]) == _MOVE_FIELDS
+    assert set(move["properties"]) == _MOVE_FIELDS | {"source_regions"}
+    assert move["properties"]["account"] == {"type": "string", "enum": ["same", "other"]}
+    days = {"type": "integer", "minimum": 0, "maximum": MAX_BOTH_SIDES_DAYS}
+    assert move["properties"]["both_sides_days"] == days
+    regions = move["properties"]["source_regions"]
+    assert (regions["type"], regions["uniqueItems"]) == ("array", True)
+    assert (regions["minItems"], regions["maxItems"]) == (1, len(REGION_NAMES))
+    for region in (regions["items"], move["properties"]["target_region"]):
+        assert region["type"] == "string"
+        assert region["minLength"] <= min(map(len, REGION_NAMES))
+        assert region["maxLength"] >= max(map(len, REGION_NAMES))
     assert validate_start_request({}) is None
 
 

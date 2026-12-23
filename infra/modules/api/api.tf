@@ -242,11 +242,45 @@ resource "aws_api_gateway_model" "start_request" {
           }
         }
       },
-      # An AWS inventory file: exactly {}. The Lambda checks that the body fits the stored file.
+      # An AWS inventory file: {}, or the move to compare. The Lambda checks that the body fits
+      # the stored file, and the Regions.
       {
         type                 = "object"
         additionalProperties = false
-        properties           = {}
+        properties = {
+          move = {
+            type                 = "object"
+            additionalProperties = false
+            required             = ["target_region", "account", "both_sides_days"]
+            properties = {
+              target_region = {
+                type      = "string"
+                minLength = 1
+                maxLength = 32
+              }
+              account = {
+                type = "string"
+                enum = ["same", "other"]
+              }
+              both_sides_days = {
+                type    = "integer"
+                minimum = 0
+                maximum = 365
+              }
+              source_regions = {
+                type        = "array"
+                minItems    = 1
+                maxItems    = 35
+                uniqueItems = true
+                items = {
+                  type      = "string"
+                  minLength = 1
+                  maxLength = 32
+                }
+              }
+            }
+          }
+        }
       },
     ]
   })

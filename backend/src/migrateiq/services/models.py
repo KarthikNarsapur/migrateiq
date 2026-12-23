@@ -44,6 +44,9 @@ REPORT_FORMATS = frozenset(REPORT_KEY_ATTRIBUTES)
 # The item attribute with the AWS Region whose prices the assessment uses, set when it is queued.
 PRICING_REGION_ATTRIBUTE = "pricing_region"
 
+# The move that an AWS account assessment compares, as in the start body, or None.
+MOVE_ATTRIBUTE = "move"
+
 _ASSESSMENT_PREFIX = "ASSESSMENT#"
 
 

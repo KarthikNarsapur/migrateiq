@@ -30,6 +30,7 @@ from migrateiq.common import deadline
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.tenancy import VIOLATION_EVENT, TenantRepository
 from migrateiq.core import aws_inventory
+from migrateiq.core.regions import REGION_NAMES
 from migrateiq.handlers import (
     assessment_get,
     assessment_list,
@@ -46,6 +47,7 @@ from test_aws_inventory import encode, line, server, valid, without_cost
 JSON_TYPE = "application/json"
 OK = {"batchItemFailures": []}
 SERVER_BODY = {"current_monthly_cost": "1000.00", "region": "ap-south-1"}
+MOVE = {"target_region": "ap-southeast-1", "account": "same", "both_sides_days": 30}
 
 
 @pytest.fixture(autouse=True)
@@ -182,6 +184,10 @@ class TestStart:
             (CSV_TYPE, {}),
             (XLSX_TYPE, {}),
             (CSV_TYPE, {"kind": "aws_account"}),
+            (CSV_TYPE, {"move": MOVE}),
+            (XLSX_TYPE, {"move": MOVE}),
+            (CSV_TYPE, SERVER_BODY | {"move": MOVE}),
+            (JSON_TYPE, SERVER_BODY | {"move": MOVE}),
         ],
     )
     def test_the_wrong_body_for_the_stored_type_is_a_400_before_anything_happens(
@@ -197,7 +203,82 @@ class TestStart:
         assert queued_messages(api_env) == []
         assert item_of(api_env, assessment)["status"] == "UPLOAD_PENDING"
 
-    @pytest.mark.parametrize("body", [{}, SERVER_BODY])
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"account": "same", "source_regions": None},
+            {"account": "other", "source_regions": ["ap-southeast-1"]},
+            {
+                "both_sides_days": 0,
+                "source_regions": sorted(REGION_NAMES.keys() - {"ap-southeast-1"}),
+            },
+            {"both_sides_days": 365},
+        ],
+    )
+    def test_the_choices_of_a_move_are_stored_and_a_later_call_does_not_change_them(
+        self, api_env: Any, changes: dict[str, Any]
+    ) -> None:
+        assessment = uploaded(api_env)
+        move = {name: value for name, value in (MOVE | changes).items() if value is not None}
+        assert response_body(start(assessment.assessment_id, {"move": move}))["status"] == "QUEUED"
+        assert item_of(api_env, assessment)["move"] == move
+        for later in ({}, {"move": MOVE | {"target_region": "us-east-1"}}):
+            assert start(assessment.assessment_id, later)["statusCode"] == 202
+        assert item_of(api_env, assessment)["move"] == move
+
+    def test_choices_of_an_earlier_try_are_not_kept(self, api_env: Any) -> None:
+        """The worker can send an assessment back to pending, and the client then starts again."""
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        update(api_env, assessment, status="UPLOAD_PENDING")
+        assert response_body(start(assessment.assessment_id, {}))["status"] == "QUEUED"
+        assert item_of(api_env, assessment)["move"] is None
+
+    @pytest.mark.parametrize(
+        "move",
+        [
+            None,
+            [],
+            "ap-southeast-1",
+            {},
+            {"target_region": "ap-southeast-1"},
+            MOVE | {"tenant": "tenant-b"},
+            MOVE | {"target_region": "ap-southeast-99"},
+            MOVE | {"target_region": "../us-east-1"},
+            MOVE | {"target_region": "AP-SOUTHEAST-1"},
+            MOVE | {"target_region": ["ap-southeast-1"]},
+            MOVE | {"target_region": None},
+            MOVE | {"account": "Same"},
+            MOVE | {"account": True},
+            MOVE | {"account": ["same"]},
+            MOVE | {"both_sides_days": -1},
+            MOVE | {"both_sides_days": 366},
+            MOVE | {"both_sides_days": 30.0},
+            MOVE | {"both_sides_days": "30"},
+            MOVE | {"both_sides_days": True},
+            MOVE | {"source_regions": None},
+            MOVE | {"source_regions": []},
+            MOVE | {"source_regions": "ap-south-1"},
+            MOVE | {"source_regions": {"ap-south-1": 1}},
+            MOVE | {"source_regions": ["ap-south-1", "ap-south-1"]},
+            MOVE | {"source_regions": ["ap-south-1", "nowhere-1"]},
+            MOVE | {"source_regions": ["ap-south-1", ["us-east-1"]]},
+            MOVE | {"source_regions": ["ap-south-1", 7]},
+            MOVE | {"source_regions": ["ap-south-1"] * 36},
+            MOVE | {"source_regions": ["ap-south-1", "ap-southeast-1"]},  # the target, same account
+        ],
+    )
+    def test_a_move_that_is_not_exactly_right_is_a_400(self, api_env: Any, move: Any) -> None:
+        assessment = uploaded(api_env)
+        api_env.calls.clear()
+        response = start(assessment.assessment_id, {"move": move})
+        assert response["statusCode"] == 400
+        assert response_body(response)["error"]["code"] == "validation_error"
+        assert "ap-southeast" not in response["body"] and "nowhere" not in response["body"]
+        assert api_env.calls.operations == [] and queued_messages(api_env) == []
+        assert "move" not in item_of(api_env, assessment)
+
+    @pytest.mark.parametrize("body", [{}, SERVER_BODY, {"move": MOVE}])
     def test_another_tenants_file_looks_unknown_whatever_the_body(
         self, api_env: Any, body: dict[str, str]
     ) -> None:
