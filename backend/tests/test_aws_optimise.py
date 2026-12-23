@@ -35,10 +35,11 @@ from aws_cost_helpers import (
     inventory,
     line,
     paid,
+    price_file,
     server,
     server_bill,
 )
-from migrateiq.core.aws_costs import Basis, Reason, compute_costs
+from migrateiq.core.aws_costs import Basis, Limit, Reason, compute_costs
 from migrateiq.core.aws_inventory import (
     Adjustment,
     AwsInventory,
@@ -131,9 +132,39 @@ def test_no_smaller_size_without_enough_history_or_room(usage: Any) -> None:
     assert (SkipReason.CPU_HISTORY in [s.reason for s in result.skipped]) is short
 
 
-def test_one_peak_above_what_the_new_size_can_do_lowers_the_confidence() -> None:
-    [found] = pick(one_server(cpu=replace(IDLE, maximum=51)), Kind.SMALLER)
+def test_a_peak_that_does_not_fit_makes_it_an_option_with_an_honest_reason() -> None:
+    result = one_server(cpu=cpu(p95=10, average=6, maximum=100))  # a nightly job
+    [found] = pick(result, Kind.SMALLER)
+    assert (found.proposed, found.in_total) == ("r5.large", False)
+    assert "nightly job" in found.reason
     assert found.confidence is Confidence.LOW
+    # 0.14 * 0.8 an hour, on today's type: 115.20 - 80.64.
+    assert result.saving == D("34.56")
+
+
+def test_the_same_generation_is_not_newer() -> None:
+    result = one_server("m5.xlarge", "0.2", cpu=BUSY)
+    assert pick(result, Kind.NEWER) == []
+
+
+@pytest.mark.parametrize(("p95", "allowed"), [(None, False), (36, False), (35, True)])
+def test_a_full_core_is_not_replaced_by_a_thread_unless_half_is_enough(
+    p95: int | None, allowed: bool
+) -> None:
+    prices = {REGION: price_file(m8i="0.1")}
+    usage = None if p95 is None else cpu(p95=p95, average=5, maximum=40)
+    hours = paid("BoxUsage:m7a.xlarge", "158.40", 720)
+    estate = inventory(
+        server_bill("m7a.xlarge", hours), servers=(server(1, "m7a.xlarge", cpu=usage),)
+    )
+    found = [s for s in run(estate, prices).suggestions if s.proposed == "m8i.xlarge"]
+    assert bool(found) is allowed
+
+
+def test_a_change_of_type_names_disk_and_network_limits() -> None:
+    for one in one_server(cpu=IDLE).suggestions:
+        if one.resource.kind == "server":
+            assert "disk and network limits can be lower" in one.reason
 
 
 def test_a_newer_generation_needs_no_history_but_not_an_old_or_slower_type() -> None:
@@ -181,6 +212,7 @@ def test_the_saving_follows_the_price_the_customer_pays() -> None:
         ("x9.large", {}, SkipReason.NO_PRICE),
         ("m5.xlarge", {"tenancy": "dedicated"}, SkipReason.TENANCY),
         ("m5.xlarge", {"lifecycle": "spot"}, SkipReason.SPOT),
+        ("m5.xlarge", {"lifecycle": "other"}, SkipReason.OTHER_LIFECYCLE),
         ("m5.xlarge", {"launched_at": AFTER, "type": "m5.large"}, SkipReason.NO_COST),
     ],
 )
@@ -265,6 +297,59 @@ def test_a_plan_counts_only_servers_that_ran_the_whole_month() -> None:
     cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "72", 360))
     late = server(launched_at=BEFORE.replace(month=11, day=16), cpu=BUSY)
     assert pick(optimise(cost, servers=(late,)), Kind.SAVINGS_PLAN) == []
+
+
+def test_a_savings_plan_that_is_not_used_up_keeps_servers_out_of_the_total() -> None:
+    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "288", 1440))
+    fleet = (server(1, cpu=IDLE), server(2, cpu=BUSY))
+    plan = commitment(hourly_commitment=D("0.1"))
+    result = optimise(cost, servers=fleet, commitments=(plan,))
+    assert result.saving == 0
+    [found] = pick(result, Kind.SMALLER)
+    assert (found.saving, found.in_total) == (D("50.40"), False)
+    assert "existing Savings Plan is not used up" in found.reason
+    assert pick(result, Kind.SAVINGS_PLAN) == []
+
+
+def test_unread_commitments_mean_no_advice_on_commitments() -> None:
+    estate = inventory(
+        server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "144", 720)),
+        servers=(server(cpu=BUSY),),
+        regions=(RegionStatus(REGION, ()), RegionStatus("us-east-1", ("commitments",))),
+    )
+    result = run(estate)
+    assert pick(result, Kind.SAVINGS_PLAN) == []
+    assert Limit.COMMITMENTS_UNREAD in result.limits
+
+
+def test_a_database_reservation_after_right_sizing() -> None:
+    result = optimise(db_bill("db.m5.xlarge", "288"), databases=(database(cpu=IDLE),))
+    # db.r5.large: 0.25 * 720 on demand, 0.2 * 720 reserved.
+    one, three = pick(result, Kind.RESERVATION)
+    assert (one.today, one.new, one.in_total) == (D(180), D(144), True)
+    assert one.proposed == "1 Reserved Instance, 1 year, no upfront"
+    # 1,800 upfront is 50 a month, and 0.1 * 720.
+    assert (three.today, three.new, three.in_total) == (D(180), D(122), False)
+    assert "1800.00 USD is due at the start" in three.reason
+    assert result.saving == D(108) + D(36)
+
+
+def test_a_database_reservation_leaves_a_fifth_out() -> None:
+    cost = bill(line("InstanceUsage:db.r5.large", "900", 3600, RDS))
+    fleet = tuple(database(f"d{n}", "db.r5.large", cpu=BUSY) for n in range(5))
+    one, _ = pick(optimise(cost, databases=fleet), Kind.RESERVATION)
+    assert one.proposed.startswith("4 Reserved Instances")
+    assert one.saving == D(144)
+
+
+def test_no_database_reservation_that_costs_more() -> None:
+    result = optimise(
+        db_bill("db.r5.xlarge", "648"), databases=(database(kind="db.r5.xlarge", cpu=BUSY),)
+    )
+    assert pick(result, Kind.RESERVATION) == []
+    cost = bill(line("InstanceUsage:db.r5.large", "180", 720, RDS, net="140"))
+    result = optimise(cost, databases=(database(kind="db.r5.large", cpu=BUSY),))
+    assert [s.in_total for s in pick(result, Kind.RESERVATION)] == [False]
 
 
 # -- Disks --------------------------------------------------------------------------------------

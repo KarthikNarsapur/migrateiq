@@ -18,6 +18,7 @@ not be shown (`CLAUDE.md`, rule 13).
   databases by hours and, for different engines in one class, by list price.
 - Server hours are first split by operating system and by how they were paid for. A server that has run since before the
   month gets the whole month. Hours left over go to servers started during or after it, at most one month each.
+- No share is above its list price, because a dearer engine or operating system that is gone may be in the same line.
 - What is left is **unmatched**, with a reason: another service, an unknown usage type, a commitment fee, no resource
   (deleted, stopped or restarted), or cannot be split. Resources and unmatched parts add up to the bill exactly.
 
@@ -32,14 +33,21 @@ not be shown (`CLAUDE.md`, rule 13).
 | Smaller server or database, or a newer, cheaper type | Yes, one for each resource | Medium |
 | `gp2` to `gp3` | Yes | High |
 | Volume attached to nothing | Yes | Medium |
-| Compute Savings Plan, 1 year, no upfront | Yes, one for the account | Medium |
-| Compute Savings Plan, 3 years, no upfront | No, instead of the 1-year one | Low |
+| Compute Savings Plan for servers, 1 year, no upfront | Yes, one for the account | Medium |
+| Reserved Instances for databases, 1 year, no upfront | Yes, one for each class and engine | Medium |
+| The same for 3 years, or with a payment upfront where AWS sells nothing else | No, instead of the first | Low |
+| Smaller size that is too small for the highest peak, such as a nightly job | No | Low |
 | Graviton | No, instead of the main suggestion | Low |
 | Disks of a stopped server | No: we do not know why it is stopped | Low |
 | S3 Standard to Standard-IA | No: we do not know how often it is read | Low |
 
 - The saving is **what the customer pays, times the ratio of two list prices**, so their discount stays in.
-- A server that did not run all month, or whose highest peak would not fit in the new size, has low confidence.
+- A discount is known for a whole line only. Where it may belong to one way of paying, or to one engine, all of it is
+  put on the on-demand hours in question: the lowest price they can have.
+- A server that did not run all month has low confidence.
+- "Newer" means a higher generation number. In `m7a`, `c7a`, `r7a` and later AMD types a vCPU is a full core. Intel types
+  and older AMD types need twice as many vCPUs to replace them.
+- Every change of type says that disk and network limits can be lower.
 - `gp3` gets the IOPS and throughput that the `gp2` volume can reach, bursts included: at least 3,000 IOPS, and 128 MiB/s
   up to 170 GiB or 250 MiB/s above.
 - Servers and databases that are not judged are listed in `skipped` with a reason.
@@ -48,12 +56,21 @@ not be shown (`CLAUDE.md`, rule 13).
 
 - Only on-demand hours can be saved. After a change, hours that a reservation covered are counted as bought on demand
   again. Savings Plan hours follow the server only if all visible plans are Compute plans.
-- A plan or reservation that the bill does not show as used is assumed to pay for on-demand hours from now on.
+- Hours of servers that are gone are taken from the on-demand ones first: their commitments now pay for other servers.
+- **Reservations** are compared by AWS's size units in each family. If more is reserved than running servers use, no
+  saving is claimed for that family.
+- **Savings Plans** that are not used up may already pay for any server. Then changes of servers are options outside the
+  total, and no new plan is suggested. For an unused EC2 Instance plan, whose family the file does not name, nothing is
+  suggested for servers in its Region.
 - The bill does not say how a database was paid for. If it cost less than 98 % of the list price, or if there is a
   reservation for its family or a database plan, no saving is claimed.
-- Without a bill, any commitment that may apply, or commitments that could not be read, stop the saving.
-- The Savings Plan is worked out on what the other suggestions in the total leave over, only for servers that ran all
-  month, and only where its rate is below what the customer pays.
+- Without a bill, any commitment that may apply, or commitments that could not be read, stop the saving. With a bill,
+  unread commitments in any Region stop only the advice to buy new ones.
+- New commitments are worked out on what the other suggestions in the total leave over, only for resources that ran all
+  month, and only where their price is below the lowest the customer can be paying. A plan is counted where AWS uses it
+  first: on the largest discount from list price.
+- For servers, Savings Plans are preferred to Reserved Instances, because they follow a server to another family, size
+  or Region. For databases there is no plan in the price files, so Reserved Instances are suggested.
 
 ## Constants
 
@@ -64,7 +81,7 @@ not be shown (`CLAUDE.md`, rule 13).
 | `MEMORY_TARGET_PCT` | 80 % | Of the highest use, because running out of memory stops programs |
 | `MIN_SIZE_SHARE` | 25 % | At most two sizes down on two weeks of data |
 | `MIN_SAVING_SHARE` | 5 % | Less is not worth a restart |
-| `COMMITMENT_SHARE` | 80 % | A commitment cannot be undone. This leaves room for the options and later changes |
+| `COMMITMENT_SHARE` | 80 % | A commitment cannot be undone. This leaves room for the options and later changes. For databases, one in five is left out, rounded down |
 | `MIN_GENERATION` | 5 | AWS still calls `m4` and `t2` current, so its flag is not enough. Both must agree |
 | `MIN_BUCKET_BYTES`, `MIN_OBJECT_BYTES` | 100 GiB, 128 KiB | Standard-IA bills at least 128 KiB for each object |
 | `NEARLY` | 98 % | Differences below 2 % between two sources are rounding |
@@ -80,11 +97,23 @@ held down, so its use says too little.
 - Suggestions do not check Auto Scaling groups, or which database class an engine version supports. The text says so
   for databases.
 - An unattached volume's saving does not take off the cost of a snapshot kept first.
-- Not included: Reserved Instance advice, Aurora Serverless, RDS storage advice, extra IOPS of RDS `gp3`, backups,
+- Not included: Reserved Instances for servers, Database Savings Plans, Aurora Serverless, RDS storage advice, extra IOPS of RDS `gp3`, backups,
   snapshots and S3 requests. Their cost is in the unmatched part.
-- Commitments shared from another account are not visible. A plan that also pays for Lambda, Fargate or other accounts
-  looks partly unused here, so the savings shown are too low.
+- A plan that also pays for Lambda, Fargate or other accounts looks partly unused here, so the savings shown are too low.
 - A server in a Local Zone is not told apart from one in the Region.
+
+## What can still make a saving too high
+
+`tests/test_aws_savings_are_real.py` makes random accounts, bills them with a small copy of AWS's rules, and checks that
+the claimed saving is never above the real one. These cases are outside it:
+
+- A discount that is only for today's type: the new type is assumed to get the same discount.
+- A commitment of another account that is bought or ends after the billed month, or that covers a database whose line also
+  has a dearer, deleted engine. It is not visible.
+- Commitments that could not be read, for changes of size and type.
+- A Savings Plan of which up to 2 % is unused counts as used up. The error is at most about that 2 %.
+- A resource that replaced a deleted one of the same kind is taken for the old one. Databases and disks have no start date.
+- Usage that changes after the billed month. A plan is paid for every hour, but the bill has monthly totals only.
 
 ## To check with a real account
 

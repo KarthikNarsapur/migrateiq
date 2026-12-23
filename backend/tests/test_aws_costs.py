@@ -211,13 +211,16 @@ def test_a_reservation_that_the_bill_shows_leaves_the_rest_on_demand() -> None:
     assert [s.on_demand for s in found] == [D(72), D(72)]
 
 
-def test_a_savings_plan_that_is_not_used_up_covers_on_demand_hours_first() -> None:
-    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "144", 720))
-    # 0.05 an hour pays for half of the server at the lowest plan rate, 0.1.
-    half = costs(cost, servers=(server(),), commitments=(commitment(hourly_commitment=D("0.05")),))
-    assert (half.servers[0].on_demand, half.servers[0].plan_share) == (D(72), D("0.5"))
-    whole = costs(cost, servers=(server(),), commitments=(commitment(hourly_commitment=D(1)),))
-    assert whole.servers[0].on_demand == 0
+def test_the_unused_part_of_a_savings_plan_is_known() -> None:
+    usage = "BoxUsage:m5.xlarge"
+    cost = server_bill("m5.xlarge", paid(usage, "144", 720), paid(usage, "72", 720, PLANS))
+    fleet = (server(1), server(2))
+    for hourly, unused in (("0.1", 0), ("0.102", 0), ("0.15", 36)):
+        plan = commitment(hourly_commitment=D(hourly))
+        assert costs(cost, servers=fleet, commitments=(plan,)).unused_plans == unused
+    # One server is gone, so the plan now pays for the other. The type of the plan is not known.
+    gone = costs(cost, servers=(server(1),)).servers[0]
+    assert (gone.total, gone.on_demand) == (D(72), D(0))
 
 
 @pytest.mark.parametrize(("plan", "flexible"), [("Compute", True), ("EC2Instance", False)])
@@ -299,9 +302,9 @@ def test_aurora_storage_belongs_to_the_cluster() -> None:
 
 
 def test_buckets_share_by_size() -> None:
-    cost = bill(line("APS3-TimedStorage-ByteHrs", "100", 4000, S3))
+    cost = bill(line("APS3-TimedStorage-ByteHrs", "80", 4000, S3))
     result = costs(cost, buckets=(bucket(gib=1000), bucket("b", 3000), bucket("c", region=None)))
-    assert result.buckets == ((D(25),), (D(75),), (None,))
+    assert result.buckets == ((D(20),), (D(60),), (None,))
 
 
 # -- Names that match nothing -------------------------------------------------------------------
@@ -418,3 +421,72 @@ def test_a_region_without_prices_is_not_priced() -> None:
 def test_prices_of_another_region_are_refused() -> None:
     with pytest.raises(ValueError, match="Region"):
         compute_costs(inventory(), {"us-east-1": PRICES[REGION]})
+
+
+# -- Never more than what is surely paid ---------------------------------------------------------
+
+
+def test_a_discount_may_belong_to_the_on_demand_hours_alone() -> None:
+    kind = "BoxUsage:m5.xlarge"
+    # On demand 1,440 less 30 % is 1,008. The reservations have no discount.
+    cost = bill(
+        line(f"APS3-{kind}", "2304", 14_400, net="1872"),
+        payments=(paid(kind, "1440", 7200), paid(kind, "864", 7200, RESERVED)),
+    )
+    found = costs(cost, servers=tuple(server(n) for n in range(20))).servers
+    assert sum(s.on_demand for s in found) == D(1008)
+    assert sum(s.total for s in found) == D(1872)
+
+
+def test_a_dearer_system_that_is_gone_does_not_raise_the_price_of_the_others() -> None:
+    cost = bill(line("APS3-BoxUsage:m5.xlarge", "432", 1440))  # Linux 144 and Windows 288
+    result = costs(cost, servers=(server(),))
+    assert (result.servers[0].total, result.servers[0].on_demand) == (D(144), D(144))
+    # With a discount nobody knows whose it is.
+    cost = bill(line("APS3-BoxUsage:m5.xlarge", "432", 1440, net="400"))
+    assert costs(cost, servers=(server(),)).servers[0].on_demand == 0
+
+
+def test_a_dearer_engine_that_is_gone_does_not_raise_the_price_of_the_others() -> None:
+    cost = bill(line("APS3-InstanceUsage:db.m5.xlarge", "1288", 1440, RDS))  # 288 and 1,000
+    result = costs(cost, databases=(database(),))
+    found = result.databases[0].compute
+    assert (found.total, found.on_demand) == (D(288), D(288))
+    assert left(result) == {Reason.NO_RESOURCE: D(1000)}
+    # A discount of 100 may all belong to it.
+    cost = bill(line("APS3-InstanceUsage:db.m5.xlarge", "1288", 1440, RDS, net="1188"))
+    found = costs(cost, databases=(database(),)).databases[0].compute
+    assert D("187.99") < found.on_demand <= 188 < found.total
+
+
+@pytest.mark.parametrize(
+    ("kind", "count", "free"),
+    [("m5.4xlarge", 1, True), ("m5.4xlarge", 2, False), ("m5.metal", 1, False)],
+)
+def test_reservations_count_by_size(kind: str, count: int, free: bool) -> None:
+    # Four m5.xlarge use one m5.4xlarge up. Four more servers are on demand.
+    usage = "BoxUsage:m5.xlarge"
+    cost = server_bill("m5.xlarge", paid(usage, "576", 2880), paid(usage, "300", 2880, RESERVED))
+    one = commitment(
+        "reserved_server", region=REGION, description=kind, count=count, hourly_commitment=None
+    )
+    found = costs(cost, servers=tuple(server(n) for n in range(8)), commitments=(one,)).servers
+    assert sum(s.on_demand for s in found) == (576 if free else 0)
+
+
+def test_a_commitment_of_a_server_that_is_gone_pays_for_the_others() -> None:
+    usage = "BoxUsage:m5.xlarge"
+    cost = server_bill("m5.xlarge", paid(usage, "144", 720), paid(usage, "90", 720, RESERVED))
+    found = costs(cost, servers=(server(),)).servers[0]
+    assert (found.total, found.on_demand) == (D(90), D(0))
+
+
+def test_an_unused_plan_for_an_unknown_family_stops_every_saving_in_its_region() -> None:
+    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "28800", 144_000))
+    fleet = tuple(server(n) for n in range(200))
+    plan = commitment(description="EC2Instance", region=REGION, hourly_commitment=D("0.05"))
+    assert not any(s.on_demand for s in costs(cost, servers=fleet, commitments=(plan,)).servers)
+    elsewhere = replace(plan, region="us-east-1")
+    assert all(
+        s.on_demand for s in costs(cost, servers=fleet, commitments=(elsewhere,)).servers[1:]
+    )

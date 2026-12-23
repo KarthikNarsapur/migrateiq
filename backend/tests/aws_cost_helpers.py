@@ -59,10 +59,10 @@ def ec2(size: str, on_demand: str, plan: str = "-", plan3: str = "-", **extra: s
     return {"size": size, "RunInstances": linux, **extra}
 
 
-def rds(size: str, single: str, multi: str = "0.9", postgres: str = "0.9") -> Any:
+def rds(size: str, single: str, multi: str = "0.9", postgres: str = "0.9", **reserved: str) -> Any:
     return {
         "size": size,
-        "0002 single": row(DATABASE_COLUMNS, single),
+        "0002 single": row(DATABASE_COLUMNS, single, **reserved),
         "0002 multi": row(DATABASE_COLUMNS, multi),
         "0014 single": row(DATABASE_COLUMNS, postgres),
     }
@@ -79,7 +79,15 @@ DOCUMENT: dict[str, Any] = {
         "t3.medium": ec2("2 4 x86_64 yes", "0.04", "0.03", "0.02"),
         "t4g.medium": ec2("2 4 arm64 yes", "0.03", "0.02", "0.015"),
         "m4.xlarge": ec2("4 16 x86_64 yes", "0.21", "0.15", "0.1"),
-        "m5.xlarge": ec2("4 16 x86_64 yes", "0.2", "0.14", "0.1"),
+        "m5.xlarge": ec2(
+            "4 16 x86_64 yes",
+            "0.2",
+            "0.14",
+            "0.1",
+            **{WINDOWS: row(EC2_COLUMNS, "0.4", compute_1_no="0.34", instance_3_all="0.3")},
+        ),
+        "m7a.xlarge": ec2("4 16 x86_64 yes", "0.22", "0.16", "0.11"),
+        "m5.4xlarge": ec2("16 64 x86_64 yes", "0.8", "0.56", "0.4"),
         "m5.large": ec2("2 8 x86_64 yes", "0.1", "0.07", "0.05"),
         "m5d.xlarge": ec2("4 16 x86_64 yes", "0.24", "0.17", "0.12"),
         "r5.large": ec2("2 16 x86_64 yes", "0.13", "0.09", "0.06"),
@@ -97,7 +105,17 @@ DOCUMENT: dict[str, Any] = {
     "databases": {
         "db.m4.xlarge": rds("4 16 x86_64 yes", "0.5", "1", "0.6"),
         "db.m5.xlarge": rds("4 16 x86_64 yes", "0.4", "0.8", "0.5"),
-        "db.r5.large": rds("2 16 x86_64 yes", "0.25", "0.5", "0.3"),
+        "db.r5.large": rds(
+            "2 16 x86_64 yes",
+            "0.25",
+            "0.5",
+            "0.3",
+            reserved_1_no_hourly="0.2",
+            reserved_3_partial_upfront="1800",  # 50 a month
+            reserved_3_partial_hourly="0.1",
+        ),
+        # Reserved for more than on demand, as for some SQL Server classes.
+        "db.r5.xlarge": rds("4 32 x86_64 yes", "0.9", reserved_1_no_hourly="0.95"),
         "db.r6g.large": rds("2 16 arm64 yes", "0.2", "0.4", "0.25"),
     },
     "units": {
@@ -118,7 +136,9 @@ DOCUMENT: dict[str, Any] = {
 }
 
 
-def price_file(region: str = REGION) -> ServicePrices:
+def price_file(region: str = REGION, m8i: str = "0.3") -> ServicePrices:
+    """`m8i` is the price of m8i.xlarge."""
+    types = {**DOCUMENT["ec2"], "m8i.xlarge": ec2("4 16 x86_64 yes", m8i)}
     now = datetime.now(UTC)
     offers = ("AWSDataTransfer", "AmazonRDS", "AmazonS3", "AmazonS3GlacierDeepArchive")
     return parse_service_prices(
@@ -134,6 +154,7 @@ def price_file(region: str = REGION) -> ServicePrices:
                 "columns": {"ec2": list(EC2_COLUMNS), "databases": list(DATABASE_COLUMNS)},
                 "offer_versions": dict.fromkeys((*offers, "SavingsPlans"), "20261201000000"),
                 **DOCUMENT,
+                "ec2": types,
             }
         ),
         now=now,

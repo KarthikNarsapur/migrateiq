@@ -1,7 +1,7 @@
 """Suggestions that lower the bill of an AWS account, for EC2, EBS, RDS, Aurora and S3.
 
 A saving is the customer's own cost times the ratio of two list prices, so their discounts stay in.
-Each server, database or disk has at most one suggestion in the main total, and Savings Plans are
+Each server, database or disk has at most one suggestion in the main total, and commitments are
 worked out on what remains after those, so nothing is counted twice. Thresholds, rules and known
 limits: docs/aws-cost-optimisation.md. MigrateIQ only recommends.
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 from functools import partial
@@ -32,7 +32,7 @@ from migrateiq.core.aws_costs import (
 )
 from migrateiq.core.aws_inventory import AwsInventory, AwsServer, RegionStatus, Usage
 from migrateiq.core.pricing import Architecture
-from migrateiq.core.service_prices import Payment, Plan, ServicePrices, Size
+from migrateiq.core.service_prices import Deployment, Payment, Plan, ServicePrices, Size
 from migrateiq.core.sizing import BURSTABLE_BASELINE_PCT
 
 # One full week, so that weekdays and a weekend have been seen. The file holds up to two weeks.
@@ -64,6 +64,12 @@ _HUNDRED = Decimal(100)
 # may lack.
 _PLAIN = re.compile(r"(c|m|r|t)([0-9]+)[agi]?", re.ASCII)
 _BURSTABLE = "t"
+# Here a vCPU is a full core. In other x86 types it is one of two threads of a core.
+_FULL_CORE = re.compile(r"[cmr](?:[7-9]|[1-9][0-9])a", re.ASCII)
+_UNUSED_PLAN = (
+    "An existing Savings Plan is not used up and may already pay for this server, so this is not "
+    "in the total."
+)
 # These have local disks although their name does not say so.
 _LOCAL_DISKS = frozenset({"c1", "c3", "m1", "m2", "m3", "r3"})
 
@@ -77,6 +83,7 @@ class Kind(StrEnum):
     STOPPED = "disks_of_a_stopped_server"
     COLD_STORAGE = "s3_infrequent_access"
     SAVINGS_PLAN = "savings_plan"
+    RESERVATION = "reserved_database"
 
 
 class Confidence(StrEnum):
@@ -90,6 +97,7 @@ class SkipReason(StrEnum):
     NO_PRICE = "no_list_price"  # such as SQL Server images, or a Region without a price file
     COMMITMENT = "a_commitment_may_already_pay"
     SPOT = "spot"
+    OTHER_LIFECYCLE = "scheduled_or_capacity_block"
     TENANCY = "dedicated_hardware"
     SPECIAL_HARDWARE = "special_hardware"
     # A newer type of the same size can still be suggested.
@@ -98,7 +106,8 @@ class SkipReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Resource:
-    kind: str  # server, disk, database, bucket or account
+    # server, disk, database, bucket, account, or database_class for a reservation
+    kind: str
     region: str | None = None
     id: str | None = None
 
@@ -191,6 +200,10 @@ class _Type:
     baseline: Decimal  # vCPUs it can use all the time
 
 
+def _full_core(name: str) -> bool:
+    return bool(_FULL_CORE.fullmatch(name.removeprefix("db.").partition(".")[0]))
+
+
 def _plain(name: str) -> tuple[str, int] | None:
     """Series and generation. None for special hardware."""
     family = name.removeprefix("db.").partition(".")[0]
@@ -281,18 +294,24 @@ def _number(value: float) -> Decimal:
     return Decimal(str(value))
 
 
-def _needs(machine: _Machine) -> tuple[Decimal, Decimal]:
-    """vCPUs and memory a new type must have."""
+def _needs(machine: _Machine) -> tuple[Decimal, Decimal, Decimal]:
+    """vCPUs a new type must have for the busy hours and for the highest peak, and its memory."""
     vcpu, memory = Decimal(machine.vcpu), machine.memory
+    busy = peak = vcpu
     plain = _plain(machine.name)
     # The CPU of a burstable server may have been held down, so its use says too little.
     if machine.cpu and _enough(machine.cpu) and plain and plain[0] != _BURSTABLE:
-        busy = vcpu * _number(machine.cpu.p95) / CPU_TARGET_PCT
-        vcpu = min(vcpu, max(busy, vcpu * MIN_SIZE_SHARE))
+        used = vcpu * _number(machine.cpu.p95) / CPU_TARGET_PCT
+        busy = min(vcpu, max(used, vcpu * MIN_SIZE_SHARE))
+        peak = max(busy, vcpu * _number(machine.cpu.maximum) / _HUNDRED)
     if machine.memory_use and _enough(machine.memory_use):
         used = memory * _number(machine.memory_use.maximum) / MEMORY_TARGET_PCT
         memory = min(memory, max(used, memory * MIN_SIZE_SHARE))
-    return vcpu, memory
+    return busy, peak, memory
+
+
+def _smaller(machine: _Machine, new: _Type) -> bool:
+    return new.vcpu < machine.vcpu or new.memory < machine.memory
 
 
 def _cheapest(
@@ -305,7 +324,11 @@ def _cheapest(
     for one in machine.types:
         if one.hourly >= machine.hourly:
             return None
-        if one.architecture is not architecture or one.vcpu < vcpu or one.memory < memory:
+        if one.architecture is not architecture or one.memory < memory:
+            continue
+        # Two threads of one core count as one full core.
+        threads = one.architecture is Architecture.X86_64 and not _full_core(one.name)
+        if one.vcpu < vcpu * (2 if threads and _full_core(machine.name) else 1):
             continue
         burstable = one.series == _BURSTABLE
         if burstable:
@@ -315,6 +338,13 @@ def _cheapest(
                 continue
         # t3 and m5 are of about the same age, so generations compare only inside each group.
         if burstable == (series == _BURSTABLE) and one.generation < generation:
+            continue
+        # A type of the same size and processor has to be newer, not only cheaper.
+        if (
+            architecture is machine.architecture
+            and not _smaller(machine, one)
+            and one.generation <= generation
+        ):
             continue
         return one
     return None
@@ -333,52 +363,67 @@ def _change(machine: _Machine, new: _Type) -> tuple[Decimal, _Remaining]:
     return cost.on_demand - remaining, _Remaining(new.name, remaining, share)
 
 
-def _why(machine: _Machine, new: _Type) -> str:
+def _why(machine: _Machine, new: _Type, *, peak_fits: bool) -> str:
     parts = []
     if new.vcpu < machine.vcpu and machine.cpu:
         parts.append(
             f"Busy hours use {machine.cpu.p95:.0f} % of {machine.vcpu} vCPUs. "
-            f"The new type has {new.vcpu}, which leaves room to spare."
+            f"The new type has {new.vcpu}."
+        )
+    if not peak_fits and machine.cpu:
+        parts.append(
+            f"But the highest peak, {machine.cpu.maximum:.0f} %, needs more than the new type has. "
+            "Work such as a nightly job would take longer, so this is an option and not in the "
+            "total."
         )
     if new.memory < machine.memory and machine.memory_use:
         parts.append(f"Memory use never went above {machine.memory_use.maximum:.0f} %.")
     elif new.vcpu < machine.vcpu:
         parts.append("Memory was not measured, or is needed, so it is not reduced.")
     if not parts:
-        parts.append("A newer or cheaper type with at least the same vCPUs and memory.")
+        parts.append("A newer type with at least the same vCPUs and memory for less.")
+    if (
+        _full_core(machine.name)
+        and not _full_core(new.name)
+        and new.architecture is machine.architecture
+    ):
+        parts.append("Its vCPUs are half a core each, not a full one. The measured use still fits.")
     if new.architecture is not machine.architecture:
         parts.append("It has a Graviton (ARM) processor, so the software must be tested on it.")
+    parts.append("Its disk and network limits can be lower: check them first.")
     return " ".join([*parts, machine.note]).strip()
 
 
 def _improve(machine: _Machine, basis: Basis) -> tuple[list[Suggestion], _Remaining]:
-    """At most one suggestion for the main total, and one Graviton option beside it."""
+    """At most one suggestion for the main total. Beside it, as options: a size that is too small
+    for the highest peak, and Graviton."""
     cost = machine.cost
     remaining = _Remaining(machine.name, cost.on_demand, cost.on_demand_share)
-    vcpu, memory = _needs(machine)
+    busy, peak, memory = _needs(machine)
     found: list[Suggestion] = []
     best = ZERO
-    for architecture in dict.fromkeys((machine.architecture, Architecture.ARM64)):
-        main = architecture is machine.architecture
+    own = machine.architecture
+    tries = [(own, peak), (own, busy)]
+    if own is not Architecture.ARM64:
+        tries.append((Architecture.ARM64, peak))
+    for number, (architecture, vcpu) in enumerate(tries):
+        main = number == 0
         new = _cheapest(machine, vcpu, memory, architecture)
         if new is None:
             continue
         saving, after = _change(machine, new)
         if saving <= best or saving < cost.total * MIN_SAVING_SHARE:
             continue
-        smaller = new.vcpu < machine.vcpu or new.memory < machine.memory
-        peak = machine.vcpu * _number(machine.cpu.maximum) / new.vcpu if machine.cpu else ZERO
-        unsure = basis is Basis.LIST or not cost.steady or (smaller and peak > _HUNDRED)
-        confidence = Confidence.LOW if unsure or not main else Confidence.MEDIUM
-        kind = Kind.GRAVITON if not main else Kind.SMALLER if smaller else Kind.NEWER
+        kind = Kind.SMALLER if _smaller(machine, new) else Kind.NEWER
+        unsure = basis is Basis.LIST or not cost.steady or not main
         made = _suggest(
-            kind,
+            kind if architecture is own else Kind.GRAVITON,
             machine.resource,
             (machine.name, new.name),
             cost.total,
             saving,
-            _why(machine, new),
-            confidence,
+            _why(machine, new, peak_fits=number != 1),
+            Confidence.LOW if unsure else Confidence.MEDIUM,
             in_total=main,
         )
         found += made
@@ -389,7 +434,7 @@ def _improve(machine: _Machine, basis: Basis) -> tuple[list[Suggestion], _Remain
 
 def _skip_server(server: AwsServer, cost: ComputeCost | None) -> SkipReason | None:
     if server.lifecycle != "on-demand":
-        return SkipReason.SPOT
+        return SkipReason.SPOT if server.lifecycle == "spot" else SkipReason.OTHER_LIFECYCLE
     if server.tenancy != "default":
         return SkipReason.TENANCY
     return _skip_compute(cost)
@@ -410,8 +455,12 @@ class _Finder:
         self.prices = prices
         self.found: list[Suggestion] = []
         self.skipped: list[Skipped] = []
-        self.remaining: list[tuple[AwsServer, _Remaining]] = []  # servers that run all the time
+        self.remaining: list[tuple[AwsServer, ComputeCost, _Remaining]] = []
         self._types: dict[tuple[object, ...], list[_Type]] = {}
+        # On-demand cost of each database that runs all the time, by what a reservation is for.
+        self.reservable: dict[tuple[str, str, str, str | None, Deployment], list[Decimal]] = (
+            defaultdict(list)
+        )
 
     def skip(self, resource: Resource, reason: SkipReason) -> None:
         self.skipped.append(Skipped(resource, reason))
@@ -419,14 +468,11 @@ class _Finder:
     def level(self, confidence: Confidence) -> Confidence:
         return _lower(confidence) if self.costs.basis is Basis.LIST else confidence
 
-    def machine(self, machine: _Machine) -> _Remaining:
+    def name_gaps(self, machine: _Machine) -> None:
         if not _enough(machine.cpu):
             self.skip(machine.resource, SkipReason.CPU_HISTORY)
         if _plain(machine.name) is None:
             self.skip(machine.resource, SkipReason.SPECIAL_HARDWARE)
-        found, remaining = _improve(machine, self.costs.basis)
-        self.found += found
-        return remaining
 
     def servers(self) -> None:
         for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
@@ -443,27 +489,38 @@ class _Finder:
             if not prices or not size or not hourly:
                 self.skip(resource, SkipReason.NO_PRICE)
                 continue
+            found: list[Suggestion] = []
             remaining = _Remaining(server.type, cost.on_demand, cost.on_demand_share)
             if size.vcpu and size.memory_gib and size.architecture:
-                remaining = self.machine(
-                    _Machine(
-                        resource,
-                        server.type,
-                        size.vcpu,
-                        size.memory_gib,
-                        size.architecture,
-                        hourly,
-                        cost,
-                        server.cpu,
-                        server.memory,
-                        self.server_types(server, prices),
-                        self.plan_follows(server, prices),
-                    )
+                machine = _Machine(
+                    resource,
+                    server.type,
+                    size.vcpu,
+                    size.memory_gib,
+                    size.architecture,
+                    hourly,
+                    cost,
+                    server.cpu,
+                    server.memory,
+                    self.server_types(server, prices),
+                    self.plan_follows(server, prices),
                 )
+                self.name_gaps(machine)
+                found, remaining = _improve(machine, self.costs.basis)
             else:
                 self.skip(resource, SkipReason.NO_PRICE)
-            if cost.steady:
-                self.remaining.append((server, remaining))
+            if self.costs.unused_plans:
+                found = [
+                    replace(
+                        one,
+                        reason=f"{one.reason} {_UNUSED_PLAN}",
+                        confidence=Confidence.LOW,
+                        in_total=False,
+                    )
+                    for one in found
+                ]
+            self.found += found
+            self.remaining.append((server, cost, remaining))
 
     def server_types(self, server: AwsServer, prices: ServicePrices) -> list[_Type]:
         key = ("server", server.region, server.operation)
@@ -517,22 +574,27 @@ class _Finder:
                 continue
             if key not in self._types:
                 self._types[key] = _types(prices.database_classes(), prices.database_size, price)
-            self.machine(
-                _Machine(
-                    resource,
-                    one.class_name,
-                    size.vcpu,
-                    size.memory_gib,
-                    size.architecture,
-                    hourly,
-                    cost.compute,
-                    one.cpu,
-                    None,
-                    self._types[key],
-                    lambda _: False,
-                    "Check first that the engine version supports the new class.",
-                )
+            machine = _Machine(
+                resource,
+                one.class_name,
+                size.vcpu,
+                size.memory_gib,
+                size.architecture,
+                hourly,
+                cost.compute,
+                one.cpu,
+                None,
+                self._types[key],
+                lambda _: False,
+                "Check first that the engine version supports the new class.",
             )
+            self.name_gaps(machine)
+            found, remaining = _improve(machine, self.costs.basis)
+            self.found += found
+            if cost.compute.steady:
+                self.reservable[
+                    one.region, remaining.name, one.engine, one.licence, deployment
+                ].append(remaining.on_demand)
 
     # -- Disks and buckets --------------------------------------------------
 
@@ -638,25 +700,37 @@ class _Finder:
 
     def savings_plan(self, years: int) -> None:
         """One plan for all servers that run all the time, on what the suggestions leave over."""
-        on_demand = rate = ZERO
-        for server, left in self.remaining:
-            planned = self.prices[server.region].ec2_savings_plan(
+        base = ZERO
+        uses = []
+        for server, cost, left in self.remaining:
+            prices = self.prices[server.region]
+            planned = prices.ec2_savings_plan(
                 left.name, server.operation, Plan.COMPUTE, years, Payment.NO_UPFRONT
             )
+            listed = prices.ec2_on_demand(left.name, server.operation)
+            if not planned or not listed or not left.share:
+                continue
             # At list price for the plan, so a discount of the customer can only add to the saving.
-            hourly = (planned or ZERO) * left.share
-            if planned and hourly * self.costs.month_hours < left.on_demand:
-                on_demand += left.on_demand
-                rate += hourly
-        commitment = (rate * COMMITMENT_SHARE).quantize(_COMMITMENT_STEP, rounding=ROUND_DOWN)
+            hourly = planned * left.share
+            uses.append((planned / listed, left.on_demand / hourly, left.on_demand, hourly))
+            if cost.steady and hourly * self.costs.month_hours < left.on_demand:
+                base += hourly
+        commitment = (base * COMMITMENT_SHARE).quantize(_COMMITMENT_STEP, rounding=ROUND_DOWN)
         if not commitment:
             return
-        today = on_demand * commitment / rate
+        # AWS uses a plan first where it saves the largest share of the list price. That can be a
+        # server on which this customer, with a discount, saves nothing.
+        today, open_part = ZERO, commitment
+        for _, _, on_demand, hourly in sorted(uses):
+            used = min(open_part, hourly)
+            today += on_demand * used / hourly
+            open_part -= used
         main = years == 1
         text = (
             f"Covers {COMMITMENT_SHARE:.0%} of the servers that run all the time, after the "
             "other changes and existing commitments. It is paid every hour of the term, also when "
-            "nothing uses it. An estimate from monthly totals."
+            "nothing uses it. Preferred to Reserved Instances, which do not follow a server to "
+            "another family or Region. An estimate from monthly totals."
         )
         self.found += _suggest(
             Kind.SAVINGS_PLAN,
@@ -673,6 +747,49 @@ class _Finder:
             in_total=main,
         )
 
+    # -- Reserved databases -------------------------------------------------
+
+    def reservations(self, years: int) -> None:
+        """Savings Plans here do not cover databases, so each class gets its own reservation."""
+        for (region, name, engine, licence, deployment), paid in self.reservable.items():
+            offer = None
+            for payment in Payment:  # no upfront first, where AWS sells it
+                offer = self.prices[region].database_reserved(
+                    name, engine, licence, deployment, years, payment
+                )
+                if offer:
+                    break
+            if offer is None:
+                continue
+            monthly = offer.upfront / (12 * years) + offer.hourly * self.costs.month_hours
+            # The cheapest first, because nobody knows which ones a reservation will pay for.
+            worth = sorted(amount for amount in paid if amount > monthly)
+            count = len(worth) - int(len(worth) * (1 - COMMITMENT_SHARE))
+            today = sum(worth[:count], ZERO)
+            main = years == 1 and payment is Payment.NO_UPFRONT
+            text = (
+                f"For {count} of {len(paid)} databases of this class that run all the time, after "
+                "the other changes and existing reservations. It is paid for the whole term, also "
+                "when nothing uses it."
+            )
+            if offer.upfront:
+                text += f" {offer.upfront * count:.2f} USD is due at the start."
+            upfront = "no" if payment is Payment.NO_UPFRONT else payment
+            self.found += _suggest(
+                Kind.RESERVATION,
+                Resource("database_class", region, f"{name}, {engine}, {licence}, {deployment}"),
+                (
+                    "on demand",
+                    f"{count} Reserved Instance{'s' if count > 1 else ''}, {years} "
+                    f"year{'s' if years > 1 else ''}, {upfront} upfront",
+                ),
+                today,
+                today - monthly * count,
+                text if years == 1 else f"Instead of the 1-year reservation. {text}",
+                self.level(Confidence.MEDIUM) if main else Confidence.LOW,
+                in_total=main,
+            )
+
 
 def find_savings(
     inventory: AwsInventory, costs: AwsCosts, prices: Mapping[str, ServicePrices]
@@ -684,8 +801,12 @@ def find_savings(
     finder.databases()
     finder.disks()
     finder.buckets()
-    finder.savings_plan(1)
-    finder.savings_plan(3)
+    if Limit.COMMITMENTS_UNREAD not in costs.limits:
+        for years in (1, 3):
+            # Nobody should buy a second plan while the first is not used up.
+            if not costs.unused_plans:
+                finder.savings_plan(years)
+            finder.reservations(years)
 
     today = _cut(costs.matched if costs.bill is None else costs.bill)
     saving = sum((one.saving for one in finder.found if one.in_total), ZERO)
