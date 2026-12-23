@@ -8,10 +8,12 @@
  *                                       (docs/aws-assessment-api.md)
  *        -> 202 {status: "PENDING"}            scan not finished: call start again later
  *        -> 202 {status: "QUEUED", assessment_id}
+ *        -> 202 {status: "READING"}            a connected account that is still being read; GET says it too
  *        -> 200 terminal state                  COMPLETED / REJECTED / INVALID / FAILED / EXPIRED
  *        -> 503 no real price source yet, or the queue is unavailable (Retry-After)
  *   GET  /assessments/{id}
  *        -> 200 {status: "PENDING" | "QUEUED" | ...} or the full COMPLETED result
+ *        -> 200 {status: "FAILED", code}       code only when the reading of a connected account failed
  *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
  *        -> 410 the result expired;  503 the result is not customer presentable (rule 13)
  *   GET  /assessments
@@ -20,7 +22,7 @@
  *   DELETE /assessments/{id}
  *        -> 200 {assessment_id, deleted: true}   item, upload, result and reports removed
  *        -> 404 unknown or another tenant's assessment (indistinguishable on purpose)
- *        -> 409 still running (queued, or its upload form is still valid), or it changed
+ *        -> 409 still running (being read, queued, or its upload form is still valid), or it changed
  *               during the delete: try again later
  *
  * Every response is validated here before the UI sees it. Unknown shapes are treated as errors.
@@ -130,12 +132,14 @@ export interface AssessmentResult {
 }
 
 export type AssessmentState =
+  | { readonly status: "READING" }
   | { readonly status: "PENDING" }
   | { readonly status: "QUEUED" }
   | { readonly status: "COMPLETED"; readonly result: AssessmentResult | AwsAccount | null }
   | { readonly status: "REJECTED" }
   | { readonly status: "INVALID"; readonly errors: readonly string[] }
-  | { readonly status: "FAILED" }
+  /** `code`: why a connected account was not read. Not checked against the known ones: never show it. */
+  | { readonly status: "FAILED"; readonly code?: string }
   | { readonly status: "EXPIRED" };
 
 function assessmentPath(assessmentId: string, suffix = ""): string {
@@ -331,12 +335,14 @@ function parseResult(body: Record<string, unknown>): AssessmentResult | AwsAccou
 export function parseState(body: unknown): AssessmentState {
   if (!isRecord(body)) throw new UnexpectedResponseError("assessment");
   switch (body.status) {
+    case "READING":
     case "PENDING":
     case "QUEUED":
     case "REJECTED":
-    case "FAILED":
     case "EXPIRED":
       return { status: body.status };
+    case "FAILED":
+      return { status: "FAILED", ...(typeof body.code === "string" && { code: body.code }) };
     case "INVALID": {
       const errors = Array.isArray(body.errors)
         ? body.errors.filter((e): e is string => typeof e === "string").slice(0, MAX_ERROR_CODES)
@@ -387,6 +393,7 @@ export const HISTORY_DAYS = 7;
 const MAX_HISTORY_ROWS = 200;
 const MAX_FILE_NAME_LENGTH = 255;
 const STATUSES: ReadonlySet<unknown> = new Set<AssessmentState["status"]>([
+  "READING",
   "PENDING",
   "QUEUED",
   "COMPLETED",
@@ -398,7 +405,7 @@ const STATUSES: ReadonlySet<unknown> = new Set<AssessmentState["status"]>([
 
 export interface HistoryRow {
   readonly assessmentId: string;
-  /** Chosen by whoever uploaded the file: render as text only. */
+  /** Chosen by the customer, the name of the file or of the connection: render as text only. */
   readonly fileName: string;
   /** UTC, exactly YYYY-MM-DDTHH:MM:SSZ. */
   readonly createdAt: string;

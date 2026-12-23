@@ -307,7 +307,7 @@ html:has(.app-notices > .notice) {
   color: var(--mq-color-text);
 }
 
-.app-shell :is(.btn-secondary, .btn-ghost):hover:not(:disabled) {
+.app-shell :is(.btn-secondary, .btn-ghost):hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--mq-color-primary-soft);
   filter: none;
 }
@@ -323,7 +323,7 @@ html:has(.app-notices > .notice) {
   color: var(--mq-color-on-danger);
 }
 
-.app-shell .lp-btn:disabled {
+.app-shell .lp-btn:is(:disabled, [aria-disabled="true"]) {
   cursor: default;
   filter: none;
   opacity: 0.6;

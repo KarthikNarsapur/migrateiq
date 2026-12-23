@@ -1,28 +1,132 @@
 /**
- * Connect an AWS account: add it to the list, then make the read-only role in it. What is said about the
+ * Connect an AWS account: add it to the list, make the read-only role in it, test it and read the account. What is said about the
  * role must stay true of connect/role.ts and docs/aws-connect-design.md.
  */
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { addConnection, deleteConnection, listConnections, MAX_CONNECTIONS, type Connection } from "../api/connections";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { StartInput } from "../api/assessments";
+import {
+  addConnection,
+  deleteConnection,
+  listConnections,
+  MAX_CONNECTIONS,
+  readAccount,
+  testConnection,
+  type Connection,
+  type ConnectionProblem,
+} from "../api/connections";
+import { abortableSleep, FAST_INTERVAL_MS } from "../api/poller";
 import type { AppConfig } from "../config";
 import { DEPLOY_COMMAND, permissionsPolicy, ROLE_NAME, roleTemplate, TEMPLATE_FILE, trustPolicy } from "../connect/role";
-import { AlertIcon, CheckIcon, ClockIcon, DownloadIcon, PlusIcon, TrashIcon } from "../landing/icons";
+import type { ErrorContext } from "../messages";
+import { AlertIcon, ArrowRightIcon, CheckIcon, ClockIcon, DownloadIcon, PlusIcon, TrashIcon } from "../landing/icons";
 import { RouteLink } from "../shell/RouteLink";
 import { ErrorNotice } from "./ErrorNotice";
+import { MoveFields, NO_MOVE, readMove, type MoveProblem } from "./MoveFields";
 import { Notice } from "./Notice";
 import { Command, Step } from "./Steps";
 
 const MAX_LABEL = 64;
+/** How often the result of a test is asked for: about a minute, for a test of a few seconds. */
+const TEST_POLLS = 20;
 
 /** A month in letters: no doubt about which number is the day. */
 const LOCAL_DATE = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" });
 
-const STATUS = {
+interface StateView {
+  readonly text: string;
+  readonly tone: "neutral" | "success" | "error";
+  readonly icon: ReactNode;
+}
+
+const STATUS: Record<Connection["status"], StateView> = {
   UNTESTED: { text: "Not tested yet", tone: "neutral", icon: <ClockIcon className="icon icon-sm" /> },
+  TESTING: { text: "Testing the connection…", tone: "neutral", icon: <span className="spinner" aria-hidden="true" /> },
   CONNECTED: { text: "Connected", tone: "success", icon: <CheckIcon className="icon icon-sm" /> },
   REFUSED: { text: "Access refused", tone: "error", icon: <AlertIcon className="icon icon-sm" /> },
-} as const;
+};
+const NOT_CLEAR: StateView = { text: "Could not be tested", tone: "neutral", icon: <AlertIcon className="icon icon-sm" /> };
+
+/** The state of a connection, in words. */
+function stateOf({ status, problem }: Connection, lost: boolean): StateView {
+  if (status === "TESTING" && lost) return { ...NOT_CLEAR, text: "No test result yet" };
+  return status === "UNTESTED" && problem !== null ? NOT_CLEAR : STATUS[status];
+}
+
+const PROBLEM_TEXT: Record<ConnectionProblem, string> = {
+  role_refused: `AWS did not let MigrateIQ use the role. Check that this account has a role with exactly the name ${ROLE_NAME}, made with the template of this connection. If you have just created it, wait a minute and test again.`,
+  external_id_not_required:
+    "The role also lets others in, because it does not ask for the external ID. Delete the role and create it again with the setup steps here, then test again.",
+  try_again: "AWS did not answer clearly. Test again in a minute.",
+};
+
+/** Asks before the account is read, because AWS charges for it. The safe choice takes the focus. */
+function ReadQuestion({
+  connection,
+  busy,
+  sending,
+  onRead,
+  onCancel,
+}: {
+  readonly connection: Connection;
+  readonly busy: boolean;
+  readonly sending: boolean;
+  readonly onRead: (input: StartInput) => void;
+  readonly onCancel: () => void;
+}) {
+  const [move, setMove] = useState(NO_MOVE);
+  const [moveProblem, setMoveProblem] = useState<MoveProblem | null>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => cancel.current?.focus(), []);
+  const id = `question-${connection.connectionId}`;
+  return (
+    <div className="lp-card confirm" role="alertdialog" aria-labelledby={id} aria-describedby={`${id}-facts`}>
+      <p id={id}>
+        Read the AWS account <bdi>{connection.label}</bdi> now?
+      </p>
+      <ul id={`${id}-facts`} className="sentences">
+        <li>
+          <strong>It only reads.</strong> It changes nothing in your account.
+        </li>
+        <li>
+          <strong>AWS charges your account for some of the reads:</strong> about 1 USD at most for one reading.
+        </li>
+        <li>
+          <strong>It can take up to 15 minutes.</strong>
+          {!move.wanted && " You can close the page meanwhile: you will find the assessment in History."}
+        </li>
+      </ul>
+      <MoveFields
+        id="read-move"
+        connected
+        draft={move}
+        problem={moveProblem}
+        disabled={busy}
+        onChange={(next) => {
+          setMove(next);
+          setMoveProblem(null);
+        }}
+      />
+      <div className="actions">
+        <button
+          type="button"
+          className="lp-btn lp-btn-primary"
+          disabled={busy}
+          onClick={() => {
+            const input = readMove(move);
+            if (typeof input === "object" && "field" in input) setMoveProblem(input);
+            else onRead(input);
+          }}
+        >
+          {sending ? "Starting…" : "Yes, read it"}
+        </button>
+        <button ref={cancel} type="button" className="lp-btn btn-secondary" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
 
 interface Problem {
   readonly field: "account-id" | "account-label";
@@ -151,6 +255,10 @@ function Setup({ connection, readerRoleArn }: { readonly connection: Connection;
           </Step>
         </ol>
       </details>
+
+      <p>
+        When the role is ready, choose <strong>Test connection</strong> in the list above.
+      </p>
     </section>
   );
 }
@@ -182,11 +290,23 @@ function Disconnected({ connection }: { readonly connection: Connection }) {
   );
 }
 
-export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppConfig; readonly readerRoleArn: string }) {
+export function ConnectScreen({
+  config,
+  readerRoleArn,
+  onReading,
+  onOpen,
+}: {
+  readonly config: AppConfig;
+  readonly readerRoleArn: string;
+  /** A reading has started. Also called once the user has left the page. */
+  readonly onReading: (assessmentId: string, label: string, input: StartInput) => void;
+  /** Go to an assessment. */
+  readonly onOpen: (assessmentId: string) => void;
+}) {
   /** Null until the list has been loaded once. */
   const [connections, setConnections] = useState<readonly Connection[] | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState<"loading" | "adding" | "disconnecting" | null>("loading");
+  const [busy, setBusy] = useState<"loading" | "adding" | "testing" | "reading" | "disconnecting" | null>("loading");
   const [listError, setListError] = useState<unknown>(null);
 
   const [accountId, setAccountId] = useState("");
@@ -196,9 +316,13 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
 
   /** The connection whose steps are shown. */
   const [setup, setSetup] = useState<Connection | null>(null);
-  /** The connection to confirm the end of. */
-  const [asked, setAsked] = useState<string | null>(null);
-  const [disconnectError, setDisconnectError] = useState<unknown>(null);
+  /** The connection to confirm the end or the reading of. */
+  const [asked, setAsked] = useState<{ readonly id: string; readonly what: "disconnect" | "read" } | null>(null);
+  /** Of what was asked for in the list. */
+  const [actionError, setActionError] = useState<{ readonly error: unknown; readonly context: ErrorContext } | null>(null);
+  /** The result of a test did not come in time: nothing is asked any more until the next test. */
+  const [lost, setLost] = useState(false);
+  const shown = useRef(false);
   const [gone, setGone] = useState<Connection | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
 
@@ -219,17 +343,53 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
     return () => controller.abort();
   }, [config, attempt]);
 
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+
+  // Ask for the result of a test. Leaving the page ends it, and in a hidden tab nothing is asked.
+  const waiting = !lost && busy !== "testing" && connections?.some(({ status }) => status === "TESTING") === true;
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const ask = async (): Promise<void> => {
+      let polls = 0;
+      while (polls < TEST_POLLS) {
+        await abortableSleep(FAST_INTERVAL_MS, signal);
+        if (document.visibilityState === "hidden") continue;
+        polls += 1;
+        // One failed question does not matter: the next one follows.
+        const next = await listConnections(config, signal).catch(() => []);
+        signal.throwIfAborted();
+        // Only the tested ones: the answer can be older than what was done to the others here.
+        setConnections(
+          (now) =>
+            now?.map((one) =>
+              one.status === "TESTING" ? (next.find((n) => n.connectionId === one.connectionId) ?? one) : one,
+            ) ?? null,
+        );
+      }
+      setLost(true);
+    };
+    ask().catch(() => undefined); // only ever aborted
+    return () => controller.abort();
+  }, [config, waiting]);
+
   // After a refused submit, go to the field to correct.
   useEffect(() => {
     if (problem !== null) document.getElementById(problem.field)?.focus();
   }, [problem]);
 
   // The safe choice takes the focus, so Enter or Space cannot disconnect by accident. Afterwards the
-  // focus goes back to the button that asked, while there is one.
+  // focus goes back to the button that asked, while there is one. (The question about reading does the first part itself.)
   useEffect(() => {
     if (asked === null) return undefined;
     cancel.current?.focus();
-    return () => document.getElementById(`disconnect-${asked}`)?.focus();
+    return () => document.getElementById(`${asked.what}-${asked.id}`)?.focus();
   }, [asked]);
 
   function load(): void {
@@ -271,8 +431,38 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
       });
   }
 
+  function test({ connectionId }: Connection): void {
+    setActionError(null);
+    setLost(false);
+    setBusy("testing");
+    testConnection(config, connectionId)
+      .then((next) => {
+        setConnections((now) => now?.map((one) => (one.connectionId === connectionId ? next : one)) ?? null);
+        setBusy(null);
+      })
+      .catch((error: unknown) => {
+        setActionError({ error, context: "connection-test" });
+        load();
+      });
+  }
+
+  function read({ connectionId, label: name }: Connection, input: StartInput): void {
+    setActionError(null);
+    setBusy("reading");
+    readAccount(config, connectionId)
+      .then((assessmentId) => {
+        onReading(assessmentId, name, input);
+        if (shown.current) onOpen(assessmentId);
+      })
+      .catch((error: unknown) => {
+        setActionError({ error, context: "connection-read" });
+        setAsked(null);
+        load();
+      });
+  }
+
   function disconnect(connection: Connection): void {
-    setDisconnectError(null);
+    setActionError(null);
     setBusy("disconnecting");
     deleteConnection(config, connection.connectionId)
       .then(() => {
@@ -282,8 +472,8 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
         setGone(connection);
         setBusy(null);
       })
-      .catch((caught: unknown) => {
-        setDisconnectError(caught);
+      .catch((error: unknown) => {
+        setActionError({ error, context: "connections" });
         setAsked(null);
         load();
       });
@@ -367,7 +557,7 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
 
       <section className="lp-card" aria-labelledby="list-heading">
         <h2 id="list-heading">Your connections</h2>
-        {disconnectError !== null && <ErrorNotice error={disconnectError} context="connections" />}
+        {actionError !== null && <ErrorNotice {...actionError} />}
         <div className="history-summary">
           {busy === "loading" && <span className="spinner" aria-hidden="true" />}
           <p role="status">
@@ -392,9 +582,11 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
         )}
         <ul>
           {connections?.map((connection) => {
-            const { connectionId, label: name, accountLast4, status, createdAt } = connection;
-            const { text, tone, icon } = STATUS[status];
+            const { connectionId, label: name, accountLast4, status, createdAt, testedAt, problem: trouble } = connection;
+            const { text, tone, icon } = stateOf(connection, lost);
             const questionId = `question-${connectionId}`;
+            const question = asked?.id === connectionId ? asked.what : null;
+            const cannotTest = busy !== null || (status === "TESTING" && !lost);
             return (
               <li key={connectionId} className="connection">
                 <div className="page-head">
@@ -406,12 +598,8 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
                       Account ending {accountLast4}. Added{" "}
                       <time dateTime={createdAt}>{LOCAL_DATE.format(new Date(createdAt))}</time>.
                     </p>
-                    <p className={`history-status history-status-${tone}`}>
-                      {icon}
-                      <span>{text}</span>
-                    </p>
                   </div>
-                  {asked !== connectionId && (
+                  {question === null && (
                     <div className="actions">
                       <button type="button" className="lp-btn btn-secondary" onClick={() => setSetup({ ...connection })}>
                         Setup steps<span className="visually-hidden"> for {name}</span>
@@ -422,8 +610,8 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
                         className="lp-btn btn-secondary btn-danger-text"
                         disabled={busy !== null}
                         onClick={() => {
-                          setDisconnectError(null);
-                          setAsked(connectionId);
+                          setActionError(null);
+                          setAsked({ id: connectionId, what: "disconnect" });
                         }}
                       >
                         <TrashIcon className="icon icon-sm" />
@@ -432,7 +620,69 @@ export function ConnectScreen({ config, readerRoleArn }: { readonly config: AppC
                     </div>
                   )}
                 </div>
-                {asked === connectionId && (
+                {/* Always there, so that a change of the state is announced, with the name it belongs to. */}
+                <div role="status" className="connection-state">
+                  <p className={`history-status history-status-${tone}`}>
+                    {icon}
+                    <span>
+                      <span className="visually-hidden">{name}: </span>
+                      {text}
+                      {status === "CONNECTED" && testedAt !== null && (
+                        <>
+                          . Last test: <time dateTime={testedAt}>{LOCAL_DATE.format(new Date(testedAt))}</time>.
+                        </>
+                      )}
+                    </span>
+                  </p>
+                  {(status === "REFUSED" || status === "UNTESTED") && trouble !== null && <p>{PROBLEM_TEXT[trouble]}</p>}
+                  {status === "TESTING" && lost && <p>The test takes longer than expected. Test again.</p>}
+                  {status === "CONNECTED" && (
+                    <p>
+                      The test cannot check costs. To see them, the root user of the account must have turned on{" "}
+                      <strong>IAM user and role access to Billing information</strong>.
+                    </p>
+                  )}
+                </div>
+                {question === null && (
+                  <div className="actions">
+                    {status === "CONNECTED" && (
+                      <button
+                        id={`read-${connectionId}`}
+                        type="button"
+                        className="lp-btn lp-btn-primary"
+                        disabled={busy !== null}
+                        onClick={() => {
+                          setActionError(null);
+                          setAsked({ id: connectionId, what: "read" });
+                        }}
+                      >
+                        Read my account<span className="visually-hidden"> {name}</span>
+                        <ArrowRightIcon className="icon icon-sm" />
+                      </button>
+                    )}
+                    {/* Not `disabled`, which would take the focus away during a test. */}
+                    <button
+                      type="button"
+                      className="lp-btn btn-secondary"
+                      aria-disabled={cannotTest}
+                      onClick={() => {
+                        if (!cannotTest) test(connection);
+                      }}
+                    >
+                      Test connection<span className="visually-hidden"> {name}</span>
+                    </button>
+                  </div>
+                )}
+                {question === "read" && (
+                  <ReadQuestion
+                    connection={connection}
+                    busy={busy !== null}
+                    sending={busy === "reading"}
+                    onRead={(input) => read(connection, input)}
+                    onCancel={() => setAsked(null)}
+                  />
+                )}
+                {question === "disconnect" && (
                   <div className="lp-card confirm" role="alertdialog" aria-labelledby={questionId}>
                     <p id={questionId}>
                       Disconnect <bdi>{name}</bdi>? MigrateIQ can then no longer read this account. To connect it again

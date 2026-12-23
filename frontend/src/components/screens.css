@@ -829,7 +829,11 @@
   border-color: var(--mq-color-alert-border);
 }
 
-.app-shell .confirm p {
+.confirm :is(.sentences, .move-fields) {
+  margin: 0;
+}
+
+.app-shell .confirm p:not(.field-hint) {
   margin: 0;
   color: var(--mq-color-text);
   font-size: var(--mq-font-size-md);
@@ -1550,6 +1554,17 @@
 
 .connection:last-child {
   padding-bottom: 0;
+}
+
+.connection-state {
+  display: grid;
+  gap: var(--mq-space-1);
+  max-width: 90ch;
+}
+
+.app-shell .connection-state p {
+  margin: 0;
+  color: var(--mq-color-text);
 }
 
 .app-shell .connection h3 {
