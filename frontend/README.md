@@ -27,7 +27,7 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 An AWS account assessment has `kind: "aws_account"` and its own body (`docs/aws-assessment-api.md`), checked in
 `api/awsAccount.ts` and, for savings and the move, `api/awsAdvice.ts`. Their codes get their words in
 `components/awsWords.ts`; one that is not known there gets a neutral sentence, never the code. The figures
-are above the tabs "Savings", "Move" (only when one was asked for) and "Your account". It has no reports, so the page offers none.
+are above the tabs "Savings", "Move" (only when one was asked for) and "Your account". The page offers the reports only when the body says `reports: true`.
 
 Results of a server list are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
 "aws-price-list"` (CLAUDE.md rule 13, checked again on this side). Errors are shown as fixed,
@@ -39,16 +39,20 @@ API Gateway error responses). React escapes all text; there is no
 | Path | Screen |
 |------|--------|
 | `/` | Overview of On-Prem to AWS (signed in) or the landing page (signed out) |
-| `/on-prem/new` | Upload an inventory; also where a deletion leads |
-| `/on-prem/history` | The assessments of the last 7 days, of both kinds |
+| `/on-prem/new` | Upload an inventory |
+| `/on-prem/history` | The server list assessments of the last 7 days; also where a deletion of one leads |
 | `/aws-to-aws` | The steps for an AWS account: the collector script, the upload of its file, and an optional move to compare |
+| `/aws-to-aws/history` | The same for AWS account assessments |
 | `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
 
-Any other path shows the overview (`src/router.ts`). Sign-in returns to `/` or an assessment only
-(`RETURN_PATH` in `src/auth/oauth.ts`), so signing in from any other page
-ends on the overview.
+Any other path shows the overview (`src/router.ts`). Sign-in returns to the page it started from, if
+that is exactly one of these paths (`safeReturnPath` in `src/auth/oauth.ts`), otherwise to `/`.
+
+The session is in memory only, so a reload ends it. Every page but `/` then goes to the managed login
+by itself (`resumeSignIn`) and comes back. Cognito does not ask for the password again while its own
+session lasts, about an hour, so on a shared computer only Sign out ends the access. `/` is also the public page, so it stays there and waits for a click.
 
 ## Landing page
 
@@ -110,7 +114,8 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 - Amounts and counts get thousands separators from the digits of the API's decimal strings
   (`components/format.ts`), never through a floating-point number.
 - History (`components/HistoryScreen.tsx`) shows `GET /assessments`: the last 7 days, newest first, no
-  costs. It loads when opened
+  costs. There is one for each kind, `servers` and `aws_account`: the call returns both and the page filters, so a
+  list that was cut never leads to "there are none". It loads when opened
   and on Refresh, never by itself, and keeps nothing afterwards; the status of an assessment that the
   tracker follows is live. A
   malformed row is left out and the page says so; a malformed answer is an error, never an empty
@@ -163,7 +168,8 @@ nothing, and there is one poller per assessment.
   everything; an answer that is still on its way changes nothing, and a file still being checked is not
   sent. A 404 or 410 removes the entry.
 - Entries carry their migration option (`OptionId`), so another option can use the tracker: pass its
-  ID to `submit`, `watch` and the panel. The list does not name the option yet: `adopt` assumes On-Prem.
+  ID to `submit`, `watch` and the panel. The list says the kind of each assessment. Until it, or the result, has,
+  the menu marks no option on an assessment's page (`knownOption`), and its links and a deletion lead to the overview.
 
 ## Sign-in (CLAUDE.md rule 1)
 

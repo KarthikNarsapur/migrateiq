@@ -499,7 +499,8 @@ describe("how it ends", () => {
     press("Delete assessment");
     press("Yes, delete");
     await pass();
-    expect(window.location.pathname).toBe("/on-prem/new");
+    expect(window.location.pathname).toBe("/on-prem/history");
+    await go({ name: "overview" });
     expect(panel()).toBe("");
     log = [];
     await pass(HOUR);

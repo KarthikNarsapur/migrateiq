@@ -27,6 +27,19 @@ not be shown (`CLAUDE.md`, rule 13).
   than it costs now, and a reservation is suggested for as many as ran a whole month at most. The hours are unclear if
   there are two engines, or if the line cost more than the list price: then a dearer one is gone, and the discount of
   the others is not known.
+- **A disk or database that was created after the month gets nothing of the bill**, and one created within it gets at most the
+  part of the month since then (`created_at`, file version 2).
+- A server has no creation date, and `launched_at` changes at every start. If it was last started after the month and all
+  its disks were created after the month, it counts as new and gets nothing. If in truth its disks were replaced, too
+  little is claimed, never too much. An old disk proves nothing: it can be attached to a new server. So it is not used
+  as the age of the server.
+- A disk that existed for at least 80 % of the month (`MIN_BILLED_SHARE`) counts as having a full month, at what the bill
+  has for it. Nothing is scaled up to a full month.
+- A file of version 1 has no dates. If the bill has less than 80 % of the GB-months that the disks of a type need now,
+  some are new or have grown, and nobody knows which. So when one disk has grown a lot, all disks of its type in the
+  Region go to the list price.
+- Below 80 % in either way (`AwsCosts.disks_new`) the bill does not say what a disk costs a month. Its suggestions then use the list
+  price, have the note `LIST_PRICE`, and are options outside the total, because today's total does not have that cost.
 - No share is above its list price, because a dearer engine or operating system that is gone may be in the same line.
 - What is left is **unmatched**, with a reason: another service, an unknown usage type, a commitment fee, no resource
   (deleted, stopped or restarted), or cannot be split. Resources and unmatched parts add up to the bill exactly.
@@ -41,7 +54,7 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
 - When all CPU data of a server are from after a later start, it may be new. From a full week on it counts as always on.
   Before that nobody can tell.
 - Otherwise it is the hours with CPU data, of the last 336: AWS has a value for each hour in which a machine runs, so 140
-  are 300 of 720. Without CPU data nobody can tell. Databases have no start date, so this is the only rule for them.
+  are 300 of 720. Without CPU data nobody can tell. Databases have no date of the last start, so this is the only rule for them.
 
 `None` means "not priced" or "not in the bill", never zero. Credits have their own field and are never taken off.
 
@@ -109,7 +122,7 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
   else the list price.
 - A server that gets smaller or cheaper can also set a part of a plan free. Nothing is claimed for that part.
 - AWS rounds plan prices, so they differ a little between the sizes of a family. A commitment can move to another size, or
-  to a suggested type. Such a family counts at its worst size, and less is claimed by what an existing plan can pay for
+  to a suggested type, also to a server that is not in the bill. Such a family counts at its worst size, and less is claimed by what an existing plan can pay for
   more. The same is done with an existing plan that is up to 2 % unused.
 - **The bill does not say in which hours a commitment was used.** It may cover an always-on server only at night, when
   the office servers are off, and then a new plan is not used by day. So an always-on server counts for a new plan only if:
@@ -153,6 +166,7 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
 | `SAME_DISCOUNT` | With a bill | A new type is taken to get today's discount |
 | `PLAN_NEARLY_USED` | A plan is up to 2 % unused | It counts as used up |
 | `UNBILLED_SERVERS` | A server started after the month has no cost in the bill | Its cost and savings are not in the figures |
+| `NEW_STORAGE` | A disk or database existed for less than 80 % of the month, or the bill has far too little for the disks there now | The total does not have their full cost |
 | `HOURS_SHARED` | Several servers of a type, some part-time | The hours, or those that a commitment covered, are split in proportion |
 
 ## Constants
@@ -167,6 +181,7 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
 | `COMMITMENT_SHARE` | 80 % | A commitment cannot be undone. This leaves room for the options and later changes. For databases, one in five is left out, rounded down |
 | `MIN_GENERATION` | 5 | AWS still calls `m4` and `t2` current, so its flag is not enough. Both must agree |
 | `MIN_BUCKET_BYTES`, `MIN_OBJECT_BYTES` | 100 GiB, 128 KiB | Standard-IA bills at least 128 KiB for each object |
+| `MIN_BILLED_SHARE` | 80 % | For the part of the month a disk or database existed, and for the GB-months of a disk type. Down to it, the cost is at most about a fifth too low |
 | `NEARLY` | 98 % | Differences below 2 % between two sources are rounding |
 
 A burstable type (`t3`) is suggested only for a server that is burstable already, and only if its average CPU use stays
@@ -205,8 +220,8 @@ started again after it. Commitments can be bought after it too. It also runs wit
 - A Savings Plan of which up to 2 % is unused counts as used up for changes of servers. The error is at most that 2 %.
 - An existing commitment that moves to another size or type with a slightly different plan price. In 30,000 random
   accounts of the test with servers that always run, 3 were too high, by at most 0.24 USD a month.
-- A resource that replaced a deleted one of the same kind is taken for the old one. Databases and disks have no start
-  date. The new one can run at other hours, or use a commitment that then no longer pays for another server. A second
+- A resource that replaced a deleted one of the same kind is taken for the old one, unless the file has dates
+  that show it is new. The new one can run at other hours, or use a commitment that then no longer pays for another server. A second
   simulator has random plan prices and two Regions. In 25,000 of its accounts with deleted and new servers, 2 new plans
   were too high for this reason, by 40 and 308 USD a month. In 94,000 without them, also with one discount of 30 to 40 %,
   none was too high by more than 1 USD or 1 % of the saving.
@@ -216,7 +231,7 @@ started again after it. Commitments can be bought after it too. It also runs wit
 
 ## To check with a real account
 
-No real Cost Explorer file has been seen yet. Until then a wrong name makes a cost unmatched, not wrong.
+The names for On-Demand server hours, `gp3` and S3 Standard storage have been checked with a real file. For the rest, a wrong name makes a cost unmatched, not wrong.
 
 1. The service names, usage types and Region prefixes in the tables of `aws_costs.py`.
 2. The purchase types (`On Demand Instances`, `Savings Plans`, `Spot Instances`, `... Reserved Instances`), and that the

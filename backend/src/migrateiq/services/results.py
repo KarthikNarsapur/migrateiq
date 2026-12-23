@@ -32,14 +32,14 @@ from migrateiq.common.tenancy import (
     VIOLATION_EVENT,
     TenantRepository,
 )
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, COST_EXPLORER_SOURCE
 from migrateiq.core.tco import suppress_unavailable_savings_plan
 from migrateiq.services.aws_advice import OLDER_RESULT, no_advice
 from migrateiq.services.models import (
     ADVICE_SOURCE,
-    COST_EXPLORER_SOURCE,
     KIND_AWS_ACCOUNT,
     MAX_RESULT_BYTES,
+    REPORT_KEY_ATTRIBUTES,
     AssessmentStatus,
     assessment_sk,
     has_prefix,
@@ -75,7 +75,7 @@ def _presentable_aws_account(flag: object, source: object) -> bool:
     return flag is True and source == COST_EXPLORER_SOURCE
 
 
-def _aws_account_outcome(assessment_id: str, document: dict[str, Any]) -> Outcome:
+def _aws_account_outcome(assessment_id: str, document: dict[str, Any], *, reports: bool) -> Outcome:
     if document.get("kind") != KIND_AWS_ACCOUNT or not _presentable_aws_account(
         document.get("customer_presentable"), document.get("pricing_source")
     ):
@@ -85,6 +85,8 @@ def _aws_account_outcome(assessment_id: str, document: dict[str, Any]) -> Outcom
         raise InternalError("result_corrupt")
     # A result stored before savings existed has none of the four fields.
     account = no_advice(OLDER_RESULT, None) | account
+    if account["move"]:  # one stored before this field existed has no code to give
+        account["move"] = {"estimate_unavailable": None} | account["move"]
     if (account["savings"] or account["move"]) and (
         document.get(ADVICE_SOURCE) != AWS_PRICE_LIST_SOURCE
     ):
@@ -95,6 +97,7 @@ def _aws_account_outcome(assessment_id: str, document: dict[str, Any]) -> Outcom
             "status": "COMPLETED",
             "assessment_id": assessment_id,
             "kind": KIND_AWS_ACCOUNT,
+            "reports": reports,
             "aws": account,
         },
     )
@@ -165,7 +168,8 @@ def get_assessment(
     if not isinstance(document, dict) or document.get("assessment_id") != assessment_id:
         raise InternalError("result_mismatch")
     if aws_account:
-        return _aws_account_outcome(assessment_id, document)
+        reports = all(item.get(name) for name in REPORT_KEY_ATTRIBUTES.values())
+        return _aws_account_outcome(assessment_id, document, reports=reports)
     tco = document.get("tco")
     servers = document.get("servers")
     if not isinstance(tco, dict) or not isinstance(servers, list):

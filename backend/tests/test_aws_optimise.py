@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -642,6 +642,7 @@ def test_the_codes_that_the_api_shows() -> None:
         "instead_of_1_year",
         "a_new_server_may_use_the_plan",
         "a_server_with_a_commitment_may_use_the_plan",
+        "at_list_price_because_the_bill_has_no_full_month",
     ]
 
 
@@ -746,6 +747,43 @@ def test_an_unattached_volume_has_one_suggestion() -> None:
     cost = bill(line("EBS:VolumeUsage.gp2", "10", 100, OTHER))
     [found] = optimise(cost, disks=(disk(state="available", attached_to=()),)).suggestions
     assert (found.kind, found.saving, found.new) == (Kind.UNATTACHED, D(10), D(0))
+
+
+def test_a_disk_without_a_full_month_in_the_bill_is_an_option_at_list_price() -> None:
+    cost = bill(line("EBS:VolumeUsage.gp2", "9", 200, OTHER))  # less than half of the list price
+    late = TODAY - timedelta(days=3)
+    stopped = server(state="stopped", cpu=None)
+    result = optimise(
+        cost,
+        servers=(stopped,),
+        disks=(
+            disk(1, created_at=BEFORE),
+            disk(2, created_at=late),
+            disk(3, created_at=late, state="available", attached_to=()),
+        ),
+    )
+    [spare] = pick(result, Kind.UNATTACHED)
+    [kept] = pick(result, Kind.STOPPED)
+    old, new = sorted(pick(result, Kind.GP3), key=lambda one: one.resource.id or "")
+    assert (spare.today, spare.in_total, spare.notes) == (
+        D(10),
+        False,
+        (SuggestionNote.LIST_PRICE,),
+    )
+    assert (new.today, new.in_total, new.notes) == (D(10), False, (SuggestionNote.LIST_PRICE,))
+    assert (old.today, old.in_total, old.notes) == (D("4.50"), True, ())
+    # One of its two disks is at list price.
+    assert (kept.today, kept.notes) == (D("14.50"), (SuggestionNote.LIST_PRICE,))
+    assert result.saving == old.saving
+
+
+def test_a_disk_made_just_after_the_month_began_keeps_its_real_cost() -> None:
+    cost = bill(line("EBS:VolumeUsage.gp2", "69.998", "999.977", OTHER))
+    made = datetime(2026, 11, 1, 0, 1, tzinfo=UTC)
+    result = optimise(cost, disks=(disk(size=1000, created_at=made),))
+    [found] = pick(result, Kind.GP3)
+    assert (found.today, found.in_total, found.notes) == (D("69.99"), True, ())
+    assert result.saving == found.saving > 0
 
 
 def test_a_volume_that_is_going_away_has_none() -> None:
@@ -883,6 +921,7 @@ def random_estate(seed: int) -> AwsInventory:
             throughput_mibps=pick_one.choice((None, 125, 300)),
             state=pick_one.choice(("available", "in-use")),
             attached_to=pick_one.choice(((), (servers[number % 39].id,))),
+            created_at=(None, BEFORE, AFTER, BEFORE.replace(month=11, day=16))[number % 4],
         )
         for number in range(1, 60)
     )

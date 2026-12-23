@@ -30,7 +30,11 @@ calls it, and `docs/aws-assessment-api.md` has the result. Why it exists: `docs/
   same discounts at the target. If a server or database commitment stays behind, or was not read, the estimate carries a
   note, and a page must show the two together.
 - There is no estimate when too little has both prices, when something without a price has no known size, or when the
-  real cost is far from the list prices of the same things. The reason is given.
+  real cost is far from the list prices of the same things. The reason is given. When all servers are stopped, that is the
+  reason (`STOPPED`): they have a price of zero on both sides, and no ratio.
+- **The estimate for the whole move** adds up the services that have one. It is given only if these carry at least
+  `MIN_PRICED_SHARE` of the real cost of all services compared. Otherwise there is a reason (`no_estimate`), because the
+  sum of a few small services would look like the cost of the move.
 - Only usage that we price is carried over: server hours, disk size and performance, database hours and storage, and
   S3 storage. All other cost, also inside EC2, RDS and S3, is listed as not analysed.
 - Real cost + not analysed + Regions that stay = the total of the bill. Nothing is dropped.
@@ -73,7 +77,7 @@ calls it, and `docs/aws-assessment-api.md` has the result. Why it exists: `docs/
 |---|---|---|
 | `HOURS_PER_MONTH` | 730 | Shared with the migration assessment |
 | `DAYS_PER_MONTH` | 730 / 24 = 30.42 | The same month, for running both sides |
-| `MIN_PRICED_SHARE` | 0.8 | The rest is taken to follow the same ratio. If that is wrong by a quarter for the missing fifth, the estimate is wrong by 5%. It is the smallest of the shares by vCPU, by GB and by list price |
+| `MIN_PRICED_SHARE` | 0.8 | The rest is taken to follow the same ratio. If that is wrong by a quarter for the missing fifth, the estimate is wrong by 5%. It is the smallest of the shares by vCPU, by GB and by list price. Also the share of the real cost that needs an estimate, for the whole move |
 | `MAX_REAL_TO_LIST` | 1 / 0.8 = 1.25 | Above it, more than a fifth of the real cost comes from something else, such as servers that are gone |
 | `MIN_REAL_TO_LIST` | 0.2 | Below it, no discount explains the difference (AWS's largest Savings Plan discount is 72%): most did not run last month |
 | `COMMITMENT_DISCOUNT` | 0.5 | What a commitment takes off the list price, for the note about an unknown discount. Often near 30% for one year and 50% for three |

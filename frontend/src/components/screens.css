@@ -781,6 +781,13 @@
   min-width: 0;
 }
 
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--mq-touch-target);
+  font-size: var(--mq-font-size-sm);
+}
+
 .page-head code {
   overflow-wrap: anywhere;
 }
@@ -1063,8 +1070,9 @@
   overflow-x: auto;
 }
 
+/* Wide enough for the ID of a server or disk in two lines at most. */
 .app-shell .stack-table tbody th {
-  min-width: 8rem;
+  min-width: 11rem;
   overflow-wrap: anywhere;
 }
 

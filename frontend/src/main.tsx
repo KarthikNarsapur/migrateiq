@@ -3,8 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App";
 import { loadAppConfig } from "./startup";
-import { finishRedirect } from "./auth/callback";
-import { completeSignIn } from "./auth/oauth";
+import { openSession } from "./auth/callback";
 import { CALLBACK_PATH } from "./router";
 
 async function boot(root: HTMLElement): Promise<void> {
@@ -16,18 +15,12 @@ async function boot(root: HTMLElement): Promise<void> {
   const config = await loadAppConfig(root, import.meta.env, window.location.origin);
   if (config === null) return;
 
-  const signInError =
-    callbackHref === null
-      ? null
-      : await finishRedirect(config, {
-          href: callbackHref,
-          replaceUrl: (path) => window.history.replaceState(null, "", path),
-          complete: completeSignIn,
-        });
+  const { leaving, error } = await openSession(config, callbackHref, window.location.pathname);
+  if (leaving) return;
 
   createRoot(root).render(
     <StrictMode>
-      <App config={config} signInError={signInError} />
+      <App config={config} signInError={error} />
     </StrictMode>,
   );
 }

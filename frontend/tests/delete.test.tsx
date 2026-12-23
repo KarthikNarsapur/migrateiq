@@ -10,7 +10,6 @@ import { testConfig } from "./helpers";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
-const UPLOAD = "/on-prem/new";
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 
@@ -116,19 +115,18 @@ describe("Delete on the assessment screen", () => {
     expect(deleteCalls(fetchMock)).toHaveLength(0);
   });
 
-  it("deletes after confirmation and goes back to the upload screen", async () => {
+  it("deletes after confirmation and goes to the overview when its kind is not known", async () => {
     signIn();
     const fetchMock = mockApi(() => json({ assessment_id: ID, deleted: true }));
     const view = await renderAssessment();
 
     act(() => button(view, "Delete assessment").click());
     act(() => button(view, "Yes, delete").click());
-    await settle(() => window.location.pathname === UPLOAD);
+    await settle(() => window.location.pathname === "/");
 
     expect(deleteCalls(fetchMock)).toHaveLength(1);
-    expect(window.location.pathname).toBe(UPLOAD);
-    await settle(() => view.querySelector("input[type=file]") !== null);
-    expect(view.querySelector("input[type=file]")).not.toBeNull();
+    expect(window.location.pathname).toBe("/");
+    expect(view.querySelector("h1")?.textContent).toBe("On-Prem to AWS");
   });
 
   it("moves the focus to Cancel when the confirm step opens", async () => {

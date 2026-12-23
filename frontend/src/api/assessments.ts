@@ -304,7 +304,7 @@ function parseBlocks(body: Record<string, unknown>): Partial<AssessmentResult> {
 
 function parseResult(body: Record<string, unknown>): AssessmentResult | AwsAccount | null {
   if (body.kind !== undefined) {
-    const account = body.kind === "aws_account" ? parseAwsAccount(body.aws) : null;
+    const account = body.kind === "aws_account" ? parseAwsAccount(body.aws, body.reports) : null;
     if (account === null) throw new UnexpectedResponseError("result");
     return account;
   }

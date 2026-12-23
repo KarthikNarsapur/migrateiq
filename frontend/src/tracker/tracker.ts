@@ -129,6 +129,12 @@ interface Entry {
 /** An address does not say what its assessment is. The list says it, together with the file name. */
 export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !== null;
 
+/** The option of an assessment, once the list or its result has said it. */
+export const knownOption = (view: TrackedAssessment | undefined): OptionId | null =>
+  view !== undefined && (kindKnown(view) || (view.state?.status === "COMPLETED" && view.state.result !== null))
+    ? view.option
+    : null;
+
 const EMPTY: TrackerSnapshot = { assessments: [], notices: [], failedUploads: new Set() };
 
 export class AssessmentTracker {
@@ -137,6 +143,8 @@ export class AssessmentTracker {
   private snapshot: TrackerSnapshot = EMPTY;
   /** The assessments whose page is shown. A count: a page can be mounted before the last one is gone. */
   private readonly watching = new Map<string, number>();
+  /** Deleted in this session: a list that was already on its way can still have them. */
+  private readonly forgotten = new Set<string>();
   /** What the lists said each assessment is, also of those that are not followed. */
   private readonly listed = new Map<string, Pick<TrackedAssessment, "option" | "fileName">>();
   private readonly listeners = new Set<() => void>();
@@ -193,6 +201,7 @@ export class AssessmentTracker {
     this.resumeTimer = null;
     this.watching.clear();
     this.listed.clear();
+    this.forgotten.clear();
     this.first = null;
     this.publish();
   }
@@ -346,6 +355,7 @@ export class AssessmentTracker {
 
   /** The assessment was deleted. */
   forget(assessmentId: string): void {
+    this.forgotten.add(assessmentId);
     const entry = this.find(assessmentId);
     if (entry !== undefined) this.remove(entry);
   }
@@ -376,8 +386,9 @@ export class AssessmentTracker {
   private async list(signal: AbortSignal): Promise<History> {
     const session = this.session.signal;
     const history = await listAssessments(this.config, signal);
-    if (!session.aborted && !signal.aborted) this.adopt(history.rows);
-    return history;
+    const rows = history.rows.filter((row) => !this.forgotten.has(row.assessmentId));
+    if (!session.aborted && !signal.aborted) this.adopt(rows);
+    return { ...history, rows };
   }
 
   /** Take up what the list says is unfinished and recent. What is already known here is newer. */

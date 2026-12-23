@@ -47,12 +47,14 @@ from migrateiq.core.aws_move import (
     MoveChoices,
     MoveItem,
     MovePlan,
+    NoEstimate,
     Note,
     Reason,
     Service,
     ServiceTotal,
     TiedTo,
     TransferStatus,
+    no_estimate,
     plan_move,
 )
 from migrateiq.core.price_snapshot import SCHEMA_VERSION, seal
@@ -1023,7 +1025,15 @@ def test_what_is_billed_apart_does_not_lower_the_share() -> None:
             EstimateGap.NO_REAL_COST,
         ),
         ({"cost": BILL}, EstimateGap.NOTHING_TO_COMPARE),
-        ({"servers": (server(state="stopped"),), "cost": BILL}, EstimateGap.NOTHING_TO_COMPARE),
+        ({"servers": (server(state="stopped"),), "cost": BILL}, EstimateGap.STOPPED),
+        (
+            {"servers": (server(state="stopped"), server(2, lifecycle="spot")), "cost": BILL},
+            EstimateGap.NOTHING_TO_COMPARE,
+        ),
+        (
+            {"servers": (server(state="shutting-down"),), "cost": BILL},
+            EstimateGap.NOTHING_TO_COMPARE,
+        ),
         (
             {
                 "servers": (server(),),
@@ -1037,6 +1047,29 @@ def test_what_is_billed_apart_does_not_lower_the_share() -> None:
 def test_no_estimate_without_a_sound_base(parts: dict[str, Any], gap: EstimateGap) -> None:
     row = total(move(**parts), Service.SERVERS)
     assert (row.estimated_target, row.estimate_gap) == (None, gap)
+
+
+@pytest.mark.parametrize(
+    ("servers", "disks", "reason"),
+    [
+        ("80", "20", None),  # exactly the share that is needed
+        ("79", "21", NoEstimate.SHARE_TOO_SMALL),
+        ("80", "-20", None),  # a line below zero does not count
+        ("0", "0", NoEstimate.NO_REAL_COST),
+        ("0", "20", NoEstimate.SHARE_TOO_SMALL),
+    ],
+)
+def test_the_whole_move_needs_an_estimate_for_most_of_the_real_cost(
+    servers: str, disks: str, reason: NoEstimate | None
+) -> None:
+    """The bill has disks that are gone, so they have no estimate."""
+    cost = bill(
+        line(COMPUTE, "APS3-BoxUsage:m5.large", servers),
+        line(EC2_OTHER, "APS3-EBS:VolumeUsage.gp2", disks),
+    )
+    plan = move(servers=(server(),), cost=cost)
+    assert no_estimate(plan) is reason
+    assert no_estimate(move(servers=(server(),))) is NoEstimate.NO_BILL
 
 
 def test_a_bucket_without_its_region_stops_the_estimate_for_buckets() -> None:

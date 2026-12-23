@@ -40,6 +40,7 @@ from migrateiq.core.aws_costs import AwsCosts, Basis, Limit, Reason, compute_cos
 from migrateiq.core.aws_inventory import (
     Adjustment,
     Cost,
+    Disk,
     RegionStatus,
 )
 from migrateiq.core.service_prices import (
@@ -304,6 +305,86 @@ def test_gp3_extras_go_to_the_disk_that_has_them() -> None:
     plain = disk(1, "gp3", iops=3000, throughput_mibps=125)
     fast = disk(2, "gp3", iops=4000, throughput_mibps=253)
     assert costs(cost, disks=(plain, fast)).disks == (D(8), D("18.12"))
+
+
+MIDDLE = datetime(2026, 11, 16, tzinfo=UTC)
+
+
+def test_a_disk_gets_only_the_part_of_the_month_since_it_was_made() -> None:
+    cost = bill(line("EBS:VolumeUsage.gp2", "30", 300, OTHER))
+    old, new, later = (
+        disk(n, created_at=at)
+        for n, at in enumerate((BEFORE, MIDDLE, datetime(2026, 12, 1, tzinfo=UTC)))
+    )
+    result = costs(cost, disks=(old, new, later))
+    assert result.disks == (D(10), D(5), None)
+    assert result.disks_new == (False, True, True)
+    assert Limit.NEW_STORAGE in result.limits
+    assert [(u.reason, u.amount) for u in result.unmatched] == [(Reason.NO_RESOURCE, D(15))]
+    assert Limit.NEW_STORAGE not in costs(cost, disks=(old,)).limits
+    # Without a bill there is no month to compare with.
+    listed = costs(disks=(later,))
+    assert (listed.disks, listed.disks_new) == ((D(10),), (False,))
+
+
+@pytest.mark.parametrize(
+    ("created", "new"),
+    [
+        (datetime(2026, 11, 1, 0, 1, tzinfo=UTC), False),
+        (datetime(2026, 11, 7, tzinfo=UTC), False),  # exactly 80 % of the month
+        (datetime(2026, 11, 7, 1, tzinfo=UTC), True),
+    ],
+)
+def test_most_of_the_month_counts_as_a_full_month(created: datetime, new: bool) -> None:
+    share = (datetime(2026, 12, 1, tzinfo=UTC) - created) / timedelta(days=30)
+    usage = D(str(share)) * 1000
+    cost = bill(
+        line("EBS:VolumeUsage.gp2", usage * D("0.07"), usage, OTHER),
+        line("InstanceUsage:db.m5.xlarge", "288", 720, RDS),
+    )
+    only_disk = costs(cost, disks=(disk(size=1000, created_at=created),))
+    assert only_disk.disks[0] == pytest.approx(usage * D("0.07"))  # as billed, not scaled up
+    assert only_disk.disks_new == (new,)
+    only_database = costs(cost, databases=(database(created_at=created),))
+    for result in (only_disk, only_database):
+        assert (Limit.NEW_STORAGE in result.limits) is new
+
+
+@pytest.mark.parametrize(("billed", "new"), [(160, False), (159, True)])
+def test_a_bill_with_far_too_little_of_a_disk_type_is_not_todays_cost(
+    billed: int, new: bool
+) -> None:
+    """A file without dates. One disk may be new, or have grown: nobody knows which."""
+    cost = bill(line("EBS:VolumeUsage.gp2", D(billed) / 10, billed, OTHER))
+    assert costs(cost, disks=(disk(1), disk(2))).disks_new == (new, new)
+
+
+def test_a_database_gets_only_the_part_of_the_month_since_it_was_made() -> None:
+    cost = bill(line("InstanceUsage:db.m5.xlarge", "576", 1440, RDS))
+    late = datetime(2026, 12, 2, tzinfo=UTC)
+    result = costs(
+        cost,
+        databases=(database(), database("b", created_at=MIDDLE), database("c", created_at=late)),
+    )
+    old, new, later = (one.compute for one in result.databases)
+    assert later is None
+    assert (old.hours, new.hours, new.total) == (D(720), D(360), D(144))
+    assert old.steady and new.steady  # it never stopped since then
+    assert Limit.NEW_STORAGE in result.limits
+
+
+def test_a_server_whose_disks_are_all_newer_than_the_month_was_not_in_it() -> None:
+    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "144", 720))
+    one = server(1, launched_at=AFTER)
+
+    def total(*disks: Disk) -> Decimal | None:
+        [found] = costs(cost, servers=(one,), disks=disks).servers
+        return found and found.total
+
+    assert total(disk(1, created_at=AFTER)) is None
+    assert total(disk(1, created_at=AFTER), disk(2, created_at=BEFORE)) == D(144)
+    assert total(disk(1, created_at=AFTER), disk(2)) == D(144)  # one without a date
+    assert total() == D(144)
 
 
 def test_databases_of_different_engines_share_by_list_price() -> None:

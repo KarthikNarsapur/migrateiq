@@ -100,6 +100,8 @@ export interface Move {
   readonly pricesAsOf: string;
   readonly listToday: Money;
   readonly listTarget: Money;
+  /** A code. Null when there is an estimate, or when the reason is not given. */
+  readonly estimateUnavailable: string | null;
   readonly estimate: {
     readonly today: Money;
     readonly target: Money;
@@ -291,6 +293,8 @@ function parseMove(value: unknown): Move {
     pricesAsOf: date(move.prices_as_of),
     listToday: cost(move.list_today),
     listTarget: cost(move.list_target),
+    // A result from before the reason existed does not send it.
+    estimateUnavailable: orNull(move.estimate_unavailable ?? null, code),
     estimate: orNull(move.estimate, (one) => {
       const estimate = record(one);
       return {

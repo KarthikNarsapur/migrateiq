@@ -15,6 +15,15 @@ export function grouped(value: string | number): string {
 /** The cents of an amount with two decimals, as the API sends it. */
 const cents = (amount: string): bigint => BigInt(amount.replace(".", ""));
 
+export const isAboveZero = (amount: string): boolean => cents(amount) > 0n;
+
+/** Whether `part` is at least half of the sum of `all`, exact to the cent. Refunds do not count: they would hide a cost. */
+export function isHalfOrMore(part: readonly string[], all: readonly string[]): boolean {
+  const sum = (amounts: readonly string[]): bigint =>
+    amounts.map(cents).reduce((total, one) => (one > 0n ? total + one : total), 0n);
+  return sum(part) * 2n >= sum(all);
+}
+
 /** `to` compared with `from`, exact to the cent: "USD 19.00 more than today". */
 export function comparedWithToday(from: string, to: string): string {
   const difference = cents(to) - cents(from);

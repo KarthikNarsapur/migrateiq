@@ -49,8 +49,9 @@ MAX_REPORT_SERVERS = MAX_ROWS
 MAX_TEXT_LENGTH = 256
 # Our own explanations (the assumptions) are longer than anything from an inventory.
 MAX_PROSE_LENGTH = 2048
-# A rendered CSV cell. Every field is bounded when it is read; the findings cell joins up to 32.
-MAX_CELL_LENGTH = 4096
+# A rendered CSV cell. Every field is bounded when it is read. The longest cells join up to 32
+# findings, or the 20 resources of a blocker in an AWS account (core/account_report.py).
+MAX_CELL_LENGTH = 8192
 
 # Characters that make a spreadsheet treat a cell as a formula (OWASP CSV injection), and the
 # full-width forms some spreadsheet programs normalise to them.
@@ -651,13 +652,17 @@ def _csv_rows(report: _Report) -> Iterable[Sequence[object]]:
     yield ("Note", DISCLAIMER)
 
 
-def _render_csv(report: _Report) -> bytes:
+def _csv_bytes(rows: Iterable[Sequence[object]]) -> bytes:
     buffer = io.StringIO()
     writer = csv.writer(buffer, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
-    for row in _csv_rows(report):
+    for row in rows:
         writer.writerow([_csv_cell(cell) for cell in row])
     # A byte order mark so that spreadsheet programs read the file as UTF-8.
     return b"\xef\xbb\xbf" + buffer.getvalue().encode("utf-8")
+
+
+def _render_csv(report: _Report) -> bytes:
+    return _csv_bytes(_csv_rows(report))
 
 
 # ---------------------------------------------------------------------------
@@ -792,6 +797,7 @@ _TABLE = (
     _Column("1-yr SP/mo", 47, True),
 )
 _CELL_PADDING = 3
+MAX_LINES_BELOW = 24
 
 
 class _Pages:
@@ -821,10 +827,9 @@ class _Pages:
             f"BT /{font} {size:g} Tf {x:.2f} {self.y - down:.2f} Td {_pdf_literal(data)} Tj ET"
         )
 
-    def shade(self, height: float) -> None:
-        top = self.y + height - 3
+    def shade(self, height: float, up: float = -3) -> None:
         self.pages[-1].append(
-            f"0.9 g {MARGIN} {top - height:.2f} {_CONTENT_WIDTH} {height:.2f} re f 0 g"
+            f"0.9 g {MARGIN} {self.y + up:.2f} {_CONTENT_WIDTH} {height:.2f} re f 0 g"
         )
 
     def advance(self, height: float) -> None:
@@ -890,25 +895,40 @@ def _table_header(pages: _Pages, size: float, table: Sequence[_Column] = _TABLE)
     _table_row(pages, [c.title for c in table], size, bold=True, table=table)
 
 
+def _cell_lines(
+    cell: str | tuple[str, ...], column: _Column, size: float, bold: bool
+) -> list[bytes]:
+    """The lines of a cell. Each part of a tuple starts on a line of its own."""
+    room = column.width - 2 * _CELL_PADDING
+    parts = (cell,) if isinstance(cell, str) else cell
+    if column.lines == 1 or bold:
+        return [_fit(part, room, size, bold) for part in parts]
+    return [line for part in parts for line in _wrap(part, room, size, column.lines)]
+
+
 def _table_row(
     pages: _Pages,
-    cells: Sequence[str],
+    cells: Sequence[str | tuple[str, ...]],
     size: float,
     *,
     bold: bool = False,
     table: Sequence[_Column] = _TABLE,
+    below: str | None = None,
 ) -> None:
-    """One row. A row that does not fit starts a new page, with the header again."""
+    """One row. A row that does not fit starts a new page, with the header again. With `below`,
+    the row has a line above it, and that text under its cells over the whole width."""
     step = size + 2
     laid_out = [
-        [_fit(cell, column.width - 2 * _CELL_PADDING, size, bold)]
-        if column.lines == 1 or bold
-        else _wrap(cell, column.width - 2 * _CELL_PADDING, size, column.lines)
-        for column, cell in zip(table, cells, strict=True)
+        _cell_lines(cell, column, size, bold) for column, cell in zip(table, cells, strict=True)
     ]
-    height = size + 5 + (max(len(lines) for lines in laid_out) - 1) * step
+    cell_lines = max(len(lines) for lines in laid_out)
+    room = _CONTENT_WIDTH - 2 * _CELL_PADDING
+    more = _wrap(below, room, size, MAX_LINES_BELOW) if below else []
+    height = size + 5 + (cell_lines + len(more) - 1) * step
     if not bold and pages.ensure(height):
         _table_header(pages, size, table)
+    if below is not None:
+        pages.shade(0.5, size + 1)
     x = float(MARGIN)
     for column, lines in zip(table, laid_out, strict=True):
         for index, data in enumerate(lines):
@@ -917,6 +937,8 @@ def _table_row(
                 left = x + column.width - _CELL_PADDING - _width(data, size, bold)
             pages.text(left, data, size, bold=bold, down=index * step)
         x += column.width
+    for index, data in enumerate(more, start=cell_lines):
+        pages.text(MARGIN + _CELL_PADDING, data, size, down=index * step)
     pages.advance(height)
 
 
@@ -970,6 +992,16 @@ def _unsized(pages: _Pages, servers: Sequence[_Server]) -> None:
         pages.advance(len(lines) * (size + 4))
 
 
+def _with_footers(pages: _Pages, assessment_id: str) -> list[list[str]]:
+    total = len(pages.pages)
+    for number, operations in enumerate(pages.pages, start=1):
+        footer = f"MigrateIQ assessment {assessment_id} - page {number} of {total}"
+        operations.append(
+            f"BT /F1 7 Tf {MARGIN} {MARGIN:.2f} Td {_pdf_literal(_winansi(footer))} Tj ET"
+        )
+    return pages.pages
+
+
 def _layout(report: _Report) -> list[list[str]]:
     pages = _Pages()
     pages.text(
@@ -1020,14 +1052,7 @@ def _layout(report: _Report) -> list[list[str]]:
     if report.tco.get("savings_plan_available") is False:
         _paragraph(pages, f"Savings Plan figures are not available: {SP_UNAVAILABLE_REASON}.")
     _paragraph(pages, DISCLAIMER)
-
-    total = len(pages.pages)
-    for number, operations in enumerate(pages.pages, start=1):
-        footer = f"MigrateIQ assessment {report.assessment_id} - page {number} of {total}"
-        operations.append(
-            f"BT /F1 7 Tf {MARGIN} {MARGIN:.2f} Td {_pdf_literal(_winansi(footer))} Tj ET"
-        )
-    return pages.pages
+    return _with_footers(pages, report.assessment_id)
 
 
 def _assemble(pages: Sequence[Sequence[str]], title: str) -> bytes:

@@ -17,7 +17,7 @@ import { EMPTY_DRAFT, UploadScreen, type UploadDraft } from "./components/Upload
 import { LandingPage } from "./landing/LandingPage";
 import { AppShell } from "./shell/AppShell";
 import { NAV_OPTIONS } from "./shell/navigation";
-import { AssessmentTracker } from "./tracker/tracker";
+import { AssessmentTracker, knownOption } from "./tracker/tracker";
 
 export function App({
   config,
@@ -74,15 +74,21 @@ function SignedInApp({
 
   const assessment =
     route.name === "assessment" ? assessments.find((a) => a.assessmentId === route.assessmentId) : undefined;
-  /** Where another assessment like the one on the page is started. */
-  const start: Route = { name: assessment?.option === "aws-to-aws" ? "aws-to-aws" : "upload" };
+  const assessmentOption = knownOption(assessment);
+  /** Where the assessment on the page is listed, and where another like it is started. The overview while its kind is not known. */
+  const [history, start]: readonly [Route, Route] =
+    assessmentOption === null
+      ? [{ name: "overview" }, { name: "overview" }]
+      : assessmentOption === "aws-to-aws"
+        ? [{ name: "aws-history" }, { name: "aws-to-aws" }]
+        : [{ name: "history" }, { name: "upload" }];
 
   function deleted(id: string): void {
     tracker.forget(id);
     // Only from that assessment's own page, and not once the session has ended.
     const shown = parseRoute(window.location.pathname);
     if (getSession() === null || shown.name !== "assessment" || shown.assessmentId !== id) return;
-    navigate(start, true);
+    navigate(history, true);
   }
 
   const option = NAV_OPTIONS.find(({ overview }) => overview.name === route.name);
@@ -90,7 +96,7 @@ function SignedInApp({
   return (
     <AppShell
       route={route}
-      assessmentOption={assessment?.option ?? "on-prem-to-aws"}
+      assessmentOption={assessmentOption}
       email={email}
       onSignOut={() => signOut(config)}
       running={assessments.filter((a) => a.running).map((a) => a.option)}
@@ -104,6 +110,7 @@ function SignedInApp({
           assessmentId={route.assessmentId}
           tracker={tracker}
           assessment={assessment}
+          back={history}
           onNew={() => navigate(start)}
           onDeleted={() => deleted(route.assessmentId)}
         />
@@ -120,12 +127,14 @@ function SignedInApp({
             open(id);
           }}
         />
-      ) : route.name === "history" ? (
+      ) : route.name === "history" || route.name === "aws-history" ? (
         <HistoryScreen
+          key={route.name}
+          kind={route.name === "history" ? "servers" : "aws_account"}
           tracker={tracker}
           assessments={assessments}
           failedUploads={failedUploads}
-          onNew={() => navigate({ name: "upload" })}
+          onNew={() => navigate({ name: route.name === "history" ? "upload" : "aws-to-aws" })}
         />
       ) : route.name === "overview" ? (
         <OverviewScreen assessments={assessments} onStart={() => navigate({ name: "upload" })} />

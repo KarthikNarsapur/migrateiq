@@ -57,6 +57,8 @@ export interface AwsServer {
 
 export interface AwsAccount extends AwsAdvice {
   readonly kind: "aws_account";
+  /** Whether there are a PDF and a CSV to download. Results from before the reports do not say it. */
+  readonly reports: boolean;
   readonly label: string;
   /** UTC. */
   readonly collectedAt: string;
@@ -94,7 +96,7 @@ function parseCost(value: unknown): AwsCost {
   };
 }
 
-function parse(value: unknown): AwsAccount {
+function parse(value: unknown, reports: unknown): AwsAccount {
   const aws = record(value);
   check(isUtcTimestamp(aws.collected_at));
   const unread = list(aws.unread, MAX_REGIONS, (one) => {
@@ -117,6 +119,7 @@ function parse(value: unknown): AwsAccount {
   check(aws.servers_shown === servers.length && servers.length <= counts.servers);
   return {
     kind: "aws_account",
+    reports: reports === true,
     label: text(aws.label, SHORT_TEXT),
     collectedAt: aws.collected_at,
     unread,
@@ -127,10 +130,10 @@ function parse(value: unknown): AwsAccount {
   };
 }
 
-/** Null when the value breaks the contract. */
-export function parseAwsAccount(value: unknown): AwsAccount | null {
+/** From `aws` and `reports` of the body. Null when the value breaks the contract. */
+export function parseAwsAccount(value: unknown, reports?: unknown): AwsAccount | null {
   try {
-    return parse(value);
+    return parse(value, reports);
   } catch (error) {
     if (error instanceof BadValue) return null;
     throw error;

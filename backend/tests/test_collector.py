@@ -390,6 +390,7 @@ FORMAT = {
             "iops": (int, None),
             "throughput_mibps": (int, None),
             "state": "creating|available|in-use|deleting|deleted|error",
+            "created_at": (TIME, None),
             "attached_to": [r"i-[0-9a-f]+"],
         }
     ],
@@ -409,6 +410,7 @@ FORMAT = {
             "storage_gib": (int, float, None),
             "iops": (int, None),
             "throughput_mibps": (int, None),
+            "created_at": (TIME, None),
             "cpu": (USAGE, None),
         }
     ],
@@ -530,6 +532,11 @@ def test_a_full_run_follows_the_format_field_by_field(estate: SimpleNamespace) -
     assert databases["shop"]["storage_gib"] == 5.0
     assert databases["shop"]["cpu"] is None
 
+    assert data["version"] == 2
+    today = {collect.time_text(NOW)[:10], collect.time_text(datetime.now(UTC))[:10]}
+    dated = data["disks"] + data["databases"]
+    assert {one["created_at"][:10] for one in dated} <= today  # moto made them just now
+
     assert data["buckets"] == [
         {
             "name": "data",
@@ -597,7 +604,7 @@ def test_the_reader_accepts_a_resumed_run(estate: SimpleNamespace) -> None:
 def test_the_checker_itself_refuses_wrong_files() -> None:
     disk = {
         "id": "vol-0123456789abcdef0", "region": "a", "type": "gp3", "size_gib": 1, "iops": None,
-        "throughput_mibps": None, "state": "available", "attached_to": [],
+        "throughput_mibps": None, "state": "available", "created_at": None, "attached_to": [],
     }  # fmt: skip
     rule = FORMAT["disks"]
     assert fits([disk], rule)
@@ -1044,6 +1051,7 @@ def test_databases_are_measured_unless_they_are_stopped(world: World) -> None:
         ]
     }
     assert world.run() == 0
+    assert {one["created_at"] for one in world.data["databases"]} == {None}  # AWS gave no date
     measured = {one["id"] for one in world.data["databases"] if one["cpu"]}
     assert measured == {"available", "backing-up", "storage-optimization"}
 

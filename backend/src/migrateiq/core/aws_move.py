@@ -46,7 +46,8 @@ DAYS_PER_MONTH: Final = HOURS_PER_MONTH / 24
 MAX_BOTH_SIDES_DAYS: Final = 365
 # The real cost of a service is carried over by the ratio of list prices only when at least this
 # share of it has both prices. The rest is taken to follow the same ratio: if that is wrong by a
-# quarter for the missing fifth, the estimate is wrong by 5%.
+# quarter for the missing fifth, the estimate is wrong by 5%. The estimate for the whole move needs
+# the same share of the real cost, for the same reason.
 MIN_PRICED_SHARE: Final = Decimal("0.8")
 # The real cost must also fit the list prices of the same things for a whole month. Above 1 / 0.8,
 # more than a fifth of it comes from something else, such as servers that are gone. Below 0.2, no
@@ -166,9 +167,18 @@ class EstimateGap(StrEnum):
     PART_UNREAD = "part_unread"
     NO_REAL_COST = "no_real_cost"
     NOTHING_TO_COMPARE = "nothing_to_compare"
+    STOPPED = "all_stopped"  # nothing to pay on either side now, so there is no ratio
     SIZE_UNKNOWN = "size_unknown"  # something without a price can be of any size
     SHARE_TOO_SMALL = "share_too_small"
     BILL_FAR_FROM_LIST = "bill_far_from_list"
+
+
+class NoEstimate(StrEnum):
+    """Why there is no estimate for the whole move."""
+
+    NO_BILL = "no_bill"
+    NO_REAL_COST = "no_real_cost"
+    SHARE_TOO_SMALL = "share_too_small"
 
 
 class TransferStatus(StrEnum):
@@ -1148,7 +1158,8 @@ def _service_total(
     elif real <= 0:
         gap = EstimateGap.NO_REAL_COST
     elif not today:
-        gap = EstimateGap.NOTHING_TO_COMPARE
+        stopped = len(both) == len(items) and any(Note.STOPPED in i.notes for i in items)
+        gap = EstimateGap.STOPPED if stopped else EstimateGap.NOTHING_TO_COMPARE
     elif any(i.unknown for i in items):
         gap = EstimateGap.SIZE_UNKNOWN
     elif share is None or share < MIN_PRICED_SHARE:
@@ -1171,6 +1182,18 @@ def _service_total(
         priced_share=None if share is None else share.quantize(_SHARE, rounding=ROUND_HALF_UP),
         estimate_gap=gap,
     )
+
+
+def no_estimate(plan: MovePlan) -> NoEstimate | None:
+    """None when the services with an estimate carry enough of the real cost to speak for all."""
+    if plan.bill is None:
+        return NoEstimate.NO_BILL
+    costs = [(max(one.real_today or Decimal(0), Decimal(0)), one) for one in plan.services]
+    whole = sum((cost for cost, _ in costs), Decimal(0))
+    if not whole:
+        return NoEstimate.NO_REAL_COST
+    estimated = sum((cost for cost, one in costs if one.estimated_target), Decimal(0))
+    return NoEstimate.SHARE_TOO_SMALL if estimated < whole * MIN_PRICED_SHARE else None
 
 
 def _affected(commitments: Iterable[Commitment], to: MoveChoices) -> tuple[AffectedCommitment, ...]:
