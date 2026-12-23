@@ -1,7 +1,7 @@
 /** How far an assessment is, in the same words on every page. */
 
 import type { AssessmentState } from "../api/assessments";
-import type { TrackedAssessment } from "./tracker";
+import type { OptionId, TrackedAssessment } from "./tracker";
 
 export const STATUS_TEXT: Record<AssessmentState["status"], string> = {
   PENDING: "Waiting for the malware scan to finish…",
@@ -13,9 +13,11 @@ export const STATUS_TEXT: Record<AssessmentState["status"], string> = {
   EXPIRED: "The assessment expired before it finished. Upload the file again to retry.",
 };
 
-export const STAGES = ["Malware scan", "Sizing and pricing", "Results"] as const;
+export function stagesOf(option: OptionId): readonly string[] {
+  return ["Malware scan", option === "aws-to-aws" ? "Reading the inventory" : "Sizing and pricing", "Results"];
+}
 
-/** The index in STAGES of what a running assessment is at; -1 while its file is still uploading. */
+/** The index in stagesOf() of what a running assessment is at; -1 while its file is still uploading. */
 export function stageOf({ phase, state }: TrackedAssessment): number {
   if (phase === "uploading") return -1;
   if (state === null || state.status === "PENDING") return 0;

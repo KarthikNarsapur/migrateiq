@@ -26,7 +26,7 @@ export interface NavOption {
   /** Whose servers it is for, for an option that is not available yet (PlannedScreen.tsx). */
   readonly plannedSource?: string;
   readonly entries: readonly NavEntry[];
-  /** Every route that belongs to this option, its overview included. */
+  /** Every route that belongs to this option, its overview included. An assessment has its own option. */
   readonly routes: ReadonlyArray<Route["name"]>;
 }
 
@@ -45,15 +45,18 @@ export const NAV_OPTIONS: readonly NavOption[] = [
       { label: "New assessment", route: { name: "upload" } },
       { label: "History", route: { name: "history" } },
     ],
-    routes: ["overview", "upload", "history", "assessment"],
+    routes: ["overview", "upload", "history"],
   },
   {
     id: "aws-to-aws",
     label: "AWS to AWS",
     icon: <AwsToAwsIcon />,
     overview: { name: "aws-to-aws" },
-    plannedSource: "existing AWS",
-    entries: COMING_SOON,
+    // One list for both, so one page.
+    entries: [
+      { label: "New assessment", route: { name: "aws-to-aws" } },
+      { label: "History", route: { name: "history" } },
+    ],
     routes: ["aws-to-aws"],
   },
   {

@@ -10,10 +10,13 @@ import { useState, type MouseEvent } from "react";
 import { ChevronIcon } from "../landing/icons";
 import { navigate, pathFor, type Route } from "../router";
 import { isPlainClick } from "./plainClick";
+import type { OptionId } from "../tracker/tracker";
 import { NAV_OPTIONS, type NavOption } from "./navigation";
 
 export interface MainNavProps {
   readonly route: Route;
+  /** The option of the assessment on the page, if there is one. */
+  readonly assessmentOption: OptionId;
   /** The sidebar is narrowed to icons: the lists do not fit and stay closed. */
   readonly rail: boolean;
   /** The options with an assessment that runs: labelled on every page, open or closed. */
@@ -24,19 +27,20 @@ export interface MainNavProps {
   readonly onFollow: () => void;
 }
 
-/** The options that hold this route. */
-function holding(route: Route): readonly string[] {
-  return NAV_OPTIONS.filter((option) => option.routes.includes(route.name)).map((option) => option.id);
+/** Whether the option holds this route. Assessments share one route. */
+function holds(option: NavOption, route: Route, assessmentOption: OptionId): boolean {
+  return route.name === "assessment" ? option.id === assessmentOption : option.routes.includes(route.name);
 }
 
-export function MainNav({ route, rail, running, onWiden, onFollow }: MainNavProps) {
+export function MainNav({ route, assessmentOption, rail, running, onWiden, onFollow }: MainNavProps) {
   const path = pathFor(route);
-  const [opened, setOpened] = useState<readonly string[]>(() => holding(route));
+  const holding = NAV_OPTIONS.filter((option) => holds(option, route, assessmentOption)).map(({ id }) => id);
+  const [opened, setOpened] = useState<readonly string[]>(holding);
   // Another page was opened, from anywhere: show where it is in the menu.
   const [shownPath, setShownPath] = useState(path);
   if (shownPath !== path) {
     setShownPath(path);
-    setOpened([...new Set([...opened, ...holding(route)])]);
+    setOpened([...new Set([...opened, ...holding])]);
   }
 
   function expand(id: string): void {
@@ -63,9 +67,12 @@ export function MainNav({ route, rail, running, onWiden, onFollow }: MainNavProp
         {NAV_OPTIONS.map((option) => {
           const expanded = !rail && opened.includes(option.id);
           const listId = `nav-${option.id}`;
-          const entryIsCurrent = option.entries.some((e) => e.route !== null && pathFor(e.route) === path);
+          const mine = holding.includes(option.id);
+          // A page that two options list is current in the one that holds it.
+          const isCurrent = (to: Route): boolean => mine && pathFor(to) === path;
+          const entryIsCurrent = option.entries.some((e) => e.route !== null && isCurrent(e.route));
           // The option stands in for a page in its area that no visible entry names.
-          const inArea = option.routes.includes(route.name) && !(entryIsCurrent && expanded);
+          const inArea = mine && !(entryIsCurrent && expanded);
           const runs = running.includes(option.id);
           const label = (
             <>
@@ -81,7 +88,7 @@ export function MainNav({ route, rail, running, onWiden, onFollow }: MainNavProp
                 <a
                   href={pathFor(option.overview)}
                   className="app-nav-link"
-                  aria-current={pathFor(option.overview) === path ? "page" : inArea ? "true" : undefined}
+                  aria-current={!inArea ? undefined : pathFor(option.overview) === path ? "page" : "true"}
                   title={title}
                   onClick={(event) => follow(event, option, option.overview)}
                 >
@@ -112,7 +119,7 @@ export function MainNav({ route, rail, running, onWiden, onFollow }: MainNavProp
                       <a
                         href={pathFor(to)}
                         className="app-nav-link"
-                        aria-current={pathFor(to) === path ? "page" : undefined}
+                        aria-current={isCurrent(to) ? "page" : undefined}
                         onClick={(event) => follow(event, option, to)}
                       >
                         {name}

@@ -126,6 +126,9 @@ interface Entry {
   told: boolean;
 }
 
+/** An address does not say what its assessment is. The list says it, together with the file name. */
+export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !== null;
+
 const EMPTY: TrackerSnapshot = { assessments: [], notices: [], failedUploads: new Set() };
 
 export class AssessmentTracker {
@@ -134,6 +137,8 @@ export class AssessmentTracker {
   private snapshot: TrackerSnapshot = EMPTY;
   /** The assessments whose page is shown. A count: a page can be mounted before the last one is gone. */
   private readonly watching = new Map<string, number>();
+  /** What the lists said each assessment is, also of those that are not followed. */
+  private readonly listed = new Map<string, Pick<TrackedAssessment, "option" | "fileName">>();
   private readonly listeners = new Set<() => void>();
   private failedUploads: ReadonlySet<string> = new Set();
   private nextKey = 0;
@@ -187,6 +192,7 @@ export class AssessmentTracker {
     if (this.resumeTimer !== null) clearTimeout(this.resumeTimer);
     this.resumeTimer = null;
     this.watching.clear();
+    this.listed.clear();
     this.first = null;
     this.publish();
   }
@@ -253,7 +259,7 @@ export class AssessmentTracker {
 
   /** An assessment's page is shown: keep its state up to date until the returned function is called. */
   watch(option: OptionId, assessmentId: string): () => void {
-    const entry = this.find(assessmentId) ?? this.add({ option, assessmentId });
+    const entry = this.find(assessmentId) ?? this.add({ option, assessmentId, ...this.listed.get(assessmentId) });
     this.watching.set(assessmentId, (this.watching.get(assessmentId) ?? 0) + 1);
     this.withdraw(assessmentId);
     entry.told = false;
@@ -290,7 +296,7 @@ export class AssessmentTracker {
     else if (entry.view.phase === "polling") this.set(entry, entry.before);
   }
 
-  /** Start an assessment that waits for its cost and Region. */
+  /** Start an assessment that waits for it. */
   start(assessmentId: string, input: StartInput): void {
     const entry = this.find(assessmentId);
     if (entry === undefined || entry.live !== null) return;
@@ -382,8 +388,10 @@ export class AssessmentTracker {
     let resumed = 0;
     for (const row of rows) {
       const { assessmentId, fileName, status } = row;
+      const option: OptionId = row.kind === "aws_account" ? "aws-to-aws" : "on-prem-to-aws";
+      this.listed.set(assessmentId, { option, fileName });
       const known = this.find(assessmentId);
-      if (known !== undefined && known.view.fileName === null) this.set(known, { fileName });
+      if (known !== undefined && !kindKnown(known.view)) this.set(known, { fileName, option });
       if (status !== "PENDING" && status !== "QUEUED") {
         // Ended elsewhere, while nothing was asked here.
         if (known?.view.tracked === true && known.live === null && known.view.final === null && !this.shown(known)) {
@@ -409,8 +417,7 @@ export class AssessmentTracker {
         }
         continue;
       }
-      // The list has only one migration option so far.
-      const entry = this.add({ option: "on-prem-to-aws", assessmentId, fileName, tracked: true, state: { status } });
+      const entry = this.add({ option, assessmentId, fileName, tracked: true, state: { status } });
       added.push(entry);
       taken[status] += 1;
       if (status === "PENDING") {
@@ -455,7 +462,18 @@ export class AssessmentTracker {
     const run = async (): Promise<PollOutcome> => {
       if (delayMs > 0) await this.wait(entry, signal, () => (this.shown(entry) ? 0 : delayMs));
       const input = final === null ? entry.input : null;
-      return pollAssessment(this.config, assessmentId, input, (next) => this.answered(entry, next), signal, deps);
+      const outcome = await pollAssessment(
+        this.config,
+        assessmentId,
+        input,
+        (next) => this.answered(entry, next),
+        signal,
+        deps,
+      );
+      // What it needs depends on its kind, which only the list says. Without the list there is no guess:
+      // this fails like any other question, and can be tried again.
+      if (outcome.kind === "needs_cost" && !kindKnown(entry.view)) await this.history(signal, false);
+      return outcome;
     };
     run().then(
       (outcome) => {
@@ -471,6 +489,7 @@ export class AssessmentTracker {
     // The poller stops right after this one: it asks for the cost and the Region.
     if (state.status === "PENDING" && entry.input === null) return;
     this.heard(entry);
+    if (state.status === "COMPLETED" && state.result?.kind === "aws_account") this.set(entry, { option: "aws-to-aws" });
     const known = entry.view.state;
     const waiting = state.status === "PENDING" || state.status === "QUEUED";
     if (known?.status === state.status && waiting) return;
@@ -485,6 +504,10 @@ export class AssessmentTracker {
       entry.input = null;
       this.set(entry, { phase: "settled", running: false, final: state.status, state: this.shown(entry) ? state : null });
       if (wasRunning) this.tell(entry, state.status === "COMPLETED" ? "complete" : "incomplete");
+    } else if (outcome.kind === "needs_cost" && wasRunning && entry.view.option === "aws-to-aws") {
+      // It was queued and the service put it back. Its file is there and it needs no answers: start it again.
+      entry.input = "aws_account";
+      this.poll(entry);
     } else if (outcome.kind === "needs_cost") {
       this.set(entry, { phase: "needs_cost", running: false, state: { status: "PENDING" } });
       if (entry.view.tracked && entry.expiry === null) this.expireIn(entry, PENDING_MAX_AGE_MS);

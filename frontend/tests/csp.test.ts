@@ -10,12 +10,14 @@
  *    emitted file are checked against that policy: no inline script, no inline style, no
  *    inline event handler, nothing loaded from another origin.
  */
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { build } from "vite";
+import { collectorScript } from "../collector.plugin";
 
 const FRONTEND = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const INFRA = resolve(FRONTEND, "..", "infra");
@@ -118,13 +120,45 @@ describe("built index.html against the CSP", () => {
     if (outDir) rmSync(outDir, { recursive: true, force: true });
   });
 
-  it("emits static files only: index.html and hashed assets", () => {
+  it("emits static files only: index.html, hashed assets and the collector script", () => {
     expect(files).toContain("index.html");
     for (const file of files) {
       // Fonts are the self-hosted Roboto files (@fontsource/roboto), served from 'self'.
-      expect(file).toMatch(/^(index\.html|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
+      expect(file).toMatch(/^(index\.html|assets\/migrateiq_collect\.py|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
     }
     expect(files.some((f) => f.endsWith(".map"))).toBe(false);
+  });
+
+  it("serves the collector script unchanged, at an address and with a checksum that the page shows", () => {
+    const published = readFileSync(join(outDir, "assets", "migrateiq_collect.py"));
+    expect(published.equals(readFileSync(resolve(FRONTEND, "..", "collector", "migrateiq_collect.py")))).toBe(true);
+    const hash = createHash("sha256").update(published).digest("hex");
+    const js = files.filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(outDir, f), "utf8")).join("");
+    expect(js).toContain(hash);
+    expect(js).toContain(`/assets/migrateiq_collect.py?v=${hash.slice(0, 16)}`);
+  });
+
+  it("does not build without the collector script", () => {
+    expect(() => collectorScript(join(outDir, "missing.py"))).toThrow("collector script is missing");
+  });
+
+  it("does not build when the page does not show the script's checksum", async () => {
+    const other = mkdtempSync(join(tmpdir(), "migrateiq-hash-"));
+    try {
+      const wrong = { __COLLECTOR_SHA256__: JSON.stringify("0".repeat(64)) };
+      await expect(
+        build({
+          root: FRONTEND,
+          configFile: join(FRONTEND, "vite.config.ts"),
+          logLevel: "silent",
+          mode: "production",
+          plugins: [{ name: "wrong-checksum", enforce: "post", config: () => ({ define: wrong }) }],
+          build: { outDir: other, emptyOutDir: true },
+        }),
+      ).rejects.toThrow("does not match the checksum");
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 
   it("has no inline script: every script element has a same-origin src", () => {

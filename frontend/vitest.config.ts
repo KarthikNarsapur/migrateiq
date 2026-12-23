@@ -1,8 +1,9 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { collectorScript } from "./collector.plugin";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), collectorScript()],
   test: {
     environment: "jsdom",
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],

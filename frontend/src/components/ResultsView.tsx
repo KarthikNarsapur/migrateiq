@@ -7,7 +7,7 @@ import { ErrorNotice } from "./ErrorNotice";
 import { grouped } from "./format";
 import { NOTE_TEXT, STATUS_TEXT, wordsFor } from "./serverText";
 
-const PAGE_SIZE = 100;
+export const PAGE_SIZE = 100;
 
 function text(value: Value): string {
   if (value === undefined || value === null) return "—";
@@ -24,7 +24,7 @@ function inWords(value: Value, words: Readonly<Record<string, string>>): Value {
   return Array.isArray(value) ? value.map((code: string) => wordsFor(code, words)) : value;
 }
 
-function money(value: Value, currency: string): string {
+export function money(value: Value, currency: string): string {
   if (typeof value !== "string" && typeof value !== "number") return "—";
   return `${currency} ${grouped(value)}`;
 }
@@ -84,7 +84,7 @@ const SUMMARY_ROWS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /** A titled card. The title is a heading, so the page can be scanned by headings. */
-function Panel({
+export function Panel({
   title,
   wide = false,
   children,
@@ -102,10 +102,41 @@ function Panel({
 }
 
 /** A wide table scrolls in its own box, never the page; focusable so the keyboard can scroll it. */
-function TableScroll({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+export function TableScroll({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
     <div className="table-scroll" role="region" aria-label={label} tabIndex={0}>
       {children}
+    </div>
+  );
+}
+
+/** Nothing while there is one page. */
+export function Pager({
+  page,
+  pages,
+  onPage,
+}: {
+  readonly page: number;
+  readonly pages: number;
+  readonly onPage: (page: number) => void;
+}) {
+  if (pages <= 1) return null;
+  return (
+    <div className="actions">
+      <button type="button" className="lp-btn btn-secondary" disabled={page === 0} onClick={() => onPage(page - 1)}>
+        Previous
+      </button>
+      <span className="muted">
+        Page {page + 1} of {pages}
+      </span>
+      <button
+        type="button"
+        className="lp-btn btn-secondary"
+        disabled={page >= pages - 1}
+        onClick={() => onPage(page + 1)}
+      >
+        Next
+      </button>
     </div>
   );
 }
@@ -470,29 +501,7 @@ export function ResultsView({
           <p className="muted">
             Storage is priced on the provisioned size. Storage in use is shown for information only.
           </p>
-          {pages > 1 && (
-            <div className="actions">
-              <button
-                type="button"
-                className="lp-btn btn-secondary"
-                disabled={page === 0}
-                onClick={() => setPage(page - 1)}
-              >
-                Previous
-              </button>
-              <span className="muted">
-                Page {page + 1} of {pages}
-              </span>
-              <button
-                type="button"
-                className="lp-btn btn-secondary"
-                disabled={page >= pages - 1}
-                onClick={() => setPage(page + 1)}
-              >
-                Next
-              </button>
-            </div>
-          )}
+          <Pager page={page} pages={pages} onPage={setPage} />
         </Panel>
 
         {result.assumptions !== undefined && result.assumptions.length > 0 && (
