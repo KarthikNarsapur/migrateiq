@@ -128,9 +128,9 @@ describe("runtime config (/config.json)", () => {
       "utf8",
     );
     const block = outputs.slice(outputs.indexOf('output "frontend_build_env"'));
-    const value = block.slice(block.indexOf("value = {"), block.indexOf("\n  }\n"));
+    const value = block.slice(block.indexOf("value = merge({"), block.indexOf("\n  })\n"));
     const keys = [...value.matchAll(/^\s{4}([A-Za-z]+)\s+=/gm)].map((m) => m[1]);
-    expect([...keys].sort()).toEqual([...RUNTIME_CONFIG_KEYS].sort());
+    expect([...keys].sort()).toEqual([...RUNTIME_CONFIG_KEYS, "accountReaderRoleArn"].sort());
     expect(Object.keys(RUNTIME).sort()).toEqual([...RUNTIME_CONFIG_KEYS].sort());
   });
 });
