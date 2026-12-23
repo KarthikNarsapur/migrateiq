@@ -4,9 +4,10 @@ The snapshots (`price_snapshots/<region>.json`) are produced by `scripts/build_p
 from the public AWS price list, which needs no credentials. This module only reads one: no AWS
 calls, no network, standard library only.
 
-CLAUDE.md rule 13: `SnapshotPricingProvider` is the ONLY class whose `source` is "aws-price-list",
-and the only way to get an instance is `load_snapshot`, which refuses anything that is not
-a well-formed, hash-verified, fresh snapshot carrying that source. The hash is an integrity check
+CLAUDE.md rule 13: `VerifiedSnapshot` is the ONLY class whose `source` is "aws-price-list". Its two
+kinds are `SnapshotPricingProvider` here (`load_snapshot`) and `ServicePrices` in service_prices.py.
+Their loaders are the only way to get an instance, and refuse anything that is not a well-formed,
+hash-verified, fresh snapshot carrying that source. The hash is an integrity check
 (corruption, hand edits, a fixture relabelled by mistake). It is not authentication: whoever can
 commit to the repository can also recompute it, so the snapshot is protected by code review.
 """
@@ -17,7 +18,7 @@ import hashlib
 import hmac
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -56,6 +57,9 @@ _TOP_LEVEL = {
 _CATALOGUE_KEYS = {"region", "currency", "storage_gp3_gb_month", "instance_types"}
 
 _GENERIC = "pricing snapshot is not usable"
+
+
+LOAD_TOKEN: Final = object()
 
 
 class SnapshotRefusedError(PricingDataError):
@@ -117,32 +121,28 @@ def days_until_refusal(generated_at: datetime, now: datetime) -> int:
     return (generated_at + MAX_SNAPSHOT_AGE - now) // timedelta(days=1)
 
 
-class SnapshotPricingProvider:
-    """Prices from a verified snapshot. Construct it only through `load_snapshot`."""
+def assert_fresh(generated_at: datetime, now: datetime | None = None) -> None:
+    """Raise SnapshotRefusedError if older than MAX_SNAPSHOT_AGE or dated in the future."""
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        raise SnapshotRefusedError(_GENERIC)
+    age = current - generated_at
+    if age > MAX_SNAPSHOT_AGE or age < -_CLOCK_SKEW:
+        raise SnapshotRefusedError("pricing snapshot is stale")
 
-    __slots__ = (
-        "_gaps",
-        "_generated_at",
-        "_prices",
-        "_storage",
-        "_types",
-        "price_list_version",
-        "region",
-    )
+
+class VerifiedSnapshot:
+    """What every verified snapshot has in common. Only the loaders can construct one."""
+
+    __slots__ = ("_gaps", "_generated_at", "price_list_version", "region")
 
     def __init__(self, token: object, **fields: Any) -> None:
-        if token is not _LOAD_TOKEN:
-            raise TypeError("use load_snapshot")
+        if token is not LOAD_TOKEN:
+            raise TypeError("use the loader")
         self.region: str = fields["region"]
         self.price_list_version: str = fields["price_list_version"]
         self._generated_at: datetime = fields["generated_at"]
-        self._storage: Decimal = fields["storage"]
-        self._types: tuple[InstanceType, ...] = fields["types"]
-        self._prices: dict[tuple[str, OsFamily], InstancePrice] = fields["prices"]
         self._gaps: tuple[tuple[str, str], ...] = fields["gaps"]
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        raise TypeError("the snapshot provider cannot be subclassed")
 
     @property
     def source(self) -> str:
@@ -171,12 +171,22 @@ class SnapshotPricingProvider:
 
     def assert_fresh(self, now: datetime | None = None) -> None:
         """Raise SnapshotRefusedError if older than MAX_SNAPSHOT_AGE or dated in the future."""
-        current = now or datetime.now(UTC)
-        if current.tzinfo is None:
-            raise SnapshotRefusedError(_GENERIC)
-        age = current - self._generated_at
-        if age > MAX_SNAPSHOT_AGE or age < -_CLOCK_SKEW:
-            raise SnapshotRefusedError("pricing snapshot is stale")
+        assert_fresh(self._generated_at, now)
+
+
+class SnapshotPricingProvider(VerifiedSnapshot):
+    """Prices from a verified snapshot. Construct it only through `load_snapshot`."""
+
+    __slots__ = ("_prices", "_storage", "_types")
+
+    def __init__(self, token: object, **fields: Any) -> None:
+        super().__init__(token, **fields)
+        self._storage: Decimal = fields["storage"]
+        self._types: tuple[InstanceType, ...] = fields["types"]
+        self._prices: dict[tuple[str, OsFamily], InstancePrice] = fields["prices"]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        raise TypeError("the snapshot provider cannot be subclassed")
 
     # -- PricingProvider ----------------------------------------------------
 
@@ -190,17 +200,22 @@ class SnapshotPricingProvider:
         return self._storage
 
 
-_LOAD_TOKEN: Final = object()
-
-
 def parse_snapshot(document: object, *, now: datetime | None = None) -> SnapshotPricingProvider:
     """Verify and parse a snapshot document. Every failure is a SnapshotRefusedError."""
+    return refusing(_parse_snapshot, document, now)
+
+
+def refusing[T](
+    parse: Callable[[object, datetime | None], T], document: object, now: datetime | None
+) -> T:
+    """Call `parse`, turning whatever a malformed document makes it raise into a refusal."""
     try:
-        return _parse_snapshot(document, now)
+        return parse(document, now)
     except SnapshotRefusedError:
         raise
     except (
         PricingDataError,
+        AttributeError,
         TypeError,
         ValueError,
         KeyError,
@@ -210,10 +225,13 @@ def parse_snapshot(document: object, *, now: datetime | None = None) -> Snapshot
         raise SnapshotRefusedError(_GENERIC) from error
 
 
-def _parse_snapshot(document: object, now: datetime | None) -> SnapshotPricingProvider:
+def verify_envelope(
+    document: object, body_keys: set[str], now: datetime | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Check keys, hash, source, version, gaps and age: the document and its parsed envelope."""
     if not isinstance(document, dict):
         raise SnapshotRefusedError(_GENERIC)
-    if set(document) != _TOP_LEVEL | _CATALOGUE_KEYS:
+    if set(document) != _TOP_LEVEL | body_keys:
         raise SnapshotRefusedError(_GENERIC)
 
     # Integrity first, on the raw content, before anything is trusted.
@@ -232,7 +250,12 @@ def _parse_snapshot(document: object, now: datetime | None) -> SnapshotPricingPr
         raise SnapshotRefusedError(_GENERIC)
     generated_at = _parse_timestamp(document["generated_at"])
     gaps = _parse_gaps(document["coverage_gaps"])
+    assert_fresh(generated_at, now)
+    return document, {"price_list_version": version, "generated_at": generated_at, "gaps": gaps}
 
+
+def _parse_snapshot(raw: object, now: datetime | None) -> SnapshotPricingProvider:
+    document, envelope = verify_envelope(raw, _CATALOGUE_KEYS, now)
     catalogue = {key: document[key] for key in _CATALOGUE_KEYS}
     region, storage, types, prices = parse_catalogue(catalogue, optional=set())
     for instance in types:
@@ -244,29 +267,29 @@ def _parse_snapshot(document: object, now: datetime | None) -> SnapshotPricingPr
     if storage <= 0:
         raise SnapshotRefusedError(_GENERIC)
 
-    provider = SnapshotPricingProvider(
-        _LOAD_TOKEN,
+    return SnapshotPricingProvider(
+        LOAD_TOKEN,
         region=region,
-        price_list_version=version,
-        generated_at=generated_at,
         storage=storage,
         types=tuple(types),
         prices=prices,
-        gaps=gaps,
+        **envelope,
     )
-    provider.assert_fresh(now)
-    return provider
 
 
-def load_snapshot(path: Path | str, *, now: datetime | None = None) -> SnapshotPricingProvider:
-    """Read, verify and age-check the snapshot at `path`. Missing or unreadable is a refusal."""
+def read_document(path: Path | str) -> object:
+    """The JSON at `path`, not yet verified. Missing, oversize or unreadable is a refusal."""
     try:
         file = Path(path)
         if file.stat().st_size > _MAX_BYTES:
             raise SnapshotRefusedError(_GENERIC)
-        document = json.loads(file.read_text(encoding="utf-8"))
+        return json.loads(file.read_text(encoding="utf-8"))
     except SnapshotRefusedError:
         raise
     except (OSError, ValueError, RecursionError) as error:
         raise SnapshotRefusedError("pricing snapshot is missing or unreadable") from error
-    return parse_snapshot(document, now=now)
+
+
+def load_snapshot(path: Path | str, *, now: datetime | None = None) -> SnapshotPricingProvider:
+    """Read, verify and age-check the snapshot at `path`. Missing or unreadable is a refusal."""
+    return parse_snapshot(read_document(path), now=now)
