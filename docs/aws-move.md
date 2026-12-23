@@ -57,6 +57,7 @@ page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
   `unknown_sizes`. Read replicas are counted again, because the file does not show them.
 - The transfer is priced from each source Region with its own tiers, as if all of it moves in one month.
 - In the same Region there is no charge for transfer between Regions. Other costs of the copy are named and not priced.
+- What a move can also need and has no price here is in `gaps`, as codes (`NotIncluded`).
 - Running both sides is the target's list price for those days. `not_priced` counts what is left out.
 
 **Commitments**

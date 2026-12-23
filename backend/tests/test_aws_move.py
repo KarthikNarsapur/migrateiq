@@ -35,6 +35,8 @@ from migrateiq.core.aws_move import (
     MAX_REAL_TO_LIST,
     MIN_PRICED_SHARE,
     MIN_REAL_TO_LIST,
+    NOT_PRICED_NEEDS,
+    SAME_REGION_NOT_PRICED,
     AffectedCommitment,
     Blocker,
     BlockerKind,
@@ -1375,7 +1377,21 @@ def test_the_gaps_are_named() -> None:
     assert plan.gaps.buckets_without_region == ("a", "z")
     assert plan.gaps.bill_status == "denied"
     assert plan.bill is None
-    assert plan.gaps.not_priced_needs
+    assert plan.gaps.not_priced_needs == NOT_PRICED_NEEDS
+    assert [str(one) for one in (*NOT_PRICED_NEEDS, *SAME_REGION_NOT_PRICED)] == [
+        "snapshots_and_images",
+        "network_components",
+        "data_transfer_at_the_target",
+        "requests",
+        "encryption_keys",
+        "changes_during_the_move",
+        "tools_and_downtime",
+        "licences",
+        "transfer_between_zones",
+        "object_copy_requests",
+        "shared_snapshots",
+        "encryption_again",
+    ]
     assert plan.items == () and plan.data[0].total_gb == 0
 
 

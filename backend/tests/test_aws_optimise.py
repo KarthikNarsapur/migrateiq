@@ -57,6 +57,7 @@ from migrateiq.core.aws_optimise import (
     Optimisation,
     SkipReason,
     Suggestion,
+    SuggestionNote,
     find_savings,
 )
 from migrateiq.core.service_prices import ServicePrices
@@ -76,6 +77,7 @@ def check(result: Optimisation) -> None:
     assert result.saving <= max(result.today, D(0))
     for one in result.suggestions:
         assert one.today - one.new == one.saving > 0
+        assert one.notes == tuple(note for note in SuggestionNote if note in one.notes)
         assert one.new >= 0
         assert one.saving == one.saving.quantize(D("0.01"))
         assert one.reason
@@ -141,6 +143,7 @@ def test_a_peak_that_does_not_fit_makes_it_an_option_with_an_honest_reason() -> 
     [found] = pick(result, Kind.SMALLER)
     assert (found.proposed, found.in_total) == ("r5.large", False)
     assert "nightly job" in found.reason
+    assert found.notes == (SuggestionNote.PEAK, SuggestionNote.MEMORY_KEPT)
     assert found.confidence is Confidence.LOW
     # 0.14 * 0.8 an hour, on today's type: 115.20 - 80.64.
     assert result.saving == D("34.56")
@@ -162,6 +165,7 @@ def test_a_full_core_is_not_replaced_by_a_thread_unless_half_is_enough(
         server_bill("m7a.xlarge", hours), servers=(server(1, "m7a.xlarge", cpu=usage),)
     )
     found = [s for s in run(estate, prices).suggestions if s.proposed == "m8i.xlarge"]
+    assert all(SuggestionNote.HALF_CORES in one.notes for one in found)
     assert bool(found) is allowed
 
 
@@ -312,6 +316,7 @@ def test_a_savings_plan_that_is_not_used_up_keeps_servers_out_of_the_total() -> 
     [found] = pick(result, Kind.SMALLER)
     assert (found.saving, found.in_total) == (D("50.40"), False)
     assert "existing Savings Plan is not used up" in found.reason
+    assert found.notes == (SuggestionNote.MEMORY_KEPT, SuggestionNote.UNUSED_PLAN)
     assert pick(result, Kind.SAVINGS_PLAN) == []
 
 
@@ -413,6 +418,8 @@ def test_part_time_servers_of_one_type_count_only_when_all_change_alike() -> Non
         )
         result = optimise(cost, servers=fleet)
         assert {one.in_total for one in pick(result, Kind.SMALLER)} == {in_total}
+        noted = [SuggestionNote.HOURS_SHARED in s.notes for s in pick(result, Kind.SMALLER)]
+        assert set(noted) == {not in_total}
         assert Limit.HOURS_SHARED in result.limits
     assert Limit.HOURS_SHARED not in optimise(cost, servers=fleet[:1]).limits
 
@@ -428,7 +435,9 @@ def test_a_change_is_an_option_when_nobody_knows_how_long_it_ran() -> None:
     for launched, usage, in_total in cases:
         estate = inventory(cost, servers=(server(launched_at=launched, cpu=usage),))
         result = find_savings(estate, compute_costs(estate, prices), prices)
-        assert {one.in_total for one in pick(result, Kind.NEWER)} == {in_total}
+        [found] = pick(result, Kind.NEWER)
+        assert found.in_total is in_total
+        assert found.notes == (() if in_total else (SuggestionNote.HOURS_UNCLEAR,))
         assert (SkipReason.HOURS_UNCLEAR in [s.reason for s in result.skipped]) is not in_total
         assert (result.saving > 0) is in_total
 
@@ -485,6 +494,7 @@ def test_a_new_server_with_a_discount_may_use_the_plan_first() -> None:
     assert (plan_of(result), result.no_plan) == ([], NoPlan.UNBILLED_SERVERS)
     option = max(pick(result, Kind.SAVINGS_PLAN), key=lambda one: "1 year" in one.proposed)
     assert "not in the bill yet" in option.reason
+    assert option.notes == (SuggestionNote.UNBILLED_SERVERS,)
 
 
 def test_a_new_database_does_not_take_the_advice_from_the_others() -> None:
@@ -519,6 +529,21 @@ def test_a_bucket_without_a_price_for_colder_storage_is_named() -> None:
     assert [one.reason for one in result.skipped] == [SkipReason.NO_PRICE]
 
 
+def test_the_codes_that_the_api_shows() -> None:
+    """They are stored in results, so a change of one needs a change of the contract."""
+    assert [str(note) for note in SuggestionNote] == [
+        "too_small_for_the_highest_peak",
+        "memory_not_reduced",
+        "half_core_vcpus",
+        "needs_todays_discount",
+        "hours_not_known",
+        "hours_shared",
+        "existing_plan_may_already_pay",
+        "instead_of_1_year",
+        "a_new_server_may_use_the_plan",
+    ]
+
+
 def test_a_saving_that_needs_the_same_discount_is_not_in_the_total() -> None:
     """r5.large has a list price of 0.13. The customer pays 0.12 or 0.14 for m5.xlarge."""
     for net, in_total in (("86.40", False), ("100.80", True)):
@@ -529,7 +554,7 @@ def test_a_saving_that_needs_the_same_discount_is_not_in_the_total() -> None:
         result = optimise(cost, servers=(server(cpu=IDLE),))
         [found] = pick(result, Kind.SMALLER)
         assert found.in_total is in_total
-        assert ("also applies to the new type" in found.reason) is not in_total
+        assert (SuggestionNote.NEEDS_DISCOUNT in found.notes) is not in_total
         assert Limit.SAME_DISCOUNT in result.limits
         assert (result.saving > 0) is in_total
 
@@ -566,6 +591,8 @@ def test_a_database_reservation_after_right_sizing() -> None:
     # 1,800 upfront is 50 a month, and 0.1 * 720.
     assert (three.today, three.new, three.in_total) == (D(180), D(122), False)
     assert "1800.00 USD is due at the start" in three.reason
+    assert (one.upfront, str(three.upfront)) == (None, "1800.00")
+    assert (one.notes, three.notes) == ((), (SuggestionNote.THREE_YEARS,))
     assert result.saving == D(108) + D(36)
 
 

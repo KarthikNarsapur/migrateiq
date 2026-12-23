@@ -69,6 +69,8 @@ commitment. Without CPU data the cost is for a full month, and changes are optio
 - Every change of type says that disk and network limits can be lower.
 - `gp3` gets the IOPS and throughput that the `gp2` volume can reach, bursts included: at least 3,000 IOPS, and 128 MiB/s
   up to 170 GiB or 250 MiB/s above.
+- `notes` has the codes of what must be shown with a suggestion (`SuggestionNote`), and `reason` has the same in
+  sentences. `upfront` is the amount due at the start of a reservation.
 - Servers and databases that are not judged are listed in `skipped` with a reason.
 
 **Commitments**
