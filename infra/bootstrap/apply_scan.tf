@@ -92,9 +92,9 @@ data "aws_iam_policy_document" "apply_scan" {
 
   # Verified in the AWS reference: CreateMalwareProtectionPlan and
   # UpdateMalwareProtectionPlan map to iam:PassRole with iam:PassedToService
-  # malware-protection-plan.guardduty.amazonaws.com. This is the only role
-  # outside the migrateiq-dev-* pattern that the apply role can pass, and it can
-  # be passed only to GuardDuty.
+  # malware-protection-plan.guardduty.amazonaws.com. This role is outside the
+  # migrateiq-dev-* pattern and can be passed only to GuardDuty. The only other
+  # such role is the account reader, to Lambda only (apply_modules.tf).
   statement {
     sid       = "PassScanRoleToGuardDuty"
     effect    = "Allow"

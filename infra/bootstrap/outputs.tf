@@ -32,3 +32,8 @@ output "permissions_boundary_arn" {
   description = "Permissions boundary required on every role the apply role creates."
   value       = aws_iam_policy.boundary.arn
 }
+
+output "account_reader_role_arn" {
+  description = "Role of the functions that sign in to connected customer accounts. Customers' roles trust exactly this ARN."
+  value       = aws_iam_role.account_reader.arn
+}
