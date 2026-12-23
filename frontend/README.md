@@ -26,8 +26,8 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 
 An AWS account assessment has `kind: "aws_account"` and its own body (`docs/aws-assessment-api.md`), checked in
 `api/awsAccount.ts` and, for savings and the move, `api/awsAdvice.ts`. Their codes get their words in
-`components/awsWords.ts`; one that is not known there gets a neutral sentence, never the code. It has no
-reports, so the page offers none.
+`components/awsWords.ts`; one that is not known there gets a neutral sentence, never the code. The figures
+are above the tabs "Savings", "Move" (only when one was asked for) and "Your account". It has no reports, so the page offers none.
 
 Results of a server list are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
 "aws-price-list"` (CLAUDE.md rule 13, checked again on this side). Errors are shown as fixed,

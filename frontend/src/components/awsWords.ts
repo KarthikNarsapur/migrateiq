@@ -217,6 +217,9 @@ export const SYSTEM: Words = {
   "RunInstances:000g": "SUSE Linux",
 };
 
+/** For every other one, such as Windows with SQL Server. */
+export const OTHER_SYSTEM = "another operating system or licence";
+
 /** How a database runs: the last part of its description. */
 const DEPLOYMENT: Words = {
   single: "one zone",

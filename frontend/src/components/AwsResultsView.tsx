@@ -2,12 +2,13 @@
 
 import { useState } from "react";
 import type { AwsAccount, AwsCost, CostRow, CountName, UnreadPart } from "../api/awsAccount";
-import { AwsMoveView } from "./AwsMoveView";
-import { regionName } from "./AwsParts";
-import { AwsSavingsView } from "./AwsSavingsView";
+import { AwsMoveView, EstimateTile } from "./AwsMoveView";
+import { regionName, Tile, TileNote } from "./AwsParts";
+import { AwsSavingsView, SavingLimits, SavingTile } from "./AwsSavingsView";
 import { grouped } from "./format";
 import { Notice } from "./Notice";
 import { money, PAGE_SIZE, Pager, Panel, TableScroll } from "./ResultsView";
+import { Tabs, type Tab } from "./Tabs";
 
 const COUNTS: ReadonlyArray<readonly [string, CountName]> = [
   ["Servers (EC2)", "servers"],
@@ -92,73 +93,26 @@ function CostTable({
   );
 }
 
-export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
-  const { label, collectedAt, unread, counts, cost, servers } = account;
+/** The rest of the cost, what there is, and the servers. */
+function YourAccount({ account, month }: { readonly account: AwsAccount; readonly month: string }) {
+  const { unread, counts, cost, servers } = account;
   const [page, setPage] = useState(0);
-  const month = cost.status === "available" ? MONTH.format(new Date(`${cost.month}-01T00:00:00Z`)) : "";
   const noServersRead = unread.some(({ parts }) => parts.includes("servers"));
   return (
-    <section className="results" aria-labelledby="results-heading">
-      <div className="results-head">
-        <h2 id="results-heading">Results</h2>
-      </div>
-      <p className="results-region">
-        AWS account <bdi className="account-label">{label}</bdi>, read on {TIME.format(new Date(collectedAt))} UTC.
-        MigrateIQ only recommends: it changes nothing in your account.
-      </p>
-
-      {unread.length > 0 && (
-        <Notice>
-          <p>
-            <strong>These results are incomplete.</strong> The script could not read:
-          </p>
-          <ul className="unread">
-            {unreadGroups(unread).map(([words, regions]) => (
-              <li key={words}>
-                <strong>{regions.join(", ")}</strong>: {words}
-              </li>
-            ))}
-          </ul>
-          <p>
-            What is there is missing from the counts and lists below. Check the permissions of the
-            sign-in you used, then run the script again.
-          </p>
-        </Notice>
-      )}
-
-      {cost.status === "available" ? (
+    <section className="results" aria-labelledby="account-heading">
+      <h2 id="account-heading">What you have today</h2>
+      {cost.status === "available" && (
         <dl className="tiles">
-          <div className="lp-card tile tile-main">
-            <dt>Total cost, {month}</dt>
-            <dd>{cost.total === null ? "Not known" : money(cost.total, cost.currency)}</dd>
-            <dd className="tile-note">Before credits, refunds and taxes</dd>
-          </div>
-          <div className="lp-card tile">
-            <dt>Credits, {month}</dt>
-            <dd>{cost.credits === null ? "None listed" : money(cost.credits, cost.currency)}</dd>
-            <dd className="tile-note">Not taken off the total. Credits run out.</dd>
-          </div>
+          <Tile title={`Credits, ${month}`} value={cost.credits === null ? "None listed" : money(cost.credits, cost.currency)}>
+            <TileNote>Not taken off the total. Credits run out.</TileNote>
+          </Tile>
           {cost.netTotal !== null && (
-            <div className="lp-card tile">
-              <dt>Total after your discounts, {month}</dt>
-              <dd>{money(cost.netTotal, cost.currency)}</dd>
-              <dd className="tile-note">After negotiated discounts, before credits</dd>
-            </div>
+            <Tile title={`Total after your discounts, ${month}`} value={money(cost.netTotal, cost.currency)}>
+              <TileNote>After negotiated discounts, before credits</TileNote>
+            </Tile>
           )}
         </dl>
-      ) : (
-        <Notice>
-          <p>
-            <strong>Your real cost is not available.</strong> {NO_COST[cost.status]}
-          </p>
-          <p>The rest of these results does not depend on it.</p>
-        </Notice>
       )}
-
-      <AwsSavingsView savings={account.savings} unavailable={account.savingsUnavailable} month={month} />
-      <AwsMoveView move={account.move} unavailable={account.moveUnavailable} />
-
-      <h2>What you have today</h2>
       <div className="panels">
         <Panel title="What is in the account">
           <table className="key-values">
@@ -248,6 +202,76 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
           )}
         </Panel>
       </div>
+    </section>
+  );
+}
+
+export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
+  const { label, collectedAt, unread, cost, savings, move } = account;
+  const month = cost.status === "available" ? MONTH.format(new Date(`${cost.month}-01T00:00:00Z`)) : "";
+  const tabs: readonly Tab[] = [
+    {
+      id: "savings",
+      title: "Savings",
+      content: <AwsSavingsView savings={savings} unavailable={account.savingsUnavailable} month={month} />,
+    },
+    // Without a move that was asked for there is nothing to say.
+    ...(move !== null || account.moveUnavailable !== null
+      ? [{ id: "move", title: "Move", content: <AwsMoveView move={move} unavailable={account.moveUnavailable} /> }]
+      : []),
+    { id: "account", title: "Your account", content: <YourAccount account={account} month={month} /> },
+  ];
+  return (
+    <section className="results" aria-labelledby="results-heading">
+      <div className="results-head">
+        <h2 id="results-heading">Results</h2>
+      </div>
+      <p className="results-region">
+        AWS account <bdi className="account-label">{label}</bdi>, read on {TIME.format(new Date(collectedAt))} UTC.
+        MigrateIQ only recommends: it changes nothing in your account.
+      </p>
+
+      {unread.length > 0 && (
+        <Notice>
+          <p>
+            <strong>These results are incomplete.</strong> The script could not read:
+          </p>
+          <ul className="unread">
+            {unreadGroups(unread).map(([words, regions]) => (
+              <li key={words}>
+                <strong>{regions.join(", ")}</strong>: {words}
+              </li>
+            ))}
+          </ul>
+          <p>
+            What is there is missing from the counts and lists below. Check the permissions of the
+            sign-in you used, then run the script again.
+          </p>
+        </Notice>
+      )}
+
+      {cost.status !== "available" && (
+        <Notice>
+          <p>
+            <strong>Your real cost is not available.</strong> {NO_COST[cost.status]}
+          </p>
+          <p>The rest of these results does not depend on it.</p>
+        </Notice>
+      )}
+      {(cost.status === "available" || savings !== null || move !== null) && (
+        <dl className="tiles">
+          {cost.status === "available" && (
+            <Tile title={`Total cost, ${month}`} value={cost.total === null ? "Not known" : money(cost.total, cost.currency)} main>
+              <TileNote>Before credits, refunds and taxes</TileNote>
+            </Tile>
+          )}
+          {savings !== null && <SavingTile savings={savings} />}
+          {move !== null && <EstimateTile move={move} />}
+        </dl>
+      )}
+      {savings !== null && <SavingLimits savings={savings} />}
+
+      <Tabs label="Parts of the results" tabs={tabs} />
     </section>
   );
 }

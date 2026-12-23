@@ -1017,9 +1017,48 @@
   margin-top: 0;
 }
 
+/* The chosen tab has a line under it, not only another colour. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mq-space-1);
+  border-bottom: var(--mq-border-width) solid var(--mq-color-border);
+}
+
+.app-shell .tabs button {
+  min-height: var(--mq-touch-target);
+  padding: var(--mq-space-2) var(--mq-space-4);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--mq-color-text-muted);
+  font: inherit;
+  font-weight: var(--mq-font-weight-medium);
+  cursor: pointer;
+}
+
+.app-shell .tabs button:hover {
+  color: var(--mq-color-link);
+}
+
+.app-shell .tabs button[aria-selected="true"] {
+  border-bottom-color: var(--mq-color-link);
+  color: var(--mq-color-heading);
+}
+
 /* A table that turns into one block per row where its box, not the page, is narrow. */
-.stack-box {
+.stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mq-space-3);
   container-type: inline-size;
+}
+
+.app-shell .show-all {
+  display: none;
+}
+
+.stack-box {
   /* Only for amounts of more digits than there is room for. */
   overflow-x: auto;
 }
@@ -1056,6 +1095,20 @@
   .stack-table,
   .stack-table :is(tbody, tr, th, td) {
     display: block;
+  }
+
+  /* The same number as SHORT in AwsParts.tsx. */
+  .stack-short .stack-table tbody tr:nth-child(n + 6) {
+    display: none;
+  }
+
+  .stack-short ~ .actions {
+    display: none;
+  }
+
+  .app-shell .show-all {
+    display: inline-flex;
+    justify-self: start;
   }
 
   .stack-table thead {
@@ -1446,6 +1499,14 @@
 @media (forced-colors: active) {
   .app-nav-link[aria-current="page"] {
     outline: 2px solid Highlight;
+  }
+
+  .app-shell .tabs button:not([aria-selected="true"]) {
+    border-bottom-color: Canvas;
+  }
+
+  .app-shell .tabs button[aria-selected="true"] {
+    border-bottom-color: Highlight;
   }
 
   .swatch,

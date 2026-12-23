@@ -505,7 +505,7 @@ export class AssessmentTracker {
       this.set(entry, { phase: "settled", running: false, final: state.status, state: this.shown(entry) ? state : null });
       if (wasRunning) this.tell(entry, state.status === "COMPLETED" ? "complete" : "incomplete");
     } else if (outcome.kind === "needs_cost" && wasRunning && entry.view.option === "aws-to-aws") {
-      // It was queued and the service put it back. Its file is there and it needs no answers: start it again.
+      // It was queued and the service put it back. Its file is there, and the service keeps the move: start it again.
       entry.input = "aws_account";
       this.poll(entry);
     } else if (outcome.kind === "needs_cost") {

@@ -263,7 +263,8 @@ export function AssessmentScreen({
             <>
               <p>
                 This assessment has not started. If its file did not finish uploading, start a new
-                assessment instead. If you chose a move to compare, choose it again here.
+                assessment instead. If you already started it with a move, that move is
+                kept. Choose one here to add or change it.
               </p>
               <MoveFields
                 id="resume-move"

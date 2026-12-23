@@ -61,6 +61,66 @@ const rows = (view: HTMLElement, label: string) =>
     [...row.children].map((cell) => (cell.querySelector(".cell-value") ?? cell).textContent ?? ""),
   );
 
+const tabs = (view: HTMLElement) => [...view.querySelectorAll<HTMLElement>("[role=tab]")];
+const openPanels = (view: HTMLElement) =>
+  [...view.querySelectorAll<HTMLElement>("[role=tabpanel]")].filter((panel) => !panel.hidden).map((panel) => panel.id);
+const key = (name: string, over: KeyboardEventInit = {}) =>
+  act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...over })));
+
+describe("the tabs", () => {
+  it("show one part at a time below the headline figures, by click and by key", () => {
+    const view = show(aws());
+    expect(tabs(view).map((tab) => tab.textContent)).toEqual(["Savings", "Move", "Your account"]);
+    expect(openPanels(view)).toEqual(["savings-panel"]);
+    for (const title of ["You could save, a month", "Estimate at the target, a month"]) {
+      expect([...view.querySelectorAll("[role=tabpanel] dt")].map((dt) => dt.textContent)).not.toContain(title);
+    }
+    act(() => {
+      tabs(view)[1]?.focus();
+      tabs(view)[1]?.click();
+    });
+    expect(openPanels(view)).toEqual(["move-panel"]);
+    key("ArrowRight");
+    expect(openPanels(view)).toEqual(["account-panel"]);
+    key("ArrowRight");
+    expect(openPanels(view)).toEqual(["savings-panel"]);
+    key("ArrowLeft");
+    expect(document.activeElement?.id).toBe("account-tab");
+    key("Home");
+    expect(document.activeElement?.id).toBe("savings-tab");
+    key("ArrowRight", { altKey: true });
+    expect(document.activeElement?.id).toBe("savings-tab");
+    key("End");
+    expect(tabs(view).map((tab) => [tab.getAttribute("aria-selected"), tab.tabIndex])).toEqual([
+      ["false", -1],
+      ["false", -1],
+      ["true", 0],
+    ]);
+    for (const tab of tabs(view)) {
+      expect(view.querySelector(`#${tab.getAttribute("aria-controls")}`)?.getAttribute("aria-labelledby")).toBe(tab.id);
+    }
+  });
+});
+
+describe("a long list on a narrow screen", () => {
+  it("starts with 5 blocks, shows all on request and goes on at the sixth", () => {
+    const view = show(aws());
+    const button = view.querySelector<HTMLButtonElement>(".show-all");
+    expect(button?.textContent).toBe("Show all (7) of Suggestions");
+    // Only the suggestions have more than five.
+    expect(view.querySelectorAll(".stack-short")).toHaveLength(1);
+    act(() => button?.click());
+    expect(view.querySelector(".stack-short, .show-all")).toBeNull();
+    expect(document.activeElement).toBe(view.querySelectorAll("table[aria-label=Suggestions] tbody tr")[5]);
+  });
+
+  it("has the same number in the CSS", () => {
+    const read = (file: string) => readFileSync(resolve(import.meta.dirname, "../src/components", file), "utf8");
+    const short = Number(/const SHORT = (\d+);/.exec(read("AwsParts.tsx"))?.[1]);
+    expect(read("screens.css")).toContain(`nth-child(n + ${short + 1})`);
+  });
+});
+
 describe("the contract", () => {
   it("accepts all parts, and codes that are not known", () => {
     expect(parseAwsAccount(aws())).toMatchObject({ savings: { saving: "1111.18" }, move: { targetRegion: "ap-southeast-1" } });
@@ -96,12 +156,13 @@ describe("the contract", () => {
 
 describe("the savings", () => {
   it("show today, after, the saving, its share, the source and every limit", () => {
-    const view = part(show(aws()), "savings-heading");
-    expect(tile(view, "You could save, a month")).toContain("USD 1,111.1823.1% of today’s cost");
+    const all = show(aws());
+    const view = part(all, "savings-heading");
+    expect(tile(all, "You could save, a month")).toContain("USD 1,111.1823.1% of USD 4,812.50");
     expect(tile(view, "Today, a month")).toContain("USD 4,812.50");
     expect(tile(view, "After the suggestions, a month")).toContain("USD 3,701.32");
     expect(view.textContent).toContain("From your bill, before credits. AWS prices of 22 December 2026.");
-    expect(view.querySelectorAll(".notice li")).toHaveLength((SAVINGS.limits as string[]).length);
+    expect(all.querySelectorAll(":scope > section > .notice li")).toHaveLength((SAVINGS.limits as string[]).length);
   });
 
   it("show each suggestion with its change, amounts, reason, warnings and confidence", () => {
@@ -154,31 +215,27 @@ describe("the savings", () => {
   });
 
   it("say that list prices are not the bill, and never show a zero for what has no price", () => {
-    const view = part(
-      show(
-        savings({
-          basis: "list",
-          today: null,
-          after: null,
-          saving: null,
-          suggestions: [{ ...first(SAVINGS, "suggestions"), today: null, after: null, saving: null }],
-          suggestions_count: 1,
-          options: [],
-          options_count: 0,
-          unmatched: null,
-          no_plan: "no_server_ran_all_month",
-          limits: ["estimated_from_list_prices", "shared_commitments_not_visible"],
-          regions_not_priced: ["me-south-1"],
-        }),
-      ),
-      "savings-heading",
-    );
+    const byList = {
+      basis: "list",
+      today: null,
+      after: null,
+      saving: null,
+      suggestions: [{ ...first(SAVINGS, "suggestions"), today: null, after: null, saving: null }],
+      suggestions_count: 1,
+      options: [],
+      options_count: 0,
+      unmatched: null,
+      no_plan: "no_server_ran_all_month",
+      limits: ["estimated_from_list_prices", "shared_commitments_not_visible"],
+      regions_not_priced: ["me-south-1"],
+    };
+    const view = show({ ...savings(byList), move: null });
     expect(view.textContent).toContain("Estimated from AWS list prices, not your bill.");
     expect(tile(view, "You could save, a month")).toContain("Not priced");
     expect(rows(view, "Suggestions")[0]?.slice(2, 5)).toEqual(["Not priced", "Not priced", "Not known"]);
     expect(view.textContent).toContain("No server ran for the whole month.");
     expect(view.textContent).toContain("no AWS prices for Middle East (Bahrain), me-south-1");
-    expect(view.textContent).not.toMatch(/USD (0|null)|of today’s cost|Other options, not/);
+    expect(view.textContent).not.toMatch(/USD (0|null)|% of|Other options, not/);
   });
 
   it.each([
@@ -191,7 +248,7 @@ describe("the savings", () => {
   ])("say why there are none: %s", (code, why) => {
     const view = show(aws({ savings: null, savings_unavailable: code, move: null }));
     expect(part(view, "savings-heading").textContent).toContain(why);
-    expect(part(view, "move-heading").textContent).toContain("No move was compared.");
+    expect(tabs(view).map((tab) => tab.textContent)).toEqual(["Savings", "Your account"]);
     expect(view.textContent).not.toContain(code);
     expect(view.textContent).toContain("What is in the account");
   });
@@ -207,15 +264,21 @@ describe("the move", () => {
     expect(found[1]?.[3]).toContain("We did not check your database version.");
     expect(found[2]?.[3]).toBe("We found none to suggest");
     unmount();
+    const other = { ...first(MOVE, "blockers"), detail: "RunInstances:0102" };
+    expect(rows(show(move({ blockers: [other], blockers_count: 1 })), "What cannot move as it is")[0]?.[0]).toBe(
+      "m5.largeServer type, another operating system or licence",
+    );
+    unmount();
     expect(show(move({ blockers: [], blockers_count: 0 })).textContent).toContain("We found nothing that the target Region does not offer.");
   });
 
   it("shows the estimate and its warnings in one place", () => {
     const view = show(aws());
     const estimate = tile(view, "Estimate at the target, a month");
-    expect(estimate).toContain("USD 3,727.24USD 338.84 more than today");
+    expect(estimate).toContain("USD 3,727.24In Asia Pacific (Singapore), ap-southeast-1USD 338.84 more than today");
     expect(estimate).toContain("This can be too low");
-    expect(estimate).toContain("2 rows of the table by service have no estimate");
+    expect(estimate).toContain("1 Region is not in here. The Move tab says why.");
+    expect(estimate).toContain("2 rows of the cost by service have no estimate");
     const services = rows(view, "Cost by service, a month");
     expect(services[0]?.[3]).toContain("USD 2,454.20This can be too low");
     expect(services[3]?.[3]).toBe("Not knownThe size of something without a price is not known.");
@@ -242,29 +305,26 @@ describe("the move", () => {
 
   it("never shows a zero for what is not known", () => {
     const service = { ...first(MOVE, "services"), list_today: null, list_target: null, real_today: null, estimated_target: null, estimate_notes: [], estimate_gap: "no_bill" };
-    const view = part(
-      show(
-        move({
-          list_today: null,
-          list_target: null,
-          estimate: null,
-          bill: null,
-          services: [service],
-          data: [],
-          transfer_total: null,
-          both_sides: { days: 1, cost: null, not_priced: 3 },
-          commitments: [],
-          commitments_count: 0,
-        }),
-      ),
-      "move-heading",
+    const view = show(
+      move({
+        list_today: null,
+        list_target: null,
+        estimate: null,
+        bill: null,
+        services: [service],
+        data: [],
+        transfer_total: null,
+        both_sides: { days: 1, cost: null, not_priced: 3 },
+        commitments: [],
+        commitments_count: 0,
+      }),
     );
     expect(tile(view, "Estimate at the target, a month")).toContain("Not known");
     expect(tile(view, "AWS list price at the target, a month")).toContain("Not priced");
     expect(tile(view, "Data transfer between Regions")).toContain("Not priced");
     expect(tile(view, "Both sides for 1 day")).toContain("Not priced");
     expect(view.textContent).toContain("There is no bill in the file.");
-    expect(view.textContent).not.toMatch(/USD/);
+    expect(part(view, "move-heading").textContent).not.toMatch(/USD/);
   });
 
   it("says that a move in one Region has no charge between Regions", () => {

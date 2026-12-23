@@ -140,7 +140,7 @@ function Suggestions({
       )}
       <Cut shown={rows.length} all={all} order="largest" />
       {/* Another filter starts again at the first page. */}
-      <StackTable key={chosen} label={label} columns={COLUMNS} rows={visible.map(row)} />
+      <StackTable key={chosen} label={label} columns={COLUMNS} rows={visible.map(row)} short />
     </>
   );
 }
@@ -148,66 +148,95 @@ function Suggestions({
 function NotAnalysed({ savings: { skipped, unmatched } }: { readonly savings: Savings }) {
   return (
     <Panel title="What we could not decide or did not analyse" wide>
-      {skipped.length > 0 && (
-        <StackTable
-          label="Resources without a full answer"
-          columns={[{ title: "Resources" }, { title: "Why" }]}
-          rows={skipped.map(({ resourceKind, reason, count }) => [
-            counted(count, resourceKind),
-            say(reason, SKIPPED, OTHER_REASON),
-          ])}
-        />
-      )}
-      {skipped.length > 1 && <p className="muted">One resource can be in more than one row.</p>}
-      {unmatched !== null && unmatched.count > 0 && (
-        <>
-          <p>
-            <strong>{usd(unmatched.total, "Not known")}</strong> of your bill belongs to no server, disk, database or
-            bucket in the file. It is in your cost today, and we suggest nothing for it.
-          </p>
+      <details className="more">
+        <summary>Show the reasons</summary>
+        {skipped.length > 0 && (
           <StackTable
-            label="Cost that we did not analyse"
-            columns={[{ title: "Part of the bill" }, { title: "Cost", num: true }]}
-            rows={unmatched.byReason.map(({ reason, amount }) => [
-              say(reason, UNMATCHED, OTHER_UNMATCHED),
-              usd(amount, "Not known"),
+            label="Resources without a full answer"
+            columns={[{ title: "Resources" }, { title: "Why" }]}
+            rows={skipped.map(({ resourceKind, reason, count }) => [
+              counted(count, resourceKind),
+              say(reason, SKIPPED, OTHER_REASON),
             ])}
           />
-          <details className="more">
-            <summary>Show it by service</summary>
-            <Cut shown={unmatched.rows.length} all={unmatched.count} order="largest" />
+        )}
+        {skipped.length > 1 && <p className="muted">One resource can be in more than one row.</p>}
+        {unmatched !== null && unmatched.count > 0 && (
+          <>
+            <p>
+              <strong>{usd(unmatched.total, "Not known")}</strong> of your bill belongs to no server, disk, database or
+              bucket in the file. It is in your cost today, and we suggest nothing for it.
+            </p>
             <StackTable
-              label="Cost that we did not analyse, by service"
-              columns={[{ title: "Service" }, { title: "Region" }, { title: "Why" }, { title: "Cost", num: true }]}
-              rows={unmatched.rows.map((one) => [
-                <bdi key="service">{one.service}</bdi>,
-                <RegionCell key="region" region={one.region} />,
-                say(one.reason ?? "", UNMATCHED, OTHER_UNMATCHED),
-                usd(one.amount, "Not known"),
+              label="Cost that we did not analyse"
+              columns={[{ title: "Part of the bill" }, { title: "Cost", num: true }]}
+              rows={unmatched.byReason.map(({ reason, amount }) => [
+                say(reason, UNMATCHED, OTHER_UNMATCHED),
+                usd(amount, "Not known"),
               ])}
             />
-          </details>
-        </>
-      )}
-      {skipped.length === 0 && (unmatched === null || unmatched.count === 0) && (
-        <p>Nothing: every server, disk, database and bucket was analysed.</p>
-      )}
+            <details className="more">
+              <summary>Show it by service</summary>
+              <Cut shown={unmatched.rows.length} all={unmatched.count} order="largest" />
+              <StackTable
+                label="Cost that we did not analyse, by service"
+                columns={[{ title: "Service" }, { title: "Region" }, { title: "Why" }, { title: "Cost", num: true }]}
+                rows={unmatched.rows.map((one) => [
+                  <bdi key="service">{one.service}</bdi>,
+                  <RegionCell key="region" region={one.region} />,
+                  say(one.reason ?? "", UNMATCHED, OTHER_UNMATCHED),
+                  usd(one.amount, "Not known"),
+                ])}
+              />
+            </details>
+          </>
+        )}
+        {skipped.length === 0 && (unmatched === null || unmatched.count === 0) && (
+          <p>Nothing: every server, disk, database and bucket was analysed.</p>
+        )}
+      </details>
     </Panel>
   );
 }
 
-function SavingsFigures({ savings, month }: { readonly savings: Savings; readonly month: string }) {
-  const { basis, today, after, saving, limits, regionsNotPriced, noPlan } = savings;
-  const byList = basis === "list";
+/** What the savings add to the summary: the figure. */
+export function SavingTile({ savings: { basis, today, saving } }: { readonly savings: Savings }) {
   const share = saving !== null && today !== null ? shareOf(saving, today) : null;
-  // The sentence above the figures says the same.
-  const shown = limits.filter((limit) => !(byList && limit === "estimated_from_list_prices"));
+  return (
+    <Tile title="You could save, a month" value={usd(saving, "Not priced")}>
+      {share !== null && (
+        <TileNote>
+          {share} of {usd(today, "Not known")}
+        </TileNote>
+      )}
+      <TileNote>{basis === "list" ? "An estimate from AWS list prices, not your bill" : "An estimate from your bill"}</TileNote>
+    </Tile>
+  );
+}
+
+/** Every limit of the saving, in the summary with it. */
+export function SavingLimits({ savings: { basis, limits, regionsNotPriced } }: { readonly savings: Savings }) {
+  // The tile says that one already.
+  const shown = limits.filter((limit) => !(basis === "list" && limit === "estimated_from_list_prices"));
   const warnings = [
     ...sayAll(shown, LIMIT, OTHER_WARNING),
     ...(regionsNotPriced.length > 0
       ? [`We have no AWS prices for ${regionList(regionsNotPriced)}, so we suggest nothing there.`]
       : []),
   ];
+  return warnings.length === 0 ? null : (
+    <Notice>
+      <p>
+        <strong>What to know about the saving</strong>
+      </p>
+      <Sentences items={warnings} />
+    </Notice>
+  );
+}
+
+function SavingsFigures({ savings, month }: { readonly savings: Savings; readonly month: string }) {
+  const { basis, today, after, noPlan } = savings;
+  const byList = basis === "list";
   return (
     <>
       <p className="results-region">
@@ -222,10 +251,6 @@ function SavingsFigures({ savings, month }: { readonly savings: Savings; readonl
         AWS prices of {day(savings.pricesAsOf)}.
       </p>
       <dl className="tiles">
-        <Tile title="You could save, a month" value={usd(saving, "Not priced")} main>
-          {share !== null && <TileNote>{share} of today&rsquo;s cost</TileNote>}
-          <TileNote>{byList ? "An estimate from list prices" : "An estimate"}: see what to know below</TileNote>
-        </Tile>
         <Tile title="Today, a month" value={usd(today, "Not priced")}>
           <TileNote>{byList ? "AWS list prices" : "Your whole bill, before credits"}</TileNote>
         </Tile>
@@ -233,14 +258,6 @@ function SavingsFigures({ savings, month }: { readonly savings: Savings; readonl
           <TileNote>Without the other options</TileNote>
         </Tile>
       </dl>
-      {warnings.length > 0 && (
-        <Notice>
-          <p>
-            <strong>What to know about these figures</strong>
-          </p>
-          <Sentences items={warnings} />
-        </Notice>
-      )}
       <div className="panels">
         <Panel title="Suggestions" wide>
           {savings.suggestions.length === 0 ? (

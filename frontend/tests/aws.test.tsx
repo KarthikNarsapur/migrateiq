@@ -168,7 +168,7 @@ describe("the results", () => {
     expect(view.textContent).not.toContain("incomplete");
     expect(view.textContent?.split("MigrateIQ only recommends")).toHaveLength(2);
     expect(view.textContent).not.toMatch(/PDF|CSV|you (can|could|will) save/i);
-    expect(view.querySelector("button")).toBeNull();
+    expect([...view.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Savings", "Your account"]);
   });
 
   it("never show a zero for what is not known", () => {

@@ -1,6 +1,6 @@
 /** What the savings and the move of an AWS account share. */
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertIcon } from "../landing/icons";
 import { regionText } from "../regions";
 import { RESOURCE } from "./awsWords";
@@ -8,6 +8,8 @@ import { grouped } from "./format";
 import { money, Pager } from "./ResultsView";
 
 const ROWS = 20;
+/** What a short list shows of its blocks at first. The number is also in screens.css. */
+const SHORT = 5;
 /** Cost Explorer's own words for a cost without a Region. */
 const NO_REGION = new Map([
   ["global", "Global"],
@@ -96,21 +98,32 @@ export interface Column {
 
 /**
  * A table that becomes one block per row where its box is narrow. The roles keep it a table for screen
- * readers then. The first cell of a row is its header.
+ * readers then. The first cell of a row is its header. A `short` one shows its first blocks only, until
+ * the user asks for all; CSS decides, so as a real table it is always whole.
  */
 export function StackTable({
   label,
   columns,
   rows,
+  short = false,
 }: {
   readonly label: string;
   readonly columns: readonly Column[];
+  readonly short?: boolean;
   readonly rows: ReadonlyArray<readonly ReactNode[]>;
 }) {
   const [page, setPage] = useState(0);
+  const [all, setAll] = useState(!short || rows.length <= SHORT);
+  // The first row that "Show all" brought. The button with the focus is gone then.
+  const next = useRef<HTMLTableRowElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current) next.current?.focus();
+    asked.current = false;
+  }, [all]);
   return (
-    <>
-      <div className="stack-box">
+    <div className="stack">
+      <div className={all ? "stack-box" : "stack-box stack-short"}>
         <table role="table" className="data-table stack-table" aria-label={label}>
           <thead role="rowgroup">
             <tr role="row">
@@ -123,7 +136,11 @@ export function StackTable({
           </thead>
           <tbody role="rowgroup">
             {rows.slice(page * ROWS, (page + 1) * ROWS).map(([first, ...cells], index) => (
-              <tr key={page * ROWS + index} role="row">
+              <tr
+                key={page * ROWS + index}
+                role="row"
+                {...(short && page === 0 && index === SHORT && { ref: next, tabIndex: -1 })}
+              >
                 <th role="rowheader" scope="row">
                   {first}
                 </th>
@@ -140,7 +157,19 @@ export function StackTable({
           </tbody>
         </table>
       </div>
+      {!all && (
+        <button
+          type="button"
+          className="lp-btn btn-secondary show-all"
+          onClick={() => {
+            asked.current = true;
+            setAll(true);
+          }}
+        >
+          Show all ({grouped(rows.length)})<span className="visually-hidden"> of {label}</span>
+        </button>
+      )}
       <Pager page={page} pages={Math.ceil(rows.length / ROWS)} onPage={setPage} />
-    </>
+    </div>
   );
 }

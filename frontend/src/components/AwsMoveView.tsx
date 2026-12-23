@@ -23,6 +23,7 @@ import {
   OTHER_NOT_INCLUDED,
   OTHER_REASON,
   OTHER_SERVICE,
+  OTHER_SYSTEM,
   OTHER_TIE,
   OTHER_WARNING,
   PLAN,
@@ -40,7 +41,7 @@ const things = (count: number): string => `${grouped(count)} ${count === 1 ? "it
 
 function blockerRow({ kind, region, name, detail, resources, resourcesCount, alternative, notes }: Blocker) {
   // The system of a server is a code of AWS; the others are a database engine and how it runs.
-  const about = detail.startsWith("RunInstances") ? say(detail, SYSTEM, "") : databaseText(detail);
+  const about = kind === "server_type" || detail.startsWith("RunInstances") ? say(detail, SYSTEM, OTHER_SYSTEM) : databaseText(detail);
   const more = resourcesCount - resources.length;
   return [
     <>
@@ -92,35 +93,42 @@ const serviceRow = (one: MoveService) => [
   </>,
 ];
 
+/** What the move adds to the summary: the estimate, with all that can make it wrong. */
+export function EstimateTile({ move }: { readonly move: Move }) {
+  const { estimate, targetRegion, regionsLeftOut, billWarnings } = move;
+  const left = regionsLeftOut.length;
+  const warnings = [
+    ...sayAll(estimate?.notes ?? [], ESTIMATE_NOTE, OTHER_WARNING),
+    ...(estimate !== null && estimate.notEstimated > 0
+      ? [
+          estimate.notEstimated === 1
+            ? "1 row of the cost by service has no estimate and is not in here."
+            : `${grouped(estimate.notEstimated)} rows of the cost by service have no estimate and are not in here.`,
+        ]
+      : []),
+    ...(left > 0 ? [`${grouped(left)} ${left === 1 ? "Region is" : "Regions are"} not in here. The Move tab says why.`] : []),
+    ...sayAll(billWarnings, BILL_WARNING, OTHER_WARNING),
+  ];
+  return (
+    <Tile title="Estimate at the target, a month" value={usd(estimate?.target ?? null, "Not known")}>
+      <TileNote>In {regionText(targetRegion)}</TileNote>
+      {estimate === null && <TileNote>The cost by service in the Move tab says why</TileNote>}
+      {estimate !== null && estimate.today !== null && estimate.target !== null && (
+        <TileNote>{comparedWithToday(estimate.today, estimate.target)}, for the same things</TileNote>
+      )}
+      {[...new Set(warnings)].map((warning) => (
+        <TileNote key={warning}>
+          <Warning>{warning}</Warning>
+        </TileNote>
+      ))}
+    </Tile>
+  );
+}
+
 function Figures({ move: { estimate, services, listToday, listTarget } }: { readonly move: Move }) {
   const notCompared = services.reduce((sum, one) => sum + one.notCompared, 0);
   return (
     <dl className="tiles">
-      <Tile title="Estimate at the target, a month" value={usd(estimate?.target ?? null, "Not known")} main>
-        {estimate === null ? (
-          <TileNote>The table by service below says why</TileNote>
-        ) : (
-          <>
-            {estimate.today !== null && estimate.target !== null && (
-              <TileNote>{comparedWithToday(estimate.today, estimate.target)}, from your bill</TileNote>
-            )}
-            {sayAll(estimate.notes, ESTIMATE_NOTE, OTHER_WARNING).map((note) => (
-              <TileNote key={note}>
-                <Warning>{note}</Warning>
-              </TileNote>
-            ))}
-            {estimate.notEstimated > 0 && (
-              <TileNote>
-                <Warning>
-                  {estimate.notEstimated === 1
-                    ? "1 row of the table by service has no estimate and is not in here."
-                    : `${grouped(estimate.notEstimated)} rows of the table by service have no estimate and are not in here.`}
-                </Warning>
-              </TileNote>
-            )}
-          </>
-        )}
-      </Tile>
       <Tile title="The same things today, a month" value={usd(estimate?.today ?? null, "Not known")}>
         <TileNote>From your bill, before credits</TileNote>
       </Tile>
@@ -249,37 +257,42 @@ function Commitments({ move: { commitments, commitmentsCount } }: { readonly mov
 function Bill({ bill }: { readonly bill: NonNullable<Move["bill"]> }) {
   return (
     <Panel title="The rest of your bill">
-      <table className="key-values">
-        <tbody>
-          <tr>
-            <th scope="row">Whole bill, {bill.afterDiscounts ? "after your discounts" : "before any discounts"}</th>
-            <td>{usd(bill.total, "Not known")}</td>
-          </tr>
-          <tr>
-            <th scope="row">In Regions that do not move</th>
-            <td>{usd(bill.staying, "Not known")}</td>
-          </tr>
-          <tr>
-            <th scope="row">Services that we did not compare</th>
-            <td>{usd(bill.notAnalysed, "Not known")}</td>
-          </tr>
-        </tbody>
-      </table>
-      {bill.rows.length > 0 && (
-        <details className="more">
-          <summary>Show the services that we did not compare</summary>
-          <Cut shown={bill.rows.length} all={bill.count} order="largest" />
-          <StackTable
-            label="Services that we did not compare"
-            columns={[{ title: "Service" }, { title: "Region" }, { title: "Cost", num: true }]}
-            rows={bill.rows.map((one) => [
-              <bdi key="service">{one.service}</bdi>,
-              <RegionCell key="region" region={one.region} />,
-              usd(one.amount, "Not known"),
-            ])}
-          />
-        </details>
-      )}
+      <details className="more">
+        <summary>Show the amounts</summary>
+        <table className="key-values">
+          <tbody>
+            <tr>
+              <th scope="row">Whole bill, {bill.afterDiscounts ? "after your discounts" : "before any discounts"}</th>
+              <td>{usd(bill.total, "Not known")}</td>
+            </tr>
+            <tr>
+              <th scope="row">In Regions that do not move</th>
+              <td>{usd(bill.staying, "Not known")}</td>
+            </tr>
+            <tr>
+              <th scope="row">Services that we did not compare</th>
+              <td>{usd(bill.notAnalysed, "Not known")}</td>
+            </tr>
+          </tbody>
+        </table>
+        {bill.rows.length > 0 && (
+          <>
+            <p>
+              <strong>Services that we did not compare</strong>
+            </p>
+            <Cut shown={bill.rows.length} all={bill.count} order="largest" />
+            <StackTable
+              label="Services that we did not compare"
+              columns={[{ title: "Service" }, { title: "Region" }, { title: "Cost", num: true }]}
+              rows={bill.rows.map((one) => [
+                <bdi key="service">{one.service}</bdi>,
+                <RegionCell key="region" region={one.region} />,
+                usd(one.amount, "Not known"),
+              ])}
+            />
+          </>
+        )}
+      </details>
     </Panel>
   );
 }
@@ -323,6 +336,7 @@ function MoveFigures({ move }: { readonly move: Move }) {
               label="What cannot move as it is"
               columns={[{ title: "Type today" }, { title: "Region" }, { title: "Used by" }, { title: "Closest alternative" }]}
               rows={move.blockers.map(blockerRow)}
+              short
             />
           </>
         )}
@@ -357,7 +371,10 @@ function MoveFigures({ move }: { readonly move: Move }) {
         <Commitments move={move} />
         {move.bill !== null && <Bill bill={move.bill} />}
         <Panel title="Also needed, and not in any figure" wide={move.bill === null}>
-          <Sentences items={sayAll(move.notIncluded, NOT_INCLUDED, OTHER_NOT_INCLUDED)} />
+          <details className="more">
+            <summary>Show what it is</summary>
+            <Sentences items={sayAll(move.notIncluded, NOT_INCLUDED, OTHER_NOT_INCLUDED)} />
+          </details>
         </Panel>
         {gaps.length > 0 && (
           <Panel title="What to know about single items" wide>
@@ -375,16 +392,12 @@ export function AwsMoveView({ move, unavailable }: { readonly move: Move | null;
       <h2 id="move-heading">What a move costs</h2>
       {move !== null ? (
         <MoveFigures move={move} />
-      ) : unavailable !== null ? (
+      ) : (
         <Notice>
           <p>
-            <strong>There is no comparison to show.</strong> {say(unavailable, MOVE_UNAVAILABLE, OTHER_REASON)}
+            <strong>There is no comparison to show.</strong> {say(unavailable ?? "", MOVE_UNAVAILABLE, OTHER_REASON)}
           </p>
         </Notice>
-      ) : (
-        <p className="results-region">
-          No move was compared. To compare one, start a new assessment, upload the file again and choose where to move.
-        </p>
       )}
     </section>
   );
