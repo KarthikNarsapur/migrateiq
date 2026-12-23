@@ -43,6 +43,7 @@ API Gateway error responses). React escapes all text; there is no
 | `/on-prem/history` | The server list assessments of the last 7 days; also where a deletion of one leads |
 | `/aws-to-aws` | The steps for an AWS account: the collector script, the upload of its file, and an optional move to compare |
 | `/aws-to-aws/history` | The same for AWS account assessments |
+| `/aws-to-aws/connect` | Connect an AWS account; the overview while that is off (see "Connecting an AWS account") |
 | `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
@@ -53,6 +54,18 @@ that is exactly one of these paths (`safeReturnPath` in `src/auth/oauth.ts`), ot
 The session is in memory only, so a reload ends it. Every page but `/` then goes to the managed login
 by itself (`resumeSignIn`) and comes back. Cognito does not ask for the password again while its own
 session lasts, about an hour, so on a shared computer only Sign out ends the access. `/` is also the public page, so it stays there and waits for a click.
+
+## Connecting an AWS account
+
+Off unless the optional key `accountReaderRoleArn` is in `/config.json` (`VITE_ACCOUNT_READER_ROLE_ARN` for local
+builds): then there is no link, no page and no request. It must be exactly
+`arn:aws:iam::<12 digits>:role/migrateiq-account-reader-<a-z, 0-9, ->`; any other value, an empty one in
+`config.json` included, shows the configuration error page.
+
+`components/ConnectScreen.tsx` adds, lists and deletes connections (`api/connections.ts`) and explains how to make
+the role. `connect/role.ts` makes the template and the two policies in the browser from fixed text, that ARN and the
+connection's external ID, both checked again right before use. The 13 allowed calls are in
+`connect/readActions.json` only. The design is in `docs/aws-connect-design.md`.
 
 ## Landing page
 

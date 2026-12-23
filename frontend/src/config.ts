@@ -35,6 +35,11 @@ export interface AppConfig {
    * whether anyone can actually sign up.
    */
   readonly selfSignUpEnabled: boolean;
+  /**
+   * The role that signs in to customers' AWS accounts (docs/aws-connect-design.md). Optional. Null when
+   * absent: then the page for connecting an account does not exist.
+   */
+  readonly accountReaderRoleArn: string | null;
 }
 
 export class ConfigError extends Error {
@@ -52,6 +57,9 @@ const USER_POOL_ID = /^([a-z]{2}(-[a-z]+)+-[0-9])_[A-Za-z0-9]{1,55}$/;
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 const S3_HOST = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3\.([a-z]{2}(-[a-z]+)+-[0-9])\.amazonaws\.com$/;
 
+/** Exactly this role: it becomes the principal that customers' roles trust. A role name has at most 64 characters. */
+export const ACCOUNT_READER_ROLE_ARN = /^arn:aws:iam::[0-9]{12}:role\/migrateiq-account-reader-[a-z0-9-]{1,39}$/;
+
 /** The fields both sources provide, named as in config.json. */
 export const RUNTIME_CONFIG_KEYS = [
   "apiBaseUrl",
@@ -64,9 +72,10 @@ export const RUNTIME_CONFIG_KEYS = [
   "uploadOrigin",
   "reportsOrigin",
 ] as const;
-/** Optional key in config.json. Unlike RUNTIME_CONFIG_KEYS it may be absent. */
-export const OPTIONAL_RUNTIME_CONFIG_KEYS = ["selfSignUpEnabled"] as const;
+/** Optional keys in config.json. Unlike RUNTIME_CONFIG_KEYS they may be absent. */
+export const OPTIONAL_RUNTIME_CONFIG_KEYS = ["selfSignUpEnabled", "accountReaderRoleArn"] as const;
 const SELF_SIGNUP_ENV_NAME = "VITE_SELF_SIGNUP_ENABLED";
+const READER_ROLE_ENV_NAME = "VITE_ACCOUNT_READER_ROLE_ARN";
 type Field = (typeof RUNTIME_CONFIG_KEYS)[number];
 type RawConfig = Readonly<Record<Field, unknown>>;
 
@@ -93,7 +102,16 @@ function isLocalhost(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1";
 }
 
-function validate(raw: RawConfig, rules: Rules, selfSignUpEnabled: boolean): AppConfig {
+/** Undefined means that the key is absent. Any other value must be the ARN. */
+function readerRole(value: unknown, name: string): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || !ACCOUNT_READER_ROLE_ARN.test(value)) throw new ConfigError(name);
+  return value;
+}
+
+type Optional = Pick<AppConfig, "selfSignUpEnabled" | "accountReaderRoleArn">;
+
+function validate(raw: RawConfig, rules: Rules, optional: Optional): AppConfig {
   const fail = (field: Field): never => {
     throw new ConfigError(rules.name(field));
   };
@@ -172,7 +190,7 @@ function validate(raw: RawConfig, rules: Rules, selfSignUpEnabled: boolean): App
     logoutUri: logout.href,
     uploadOrigin: upload.origin,
     reportsOrigin: reports.origin,
-    selfSignUpEnabled,
+    ...optional,
   });
 }
 
@@ -205,7 +223,10 @@ export function loadConfig(env: Env): AppConfig {
       name: (field) => (field === "logoutUri" ? ENV_NAMES.redirectUri : ENV_NAMES[field]),
       allowLocalhost: true,
     },
-    flag !== false && flag !== "false",
+    {
+      selfSignUpEnabled: flag !== false && flag !== "false",
+      accountReaderRoleArn: readerRole(env[READER_ROLE_ENV_NAME] || undefined, READER_ROLE_ENV_NAME),
+    },
   );
 }
 
@@ -236,7 +257,10 @@ export function parseRuntimeConfig(value: unknown, appOrigin: string): AppConfig
   const flag = record.selfSignUpEnabled;
   if (flag !== undefined && typeof flag !== "boolean") throw new ConfigError("config.json selfSignUpEnabled");
   const raw = Object.fromEntries(RUNTIME_CONFIG_KEYS.map((f) => [f, record[f]])) as RawConfig;
-  const config = validate(raw, { name, allowLocalhost: false }, flag !== false);
+  const config = validate(raw, { name, allowLocalhost: false }, {
+    selfSignUpEnabled: flag !== false,
+    accountReaderRoleArn: readerRole(record.accountReaderRoleArn, "config.json accountReaderRoleArn"),
+  });
   if (new URL(config.redirectUri).origin !== appOrigin) throw new ConfigError(name("redirectUri"));
   return config;
 }

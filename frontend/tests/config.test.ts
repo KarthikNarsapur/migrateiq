@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError, loadConfig } from "../src/config";
-import { VALID_ENV } from "./helpers";
+import { READER_ROLE_ARN, VALID_ENV } from "./helpers";
 
 function withEnv(overrides: Record<string, string | undefined>) {
   return { ...VALID_ENV, ...overrides };
@@ -12,6 +12,15 @@ describe("loadConfig selfSignUpEnabled", () => {
     expect(loadConfig(withEnv({ VITE_SELF_SIGNUP_ENABLED: "true" })).selfSignUpEnabled).toBe(true);
     expect(loadConfig(withEnv({ VITE_SELF_SIGNUP_ENABLED: "false" })).selfSignUpEnabled).toBe(false);
     expect(() => loadConfig(withEnv({ VITE_SELF_SIGNUP_ENABLED: "no" }))).toThrow(ConfigError);
+  });
+});
+
+describe("loadConfig accountReaderRoleArn", () => {
+  it("is off when absent or empty, and takes only the exact role name", () => {
+    expect(loadConfig(VALID_ENV).accountReaderRoleArn).toBeNull();
+    expect(loadConfig(withEnv({ VITE_ACCOUNT_READER_ROLE_ARN: "" })).accountReaderRoleArn).toBeNull();
+    expect(loadConfig(withEnv({ VITE_ACCOUNT_READER_ROLE_ARN: READER_ROLE_ARN })).accountReaderRoleArn).toBe(READER_ROLE_ARN);
+    expect(() => loadConfig(withEnv({ VITE_ACCOUNT_READER_ROLE_ARN: `${READER_ROLE_ARN}/x` }))).toThrow(ConfigError);
   });
 });
 

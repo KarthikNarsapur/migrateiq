@@ -6,6 +6,7 @@
  *   /on-prem/history      the server list assessments of the last 7 days
  *   /aws-to-aws           collect and upload the inventory of an AWS account
  *   /aws-to-aws/history   the AWS account assessments of the last 7 days
+ *   /aws-to-aws/connect   connect an AWS account (App.tsx shows the overview while that is off)
  *   /azure-to-aws, /gcp-to-aws   the options that are not available yet
  *   /assessments/<uuid>   one assessment
  *
@@ -20,6 +21,7 @@ export const CALLBACK_PATH = "/auth/callback";
 const UPLOAD_PATH = "/on-prem/new";
 const HISTORY_PATH = "/on-prem/history";
 const AWS_HISTORY_PATH = "/aws-to-aws/history";
+const AWS_CONNECT_PATH = "/aws-to-aws/connect";
 
 /** The other options. The route name is also the path. */
 const OPTIONS = ["aws-to-aws", "azure-to-aws", "gcp-to-aws"] as const;
@@ -30,6 +32,7 @@ export type Route =
   | { readonly name: "upload" }
   | { readonly name: "history" }
   | { readonly name: "aws-history" }
+  | { readonly name: "aws-connect" }
   | { readonly name: "assessment"; readonly assessmentId: string };
 
 export function parseRoute(pathname: string): Route {
@@ -39,6 +42,7 @@ export function parseRoute(pathname: string): Route {
   if (option !== undefined) return { name: option };
   if (pathname === UPLOAD_PATH) return { name: "upload" };
   if (pathname === AWS_HISTORY_PATH) return { name: "aws-history" };
+  if (pathname === AWS_CONNECT_PATH) return { name: "aws-connect" };
   return { name: pathname === HISTORY_PATH ? "history" : "overview" };
 }
 
@@ -52,6 +56,8 @@ export function pathFor(route: Route): string {
       return HISTORY_PATH;
     case "aws-history":
       return AWS_HISTORY_PATH;
+    case "aws-connect":
+      return AWS_CONNECT_PATH;
     case "assessment":
       return `/assessments/${route.assessmentId}`;
     default:
