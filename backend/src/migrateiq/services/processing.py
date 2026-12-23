@@ -67,7 +67,12 @@ from migrateiq.core.report import (
 from migrateiq.core.sizing import ServerSizing, SizingReport, size_servers
 from migrateiq.core.tco import InvalidCostError, TcoResult, compute_tco, parse_monthly_cost
 from migrateiq.services.aws_account import aws_account_document
-from migrateiq.services.aws_advice import RESULT_TOO_LARGE, advice, no_advice
+from migrateiq.services.aws_advice import (
+    RESULT_TOO_LARGE,
+    STORED_MOVE_NOT_VALID,
+    advice,
+    no_advice,
+)
 from migrateiq.services.models import (
     ADVICE_SOURCE,
     COST_EXPLORER_SOURCE,
@@ -356,14 +361,14 @@ def process_assessment(
         )
     provider: PricingProvider | None = None
     move: MoveRequest | None = None
+    move_refused = False
     if aws_account:
         try:
             move = _stored_move(item.get(MOVE_ATTRIBUTE))
         except ValidationError:
-            logger.error("assessment_failed", reason="stored_move")
-            return settle(
-                repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_move"}, settings
-            )
+            # Such as a Region that is no longer offered. The rest of the result does not need it.
+            logger.error("aws_stored_move_refused")
+            move_refused = True
     else:
         try:
             current_monthly_cost = parse_monthly_cost(item.get("current_monthly_cost"))
@@ -442,7 +447,7 @@ def process_assessment(
 
     if provider is None:
         outcome = _finish_aws_account(
-            data, move, tenant, assessment_id, repo, s3, settings, deadline, logger
+            data, move, move_refused, tenant, assessment_id, repo, s3, settings, deadline, logger
         )
         _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger, correlation_id)
         return outcome
@@ -534,6 +539,7 @@ def _stored_move(value: object) -> MoveRequest | None:
 def _finish_aws_account(
     data: bytes,
     move: MoveRequest | None,
+    move_refused: bool,
     tenant: TenantContext,
     assessment_id: str,
     repo: TenantRepository,
@@ -554,12 +560,13 @@ def _finish_aws_account(
     document = aws_account_document(assessment_id, parsed)
     # Checked again before savings or a move are shown (services/results.py).
     document[ADVICE_SOURCE] = AWS_PRICE_LIST_SOURCE
-    document["aws"] |= advice(parsed, move, get_service_prices, logger)
+    refused = {"move_unavailable": STORED_MOVE_NOT_VALID} if move_refused else {}
+    document["aws"] |= advice(parsed, move, get_service_prices, logger) | refused
     deadline.check()
     payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_RESULT_BYTES:
         logger.warning("aws_advice_left_out")
-        document["aws"] |= no_advice(RESULT_TOO_LARGE, move)
+        document["aws"] |= no_advice(RESULT_TOO_LARGE, move) | refused
         payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_RESULT_BYTES:
         logger.warning("assessment_invalid", error_count=1)

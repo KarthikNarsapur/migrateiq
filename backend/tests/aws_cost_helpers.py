@@ -76,7 +76,13 @@ WINDOWS = "RunInstances:0002"
 DOCUMENT: dict[str, Any] = {
     "ec2": {
         "t2.medium": ec2("2 4 x86_64 yes", "0.05", "0.035", "0.025"),
-        "t3.medium": ec2("2 4 x86_64 yes", "0.04", "0.03", "0.02"),
+        "t3.medium": ec2(
+            "2 4 x86_64 yes",
+            "0.04",
+            "0.03",
+            "0.02",
+            **{WINDOWS: row(EC2_COLUMNS, "0.06", compute_1_no="0.053", instance_3_all="0.045")},
+        ),
         "t4g.medium": ec2("2 4 arm64 yes", "0.03", "0.02", "0.015"),
         "m4.xlarge": ec2("4 16 x86_64 yes", "0.21", "0.15", "0.1"),
         "m5.xlarge": ec2(
@@ -87,7 +93,8 @@ DOCUMENT: dict[str, Any] = {
             **{WINDOWS: row(EC2_COLUMNS, "0.4", compute_1_no="0.34", instance_3_all="0.3")},
         ),
         "m7a.xlarge": ec2("4 16 x86_64 yes", "0.22", "0.16", "0.11"),
-        "m5.4xlarge": ec2("16 64 x86_64 yes", "0.8", "0.56", "0.4"),
+        # AWS rounds each plan price, so the discount differs a little between the sizes.
+        "m5.4xlarge": ec2("16 64 x86_64 yes", "0.8", "0.565", "0.4"),
         "m5.large": ec2("2 8 x86_64 yes", "0.1", "0.07", "0.05"),
         "m5d.xlarge": ec2("4 16 x86_64 yes", "0.24", "0.17", "0.12"),
         "r5.large": ec2("2 16 x86_64 yes", "0.13", "0.09", "0.06"),

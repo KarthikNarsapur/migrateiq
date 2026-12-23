@@ -1288,8 +1288,8 @@ def test_another_account_in_the_same_region() -> None:
     assert plan.data[0].total_gb == 250
     assert (plan.data[0].transfer_cost, plan.transfer_total) == (None, None)
     assert plan.data[0].transfer_status is TransferStatus.SAME_REGION
-    assert plan.gaps.same_region_not_charged and plan.gaps.same_region_not_priced
-    assert move(**ESTATE).gaps.same_region_not_charged == ()
+    assert plan.gaps.same_region_not_priced
+    assert move(**ESTATE).gaps.same_region_not_priced == ()
 
 
 def test_running_both_sides_costs_the_target_for_those_days() -> None:

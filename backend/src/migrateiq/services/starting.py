@@ -205,7 +205,7 @@ def start_assessment(
 def _stored_outcome(repo: TenantRepository, sk: str) -> Outcome:
     stored = repo.get_item(sk)
     if stored is None:
-        raise InternalError("assessment_vanished")
+        raise NotFoundError("assessment_vanished")  # a concurrent DELETE won
     return outcome_from_item(stored)
 
 

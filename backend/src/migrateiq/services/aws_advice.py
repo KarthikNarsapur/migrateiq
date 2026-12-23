@@ -42,6 +42,7 @@ NOTHING_TO_MOVE = "nothing_to_move"
 CALCULATION_FAILED = "calculation_failed"
 RESULT_TOO_LARGE = "result_too_large"
 OLDER_RESULT = "older_result"
+STORED_MOVE_NOT_VALID = "stored_move_not_valid"
 
 _NEW_TYPE = frozenset({Kind.SMALLER, Kind.NEWER, Kind.GRAVITON})
 

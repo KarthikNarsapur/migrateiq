@@ -91,7 +91,6 @@ SAME_REGION_NOT_PRICED: Final = (
     NotIncluded.ENCRYPTION_AGAIN,
 )
 NOT_PRICED_NEEDS: Final = tuple(one for one in NotIncluded if one not in SAME_REGION_NOT_PRICED)
-SAME_REGION_NOT_CHARGED: Final = ("Data transfer between Regions, because the data stays in one",)
 
 _CENT = Decimal("0.01")
 _SHARE = Decimal("0.0001")
@@ -175,7 +174,7 @@ class EstimateGap(StrEnum):
 class TransferStatus(StrEnum):
     PRICED = "priced"
     NOT_PRICED = "not_priced"
-    SAME_REGION = "same_region"  # see SAME_REGION_NOT_CHARGED and SAME_REGION_NOT_PRICED
+    SAME_REGION = "same_region"  # no charge between Regions, but see SAME_REGION_NOT_PRICED
 
 
 class TiedTo(StrEnum):
@@ -311,7 +310,6 @@ class Gaps:
     buckets_without_region: tuple[str, ...]
     buckets_not_measured: int  # in no price and no share. They may simply be empty
     not_priced_needs: tuple[NotIncluded, ...]
-    same_region_not_charged: tuple[str, ...]
     same_region_not_priced: tuple[NotIncluded, ...]
 
 
@@ -1384,7 +1382,6 @@ def _plan(
             buckets_without_region=lost_buckets,
             buckets_not_measured=sum(Reason.NOT_MEASURED in i.reasons for i in raw),
             not_priced_needs=NOT_PRICED_NEEDS,
-            same_region_not_charged=SAME_REGION_NOT_CHARGED if same_region else (),
             same_region_not_priced=SAME_REGION_NOT_PRICED if same_region else (),
         ),
         customer_presentable=all(

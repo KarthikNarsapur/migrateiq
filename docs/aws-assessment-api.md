@@ -174,8 +174,8 @@ These follow from the kind, and have no note:
 ## Move
 
 `aws.move` is null when no move was asked for, and `aws.move_unavailable` is then null too. Otherwise it is an object, or null
-with `prices_unavailable`, `calculation_failed`, `result_too_large` (as above) or `nothing_to_move` (no resources in the
-source Regions).
+with `prices_unavailable`, `calculation_failed`, `result_too_large` (as above), `nothing_to_move` (no resources in the
+source Regions) or `stored_move_not_valid` (the stored choices are no longer accepted, such as a Region that is gone).
 
 ```json
 {
@@ -330,7 +330,8 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `hours_shared` | The bill has the hours of several part-time servers together |
 | `existing_plan_may_already_pay` | A Savings Plan is not used up |
 | `instead_of_1_year` | Replaces the 1-year commitment. Never add the two |
-| `a_new_server_may_use_the_plan` | A server that is not in the bill yet may use the plan first, and what it costs is not known |
+| `a_new_server_may_use_the_plan` | A server without a cost in the bill may use the plan first, and what it costs is not known |
+| `a_server_with_a_commitment_may_use_the_plan` | The commitment may cover it only in part, and what the rest costs is not known |
 
 ### `savings.no_plan` (`aws_optimise.NoPlan`)
 
@@ -342,6 +343,7 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `no_server_ran_all_month` | A plan is paid for every hour |
 | `existing_commitments_cover_unknown_hours` | The bill does not say in which hours the rest is on demand |
 | `a_server_that_is_not_in_the_bill_may_use_the_plan` | The plan is in `options` |
+| `a_server_that_a_commitment_may_cover_may_use_the_plan` | It may be covered only in part, and its price on demand is not known. The plan is in `options` |
 | `a_plan_would_not_be_cheaper` | It costs as much as today, or more |
 
 ### `move.services`, `move.not_priced` and `move.item_notes`: `service` (`aws_move.Service`)

@@ -322,6 +322,21 @@ class TestStart:
         expected = second.get("move") or (None if too_late else first.get("move"))
         assert item_of(api_env, assessment).get("move") == expected
 
+    def test_a_delete_just_before_the_move_is_written_is_a_404(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assessment = uploaded(api_env)
+        real = TenantRepository.replace_attribute_if
+
+        def deleted_first(self: TenantRepository, sk: str, **values: Any) -> bool:
+            self.delete_item(sk)
+            return real(self, sk, **values)
+
+        monkeypatch.setattr(TenantRepository, "replace_attribute_if", deleted_first)
+        assert start(assessment.assessment_id, {"move": MOVE})["statusCode"] == 404
+        assert api_env.table.scan()["Count"] == 0
+        assert queued_messages(api_env) == []
+
     def test_a_start_after_processing_changes_nothing(self, api_env: Any) -> None:
         assessment = uploaded(api_env)
         start(assessment.assessment_id, {"move": MOVE})
@@ -711,12 +726,19 @@ class TestWorker:
         "move",
         ["x", MOVE | {"target_region": "../x"}, MOVE | {"both_sides_days": Decimal("1.5")}, {}],
     )
-    def test_stored_choices_are_checked_again(self, api_env: Any, move: Any) -> None:
+    @pytest.mark.parametrize("limit", [None, 1_500])
+    def test_stored_choices_that_are_not_valid_only_cost_the_move(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, move: Any, limit: int | None
+    ) -> None:
+        if limit:
+            monkeypatch.setattr(processing, "MAX_RESULT_BYTES", limit)
         assessment = queued(api_env)
         update(api_env, assessment, move=move)
         assert run_worker("tenant-a", assessment.assessment_id) == OK
-        assert item_of(api_env, assessment)["status"] == "FAILED"
-        assert api_env.calls.operations == []
+        account = response_body(get(assessment.assessment_id))["aws"]
+        assert (account["move"], account["move_unavailable"]) == (None, "stored_move_not_valid")
+        assert account["savings_unavailable"] == ("result_too_large" if limit else None)
+        assert not is_visible(api_env, assessment.key)
 
     def test_no_name_id_or_amount_is_logged(
         self, api_env: Any, log_capture: Any, monkeypatch: pytest.MonkeyPatch

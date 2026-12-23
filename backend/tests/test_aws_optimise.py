@@ -392,6 +392,9 @@ def test_the_reason_why_there_is_no_plan() -> None:
     late = server(launched_at=BEFORE.replace(month=11, day=16))
     half = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "72", 360))
     assert optimise(half, servers=(late,)).no_plan is NoPlan.NONE_ALL_MONTH
+    again = server(launched_at=AFTER, cpu=cpu())
+    bill_of_it = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "144", 720))
+    assert optimise(bill_of_it, servers=(again,)).no_plan is None
     full = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "144", 720))
     plan = commitment(hourly_commitment=D("0.1"))
     unused = optimise(full, servers=(server(),), commitments=(plan,))
@@ -487,6 +490,43 @@ def test_a_new_server_with_a_discount_may_use_the_plan_first() -> None:
     assert option.notes == (SuggestionNote.UNBILLED_SERVERS,)
 
 
+def test_a_server_that_a_new_reservation_covers_in_part_may_use_the_plan_first() -> None:
+    """The reservation was bought after the month and is for a small part of m5.4xlarge. The plan
+    then goes to the rest of it, on which Linux with 40 % off saves nothing."""
+    windows = tuple(server(number, "t3.medium", operation=WINDOWS) for number in range(3, 43))
+    big = tuple(server(number, "m5.4xlarge") for number in (1, 2))
+
+    def estate(linux_net: str, how: str, count: int = 3) -> Optimisation:
+        owned = commitment(
+            "reserved_server",
+            region=REGION,
+            description="m5.large",
+            count=count,
+            hourly_commitment=None,
+        )
+        cost = bill(
+            line("APS3-BoxUsage:m5.4xlarge", "1152", 1440, net=linux_net),
+            line("APS3-BoxUsage:t3.medium", "1728", 28800),
+            payments=(
+                paid("BoxUsage:m5.4xlarge", "1152", 1440, how),
+                paid("BoxUsage:t3.medium", "1728", 28800, operation=WINDOWS),
+            ),
+        )
+        return optimise(cost, servers=(*big, *windows), commitments=(owned,))
+
+    result = estate("691.20", ON_DEMAND)
+    assert (plan_of(result), result.no_plan) == ([], NoPlan.NO_SAVING)
+    assert SkipReason.COMMITMENT in [one.reason for one in result.skipped]
+    # At list price it saves more there than on Windows.
+    result = estate("1152", ON_DEMAND)
+    assert (len(plan_of(result)), result.no_plan) == (1, None)
+    # With no hour on demand in the bill, nobody knows what it would cost.
+    result = estate("1152", RESERVED, count=20)
+    assert (plan_of(result), result.no_plan) == ([], NoPlan.COVERED_SERVERS)
+    option = max(pick(result, Kind.SAVINGS_PLAN), key=lambda one: "1 year" in one.proposed)
+    assert option.notes == (SuggestionNote.COVERED_SERVERS,)
+
+
 def test_a_new_database_does_not_take_the_advice_from_the_others() -> None:
     cost = bill(line("InstanceUsage:db.r5.large", "900", 3600, RDS))
     for count in (5, 6):
@@ -531,6 +571,7 @@ def test_the_codes_that_the_api_shows() -> None:
         "existing_plan_may_already_pay",
         "instead_of_1_year",
         "a_new_server_may_use_the_plan",
+        "a_server_with_a_commitment_may_use_the_plan",
     ]
 
 

@@ -145,7 +145,7 @@ class TestContract:
 
     def test_the_document_lists_the_codes_for_a_missing_part(self) -> None:
         names = ("PRICES_UNAVAILABLE", "NO_RESOURCES", "NOTHING_TO_MOVE", "CALCULATION_FAILED")
-        names += ("RESULT_TOO_LARGE", "OLDER_RESULT")
+        names += ("RESULT_TOO_LARGE", "OLDER_RESULT", "STORED_MOVE_NOT_VALID")
         text = DOC.read_text()
         assert all(f"`{getattr(aws_advice, name)}`" in text for name in names)
         assert f"`{WARNING_PAYMENTS_EXCEED_LINES}`" in text

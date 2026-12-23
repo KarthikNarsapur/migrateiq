@@ -445,7 +445,11 @@ def test_without_a_bill_list_prices_are_used_and_marked() -> None:
     ("launched", "hours", "share"),
     [
         (BEFORE, 336, D(1)),
-        (BEFORE, 168, D("0.5")),
+        # On for longer than the CPU data go back, so gaps in them do not matter.
+        (BEFORE, 168, D(1)),
+        (BEFORE, None, D(1)),
+        (NOW - timedelta(hours=336), None, D(1)),
+        (NOW - timedelta(hours=335), None, None),
         # 12 days before the file. Other CPU hours than that: it was off for some time.
         (AFTER, 288, D(1)),
         (AFTER, 168, D("0.5")),
@@ -455,7 +459,6 @@ def test_without_a_bill_list_prices_are_used_and_marked() -> None:
         (NOW - timedelta(hours=3), 140, D(140) / 336),
         # New for less than a week: nobody knows yet.
         (NOW - timedelta(hours=100), 100, None),
-        (BEFORE, None, None),
     ],
 )
 def test_without_a_bill_the_cpu_data_show_how_much_a_server_runs(
@@ -466,6 +469,26 @@ def test_without_a_bill_the_cpu_data_show_how_much_a_server_runs(
     assert found.hours == D(730) * (1 if share is None else share)
     assert found.total == found.hours / 5
     assert (found.steady, found.hours_unclear) == (share == 1, share is None)
+
+
+def test_a_fleet_that_was_started_again_after_the_month_still_ran_all_of_it() -> None:
+    def steady(hours: int, cpu_hours: int = 336) -> list[bool]:
+        again = NOW - timedelta(days=7)
+        fleet = tuple(server(n, launched_at=again, cpu=cpu(hours=cpu_hours)) for n in range(3))
+        cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", D(hours) / 5, hours))
+        return [one is not None and one.steady for one in costs(cost, servers=fleet).servers]
+
+    assert steady(2160) == [True] * 3
+    assert steady(1440) == [False] * 3  # not enough hours for all of the month
+    assert steady(2160, cpu_hours=140) == [False] * 3
+
+
+def test_a_discount_of_a_deleted_system_is_not_the_one_of_a_new_server() -> None:
+    """Without the list of payments. The hours cost twice the Linux price, so they are Windows."""
+    cost = bill(line("APS3-BoxUsage:m5.xlarge", "288", 720))
+    for launched, open_part in ((BEFORE, D(144)), (AFTER, D(0))):
+        [found] = costs(cost, servers=(server(launched_at=launched, cpu=cpu()),)).servers
+        assert found.on_demand == open_part
 
 
 def test_without_a_bill_the_cpu_data_show_how_much_a_database_runs() -> None:

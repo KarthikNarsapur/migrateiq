@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 from functools import partial
+from typing import NamedTuple
 
 from migrateiq.core.aws_costs import (
     MIN_HISTORY_HOURS,
@@ -31,7 +32,7 @@ from migrateiq.core.aws_costs import (
     Unmatched,
     deployments,
     disk_items,
-    is_newer_than_bill,
+    family,
     list_disk,
     running_share,
 )
@@ -121,6 +122,7 @@ class SuggestionNote(StrEnum):
     UNUSED_PLAN = "existing_plan_may_already_pay"
     THREE_YEARS = "instead_of_1_year"
     UNBILLED_SERVERS = "a_new_server_may_use_the_plan"
+    COVERED_SERVERS = "a_server_with_a_commitment_may_use_the_plan"
 
 
 class NoPlan(StrEnum):
@@ -135,7 +137,15 @@ class NoPlan(StrEnum):
     HOURS_UNKNOWN = "existing_commitments_cover_unknown_hours"
     # The plan is shown as an option. A server without a cost may use it first and save less.
     UNBILLED_SERVERS = "a_server_that_is_not_in_the_bill_may_use_the_plan"
+    # The same for one that a commitment may cover, but only in part, and whose price is not known.
+    COVERED_SERVERS = "a_server_that_a_commitment_may_cover_may_use_the_plan"
     NO_SAVING = "a_plan_would_not_be_cheaper"
+
+
+_UNKNOWN_FIRST = {
+    NoPlan.UNBILLED_SERVERS: SuggestionNote.UNBILLED_SERVERS,
+    NoPlan.COVERED_SERVERS: SuggestionNote.COVERED_SERVERS,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +350,14 @@ class _Remaining:
     share: Decimal
 
 
+class _PlanUse(NamedTuple):
+    """How a server uses a Savings Plan. AWS serves the lowest ratio first."""
+
+    ratio: Decimal  # price with the plan, as a share of the list price
+    worth: Decimal  # on-demand USD that one USD of plan replaces
+    usd: Decimal  # of plan it can use: per hour if it runs all the time, otherwise in the month
+
+
 def _enough(usage: Usage | None) -> bool:
     return usage is not None and usage.hours >= MIN_HISTORY_HOURS
 
@@ -502,6 +520,8 @@ class _Finder:
         self.skipped: list[Skipped] = []
         self.remaining: list[tuple[AwsServer, ComputeCost, _Remaining]] = []
         self._types: dict[tuple[object, ...], list[_Type]] = {}
+        # The lowest price on demand as a share of the list price, by operating system.
+        self._paid: dict[str, Decimal] = {}
         # Databases that run all the time, by what a reservation is for: the on-demand cost of a
         # full month, and the part of the month that is in the bill.
         self.reservable: dict[
@@ -789,37 +809,59 @@ class _Finder:
             if server.state in RUNNING and server.lifecycle == "on-demand"
         )
 
-    def _unbilled(
-        self, years: int, paid: Mapping[str, Decimal]
-    ) -> tuple[list[tuple[Decimal, Decimal, Decimal]], bool]:
-        """Servers that can use a plan and have no cost in the bill, as in `savings_plan`. They are
-        taken to run all the time, with the largest discount that a server with the same operating
-        system has. Also whether that is known for all of them."""
-        found, known = [], True
+    def _plan_rates(self, name: str, server: AwsServer, years: int) -> tuple[Decimal, Decimal]:
+        """The price of an hour with a plan, and the list price. Zero when one is not known."""
+        prices = self.prices.get(server.region)
+        if prices is None:
+            return ZERO, ZERO
+        planned = prices.ec2_savings_plan(
+            name, server.operation, Plan.COMPUTE, years, Payment.NO_UPFRONT
+        )
+        listed = prices.ec2_on_demand(name, server.operation)
+        return (planned, listed) if planned and listed else (ZERO, ZERO)
+
+    def _paid_rate(self, server: AwsServer, cost: ComputeCost | None) -> Decimal | None:
+        """The least this one pays on demand, as a share of the list price. When the bill does not
+        say it, the least that any server with its operating system pays."""
+        if not self._paid:
+            for one, known in zip(self.inventory.servers, self.costs.servers, strict=True):
+                listed = self._plan_rates(one.type, one, 1)[1]
+                if known and known.hourly is not None and listed:
+                    rate = known.hourly / listed
+                    self._paid[one.operation] = min(rate, self._paid.get(one.operation, rate))
+        listed = self._plan_rates(server.type, server, 1)[1]
+        if cost and cost.hourly is not None and listed:
+            return cost.hourly / listed
+        return self._paid.get(server.operation)
+
+    def _also_first(self, years: int) -> tuple[list[_PlanUse], set[NoPlan]]:
+        """Servers without a known on-demand cost that a plan may pay for first: those without a
+        cost, such as new ones, and those that a commitment may cover, but perhaps only in part.
+        They are taken to use as much as they can. Also why the plan is only an option, when nobody
+        knows what one of them pays."""
+        found: list[_PlanUse] = []
+        unknown: set[NoPlan] = set()
         for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
-            if (
-                self.costs.basis is Basis.LIST
-                or cost is not None
-                or not is_newer_than_bill(server, self.inventory.cost)
-                or server.state not in RUNNING
-                or _skip_server(server, None) is not SkipReason.NO_COST
-            ):
+            if server.state not in RUNNING:
                 continue
-            prices = self.prices.get(server.region)
-            if prices is None:
+            reason = _skip_server(server, cost)
+            if cost is None:
+                if reason is not SkipReason.NO_COST:
+                    continue
+            elif reason is not SkipReason.COMMITMENT:
                 continue
-            planned = prices.ec2_savings_plan(
-                server.type, server.operation, Plan.COMPUTE, years, Payment.NO_UPFRONT
-            )
-            listed = prices.ec2_on_demand(server.type, server.operation)
-            if not planned or not listed:
+            # The discount can be so large that nothing is known to be paid for the part on demand.
+            open_share = 1 if cost is None or cost.may_be_covered else cost.on_demand_share
+            planned, listed = self._plan_rates(server.type, server, years)
+            if not planned or not open_share:
                 continue
-            if server.operation in paid:
-                worth = paid[server.operation] * listed / planned
-                found.append((planned / listed, worth, planned * self.costs.month_hours))
-            else:
-                known = False
-        return found, known
+            rate = self._paid_rate(server, cost)
+            if rate is None:
+                unknown.add(NoPlan.COVERED_SERVERS if cost else NoPlan.UNBILLED_SERVERS)
+                continue
+            hours = self.costs.month_hours * open_share * (self._share_now(server) if cost else 1)
+            found.append(_PlanUse(planned / listed, rate * listed / planned, planned * hours))
+        return found, unknown
 
     def _share_now(self, server: AwsServer) -> Decimal:
         """The largest part of the time it can be running. One that is on for a week stays on."""
@@ -834,33 +876,24 @@ class _Finder:
         month = self.costs.month_hours
         alike = self._alike()
         base = ZERO
-        # Price of the plan as a share of the list price, on-demand USD that one USD of plan
-        # replaces, and USD of plan the server can use: per hour, and in the month for the others.
-        always: list[tuple[Decimal, Decimal, Decimal]] = []
-        others: list[tuple[Decimal, Decimal, Decimal]] = []
-        # The lowest price on demand as a share of the list price, by operating system.
-        paid: dict[str, Decimal] = {}
+        always: dict[tuple[str, str, str], list[_PlanUse]] = defaultdict(list)
+        others: list[_PlanUse] = []
         for server, cost, left in self.remaining:
-            prices = self.prices[server.region]
-            planned = prices.ec2_savings_plan(
-                left.name, server.operation, Plan.COMPUTE, years, Payment.NO_UPFRONT
-            )
-            listed = prices.ec2_on_demand(left.name, server.operation)
-            if not planned or not listed or not left.share:
+            planned, listed = self._plan_rates(left.name, server, years)
+            if not planned or not left.share:
                 continue
             # At list price for the plan, so a discount of the customer can only add to the saving.
             hourly = planned * left.share
             if cost.steady and (alike or cost.on_demand_share == 1):
                 worth = left.on_demand / (hourly * month)
-                always.append((planned / listed, worth, hourly))
+                group = (server.region, family(left.name), server.operation)
+                always[group].append(_PlanUse(planned / listed, worth, hourly))
                 base += hourly if worth > 1 else ZERO
             else:
                 worth = left.on_demand / (hourly * cost.hours)
                 # The bill has fewer hours of a server that is new.
                 hours = max(cost.hours, month * self._share_now(server))
-                others.append((planned / listed, worth, planned * hours))
-            rate = worth * planned / listed
-            paid[server.operation] = min(rate, paid.get(server.operation, rate))
+                others.append(_PlanUse(planned / listed, worth, planned * hours))
         commitment = (base * COMMITMENT_SHARE).quantize(_COMMITMENT_STEP, rounding=ROUND_DOWN)
         if not commitment:
             if always:
@@ -868,8 +901,13 @@ class _Finder:
             if any(cost.steady for _, cost, _ in self.remaining):
                 return NoPlan.NO_SAVING if alike else NoPlan.HOURS_UNKNOWN
             return NoPlan.NONE_ALL_MONTH if self.remaining else NoPlan.NO_SERVERS
-        unbilled, known = self._unbilled(years, paid)
-        today = _replaced(always, others + unbilled, commitment, month)
+        first, unknown = self._also_first(years)
+        orders, moved = self._any_size(always, years)
+        today = min(
+            _replaced(uses, others + first, commitment, month, taken)
+            for uses in orders
+            for taken in (ZERO, moved)
+        )
         main = years == 1
         made = _suggest(
             Kind.SAVINGS_PLAN,
@@ -887,10 +925,52 @@ class _Finder:
         )
         if not made:
             return NoPlan.NO_SAVING
-        self.found += (
-            made if known else [_option(one, SuggestionNote.UNBILLED_SERVERS) for one in made]
-        )
-        return None if known else NoPlan.UNBILLED_SERVERS
+        for reason in sorted(unknown):
+            made = [_option(one, _UNKNOWN_FIRST[reason]) for one in made]
+        self.found += made
+        return min(unknown, default=None)
+
+    def _any_size(
+        self, always: Mapping[tuple[str, str, str], list[_PlanUse]], years: int
+    ) -> tuple[tuple[list[_PlanUse], list[_PlanUse]], Decimal]:
+        """The uses in the order of AWS at its two extremes, and what existing plans may pay for
+        more than in the billed month, in USD of plan per hour.
+
+        A commitment may pay for another size of a family than in that month, and the plan prices
+        of the sizes differ a little, because AWS rounds them. So a family with a commitment
+        counts at its worst size. A plan also moves to a new type on which it saves more."""
+        sizes: dict[tuple[str, str, str], list[_PlanUse]] = defaultdict(list)
+        for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
+            planned, listed = self._plan_rates(server.type, server, years)
+            rate = self._paid_rate(server, cost)
+            if cost and cost.on_demand_share < 1 and planned:
+                # Without a rate no size of it is on demand, so its worth is not used.
+                worth = ZERO if rate is None else rate * listed / planned
+                group = (server.region, family(server.type), server.operation)
+                use = _PlanUse(planned / listed, worth, planned * cost.plan_share)
+                sizes[group].append(use)
+        last = free = ZERO
+        low, high, moved = [], [], self.costs.plans_nearly_used / self.costs.month_hours
+        for group in {**always, **sizes}:
+            uses, covered = always.get(group, []), sizes.get(group, [])
+            if not covered:
+                low += uses
+                high += uses
+                continue
+            ratios = [one.ratio for one in uses + covered]
+            worst = min(one.worth for one in uses + covered)
+            low += [_PlanUse(min(ratios), worst, one.usd) for one in uses]
+            high += [_PlanUse(max(ratios), worst, one.usd) for one in uses]
+            in_plans = sum((one.usd for one in covered), ZERO)
+            moved += in_plans * (max(ratios) / min(ratios) - 1)
+            if in_plans:
+                last, free = max(last, *ratios), free + in_plans
+        for one in sorted(use for uses in always.values() for use in uses):
+            if one.ratio < last:
+                usd = min(one.usd, free)
+                free -= usd
+                moved += usd * (last / one.ratio - 1)
+        return (low, high), moved
 
     # -- Reserved databases -------------------------------------------------
 
@@ -942,12 +1022,14 @@ class _Finder:
 
 
 def _replaced(
-    always: list[tuple[Decimal, Decimal, Decimal]],
-    others: list[tuple[Decimal, Decimal, Decimal]],
+    always: list[_PlanUse],
+    others: list[_PlanUse],
     commitment: Decimal,
     month: Decimal,
+    taken: Decimal,
 ) -> Decimal:
-    """On-demand USD a month that the plan replaces at least.
+    """On-demand USD a month that the plan replaces at least, after existing plans have `taken`
+    their part.
 
     AWS uses a plan first where it saves the largest share of the list price. That can be a server
     on which this customer, with a discount, saves less. A server that is not always on may come
@@ -956,7 +1038,9 @@ def _replaced(
     total, open_part = ZERO, commitment
     best_at: dict[Decimal, Decimal] = {}
     for ratio, worth, hourly in sorted(always):
-        used = min(open_part, hourly)
+        gone = min(taken, hourly)
+        taken -= gone
+        used = min(open_part, hourly - gone)
         if used:
             total += worth * used * month
             best_at[ratio] = max(worth, best_at.get(ratio, ZERO))

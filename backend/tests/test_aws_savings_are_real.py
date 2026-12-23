@@ -153,7 +153,7 @@ def server_account(
     billed: bool = True,
 ) -> tuple[AwsInventory, list[Machine], Truth]:
     """`part_time`: some run by day or by night only. `changing`: some were made in the middle of
-    the billed month, or after it."""
+    the billed month, or after it, or were stopped and started after it."""
     pick = random.Random(seed)  # noqa: S311
     machines = [
         ("m5.xlarge", LINUX),
@@ -161,7 +161,9 @@ def server_account(
         ("m5.large", LINUX),
         ("m4.xlarge", LINUX),
         ("t2.medium", LINUX),
+        ("m5.4xlarge", LINUX),
         ("m5.xlarge", WINDOWS),
+        ("t3.medium", WINDOWS),
     ]
     schedules = ("always", "always", "office", "night", "half") if part_time else ("always",)
 
@@ -171,12 +173,13 @@ def server_account(
     fleet = some(pick.randint(1, 8 if part_time else 14))
     gone = some(pick.choice((0, 0, 1, 4)))
     # Made before the month, in its middle, or so many days before the file.
-    ages = [pick.choice(("old", "old", MIDDLE, 3, 9, 12, 20)) if changing else "old" for _ in fleet]
+    moments = ("old", "again", "again", MIDDLE, 3, 9, 12, 20) if changing else ("old",)
+    ages = [pick.choice(moments) for _ in fleet]
     none = Truth({}, ("m5", ZERO), ZERO, {LINUX: ZERO, WINDOWS: ZERO}, ZERO)
     commitments: list[Commitment] = []
     before = now = none
     if billed and pick.random() < 0.5:  # list prices know no discount
-        discounts = [D("0"), D("0.1"), D("0.3")]
+        discounts = [D("0"), D("0.1"), D("0.3"), D("0.4")]
         before = now = replace(
             none,
             discount={LINUX: pick.choice(discounts), WINDOWS: pick.choice(discounts)},
@@ -208,7 +211,7 @@ def server_account(
     if pick.random() < 0.7:  # otherwise all of them were bought after the billed month
         before = now
 
-    first = [one for one, age in zip(fleet, ages, strict=True) if age == "old"] + gone
+    first = [one for one, age in zip(fleet, ages, strict=True) if age in ("old", "again")] + gone
     second = first + [one for one, age in zip(fleet, ages, strict=True) if age == MIDDLE]
     halves: dict[tuple[str, str, str], list[Decimal]] = defaultdict(lambda: [ZERO, ZERO, ZERO])
     for order in (first, second):
@@ -241,6 +244,8 @@ def server_account(
             return usage, YEAR_END - timedelta(hours=pick.choice((3, 5, 288)))
         if age == "old":
             return usage, BEFORE
+        if age == "again":
+            return usage, YEAR_END - timedelta(days=pick.choice((2, 8, 15)))
         return usage, MIDDLE if age == MIDDLE else YEAR_END - timedelta(days=days)
 
     servers = []
