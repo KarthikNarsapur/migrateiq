@@ -40,7 +40,7 @@ from aws_cost_helpers import (
     server,
 )
 from migrateiq.core.aws_costs import compute_costs
-from migrateiq.core.aws_inventory import AwsInventory, Commitment
+from migrateiq.core.aws_inventory import AwsInventory, Commitment, Usage
 from migrateiq.core.aws_optimise import Kind, find_savings
 from migrateiq.core.service_prices import Deployment, Payment, Plan
 
@@ -157,9 +157,7 @@ def server_account(
         return [(*pick.choice(machines), pick.choice(schedules)) for _ in range(count)]
 
     fleet = some(pick.randint(1, 8 if part_time else 14))
-    # Hours of a deleted server are taken for hours of a part-time one of the same type, which the
-    # result says (Limit.NEW_FOR_OLD). So these accounts have only one of the two.
-    gone = [] if part_time else some(pick.choice((0, 0, 1, 4)))
+    gone = some(pick.choice((0, 0, 1, 4)))
     none = Truth({}, ("m5", ZERO), ZERO, {LINUX: ZERO, WINDOWS: ZERO}, ZERO)
     commitments: list[Commitment] = []
     before = now = none
@@ -214,13 +212,18 @@ def server_account(
     )
     idle, busy = cpu(p95=20, average=4, maximum=40), cpu(p95=90)
     memory = cpu(p95=20, average=20, maximum=30)
+
+    def seen(runs: str) -> Usage | None:
+        usage = pick.choice((idle, busy, None))
+        return usage and replace(usage, hours=len(RUNS[runs]) * 14)
+
     servers = tuple(
         server(
             number,
             name,
             operation=operation,
             launched_at=BEFORE if runs == "always" else AFTER,
-            cpu=pick.choice((idle, busy, None)),
+            cpu=seen(runs),
             memory=pick.choice((None, memory)),
         )
         for number, (name, operation, runs) in enumerate(fleet, 1)
@@ -287,14 +290,19 @@ def test_databases_and_disks() -> None:
         dear = pick.choice((0, 0, 1))  # a deleted engine that costs far more
         kind = pick.choice(("db.m5.xlarge", "db.m4.xlarge", "db.r5.large"))
 
-        def price(name: str, engine: str) -> Decimal:
-            return P.database_on_demand(name, engine, None, Deployment.SINGLE_AZ) * MONTH
+        def price(name: str, engine: str, runs: str = "always") -> Decimal:
+            hourly = P.database_on_demand(name, engine, None, Deployment.SINGLE_AZ)
+            return hourly * len(RUNS[runs]) * 30
 
-        live = [pick.choice(engines) for _ in range(pick.randint(1, 6))]
-        gone = [pick.choice(engines) for _ in range(pick.choice((0, 0, 2)))]
-        gross = sum((price(kind, e) for e in live + gone), ZERO) + dear * 1500
-        net = sum((price(kind, e) * (1 - discount[e]) for e in live + gone), ZERO) + dear * 1500
-        hours = MONTH * (len(live) + len(gone) + dear)
+        times = ("always", "always", "office", "half")
+        live, gone = (
+            [(pick.choice(engines), pick.choice(times)) for _ in range(count)]
+            for count in (pick.randint(1, 6), pick.choice((0, 0, 2)))
+        )
+        everything = [(engine, price(kind, engine, runs)) for engine, runs in live + gone]
+        gross = sum((amount for _, amount in everything), ZERO) + dear * 1500
+        net = sum((a * (1 - discount[e]) for e, a in everything), ZERO) + dear * 1500
+        hours = sum(len(RUNS[runs]) * 30 for _, runs in live + gone) + dear * MONTH
         sizes = [pick.randint(1, 3000) for _ in range(4)]
         disk_net = 1 - pick.choice((ZERO, D("0.15")))
         size = sum(sizes) + pick.choice((0, 700))
@@ -308,9 +316,15 @@ def test_databases_and_disks() -> None:
                     f"d{number}",
                     kind,
                     engine=engine,
-                    cpu=pick.choice((cpu(), cpu(p95=20, average=4, maximum=40))),
+                    cpu=pick.choice(
+                        (
+                            None,
+                            cpu(hours=len(RUNS[runs]) * 14),
+                            cpu(p95=20, average=4, maximum=40, hours=len(RUNS[runs]) * 14),
+                        )
+                    ),
                 )
-                for number, engine in enumerate(live)
+                for number, (engine, runs) in enumerate(live)
             ),
             disks=tuple(disk(number, size=size) for number, size in enumerate(sizes)),
         )
@@ -323,14 +337,18 @@ def test_databases_and_disks() -> None:
                 continue
             claimed += one.saving
             if one.resource.kind == "database":
-                engine = live[int(one.resource.id[1:])]
+                engine, runs = live[int(one.resource.id[1:])]
                 classes[one.resource.id] = one.proposed
-                change = price(kind, engine) - price(one.proposed, engine)
+                change = price(kind, engine, runs) - price(one.proposed, engine, runs)
                 real += change * (1 - discount[engine])
             elif one.kind is Kind.RESERVATION:
                 name, engine = one.resource.id.split(", ")[:2]
                 count = int(one.proposed.split()[0])
-                same = [n for n, e in enumerate(live) if e == engine and classes[f"d{n}"] == name]
+                same = [
+                    number
+                    for number, now in enumerate(live)
+                    if now == (engine, "always") and classes[f"d{number}"] == name
+                ]
                 assert count <= len(same)
                 hourly = P.database_reserved(
                     name, engine, None, Deployment.SINGLE_AZ, 1, Payment.NO_UPFRONT

@@ -71,6 +71,10 @@ _NEEDS_DISCOUNT = (
     "The list price of the new type is not below what is paid today. This saves only if today's "
     "discount also applies to the new type, so it is not in the total."
 )
+_HOURS_UNCLEAR = (
+    "The file does not show how long this one ran last month, and its cost can be that of a "
+    "deleted one, so this is not in the total."
+)
 _HOURS_SHARED = (
     "The bill has the hours of all servers of this type together, and some ran only part of the "
     "month. They do not all get the same change, so this is not in the total."
@@ -111,6 +115,8 @@ class SkipReason(StrEnum):
     SPECIAL_HARDWARE = "special_hardware"
     # A newer type of the same size can still be suggested.
     CPU_HISTORY = "not_enough_cpu_history"
+    # Changes are still suggested, but not in the total.
+    HOURS_UNCLEAR = "hours_it_ran_last_month_not_known"
 
 
 class NoPlan(StrEnum):
@@ -506,6 +512,21 @@ class _Finder:
         if _plain(machine.name) is None:
             self.skip(machine.resource, SkipReason.SPECIAL_HARDWARE)
 
+    def unclear(
+        self,
+        resource: Resource,
+        name: str,
+        cost: ComputeCost,
+        found: list[Suggestion],
+        remaining: _Remaining,
+    ) -> tuple[list[Suggestion], _Remaining]:
+        """Changes of a machine that may not have run the hours it was given are options."""
+        if not cost.hours_unclear:
+            return found, remaining
+        self.skip(resource, SkipReason.HOURS_UNCLEAR)
+        options = [_option(one, _HOURS_UNCLEAR) if one.in_total else one for one in found]
+        return options, _Remaining(name, cost.on_demand, cost.on_demand_share)
+
     def servers(self) -> None:
         changes: list[tuple[AwsServer, ComputeCost, list[Suggestion], _Remaining]] = []
         for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
@@ -544,6 +565,7 @@ class _Finder:
                 self.skip(resource, SkipReason.NO_PRICE)
             if self.costs.unused_plans:
                 found = [_option(one, _UNUSED_PLAN) for one in found]
+            found, remaining = self.unclear(resource, server.type, cost, found, remaining)
             changes.append((server, cost, found, remaining))
 
         # The hours of all of them together are known, so the sum is right only for one change.
@@ -626,9 +648,11 @@ class _Finder:
                 "Check first that the engine version supports the new class.",
             )
             self.name_gaps(machine)
-            found, remaining = _improve(machine, self.costs.basis)
+            found, remaining = self.unclear(
+                resource, one.class_name, cost.compute, *_improve(machine, self.costs.basis)
+            )
             self.found += found
-            if cost.compute.steady:
+            if cost.compute.steady and not cost.compute.hours_unclear:
                 self.reservable[
                     one.region, remaining.name, one.engine, one.licence, deployment
                 ].append(remaining.on_demand)
@@ -735,32 +759,24 @@ class _Finder:
 
     # -- Savings Plans ------------------------------------------------------
 
-    def _coverage(self) -> tuple[bool, bool]:
-        """Whether existing commitments cover every hour alike, and whether at least a server that
-        they did not cover last month stays uncovered in every hour.
+    def _alike(self) -> bool:
+        """Whether existing commitments cover every hour alike.
 
         The bill has no hours of the day. A commitment that covers half of the hours of a server may
         do so at night only, when other servers are off. All hours are alike only if every server
-        that can use the commitment runs all the time. A commitment that needs part-time servers
-        to be used up may have been used by a deleted one, and is free for others at night now.
+        that can use the commitment runs all the time.
         """
-        alike = True
-        not_steady: dict[tuple[str, str, str], Decimal] = defaultdict(Decimal)
-        for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
-            if server.state not in RUNNING or server.lifecycle != "on-demand":
-                continue
-            alike = alike and cost is not None and cost.steady
-            if cost:
-                covered = cost.hours * (1 - cost.on_demand_share)
-                always = cost.hours if cost.steady else ZERO
-                not_steady[server.region, server.type, server.operation] += covered - always
-        return alike, all(hours <= 0 for hours in not_steady.values())
+        return all(
+            cost is not None and cost.steady
+            for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True)
+            if server.state in RUNNING and server.lifecycle == "on-demand"
+        )
 
     def savings_plan(self, years: int) -> NoPlan | None:
         """One plan for all servers that run all the time, on what the suggestions leave over.
         Returns the reason when there is none."""
         month = self.costs.month_hours
-        alike, stable = self._coverage()
+        alike = self._alike()
         base = ZERO
         # Price of the plan as a share of the list price, on-demand USD that one USD of plan
         # replaces, and USD of plan the server can use: per hour, and in the month for the others.
@@ -776,7 +792,7 @@ class _Finder:
                 continue
             # At list price for the plan, so a discount of the customer can only add to the saving.
             hourly = planned * left.share
-            if cost.steady and (alike or (stable and cost.on_demand_share == 1)):
+            if cost.steady and (alike or cost.on_demand_share == 1):
                 worth = left.on_demand / (hourly * month)
                 always.append((planned / listed, worth, hourly))
                 base += hourly if worth > 1 else ZERO

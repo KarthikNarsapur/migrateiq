@@ -16,8 +16,13 @@ not be shown (`CLAUDE.md`, rule 13).
 - Each line belongs to a Region, a service and a usage type. The names are in tables at the top of `aws_costs.py`.
 - It is shared over the resources that match it now: disks and buckets by size, extra IOPS and throughput by amount,
   databases by hours and, for different engines in one class, by list price.
-- Server hours are first split by operating system and by how they were paid for. A server that has run since before the
-  month gets the whole month. Hours left over go to servers started during or after it, at most one month each.
+- Server hours are first split by operating system and by how they were paid for. A server gets the hours since its last
+  start. One that was started after the month gets the part of the month that its CPU data show: AWS has a value for
+  each hour in which a server runs, so 140 of the last 336 hours are 300 of 720. Databases get their hours in the same
+  way, and a Multi-AZ cluster uses the data of its instances.
+- A server or database without CPU data gets what the others leave, at most one month. The same is true for databases
+  when the bill has too few hours for all of them. These can be the hours of a deleted one, so their changes are options
+  outside the total (`SkipReason.HOURS_UNCLEAR`), and they get no commitment.
 - No share is above its list price, because a dearer engine or operating system that is gone may be in the same line.
 - What is left is **unmatched**, with a reason: another service, an unknown usage type, a commitment fee, no resource
   (deleted, stopped or restarted), or cannot be split. Resources and unmatched parts add up to the bill exactly.
@@ -63,6 +68,8 @@ not be shown (`CLAUDE.md`, rule 13).
 - Hours of servers that are gone are taken from the on-demand ones first: their commitments now pay for other servers.
 - **Reservations** are compared by AWS's size units in each family. If more is reserved than running servers use, no
   saving is claimed for that family.
+- When the bill has hours of deleted servers, or hours that may be theirs, only servers that surely ran are proof that a
+  commitment is in use. A part-time server leaves it free while it is off.
 - **Savings Plans** that are not used up may already pay for any server. Then changes of servers are options outside the
   total, and no new plan is suggested. For an unused EC2 Instance plan, whose family the file does not name, nothing is
   suggested for servers in its Region.
@@ -77,7 +84,7 @@ not be shown (`CLAUDE.md`, rule 13).
 - **The bill does not say in which hours a commitment was used.** It may cover an always-on server only at night, when
   the office servers are off, and then a new plan is not used by day. So an always-on server counts for a new plan only if:
   - every server that is on demand runs all month, so all hours are alike; or
-  - no hour of its type was covered, and no existing commitment needs part-time servers to be used up.
+  - no hour of its type was covered.
 
   Without commitments, always-on servers get the full advice, whatever the others do.
 - If no 1-year plan is advised, `no_plan` has the reason:
@@ -110,7 +117,7 @@ not be shown (`CLAUDE.md`, rule 13).
 | `NEW_FOR_OLD` | With a bill | A new resource may have replaced a deleted one and got its cost |
 | `SAME_DISCOUNT` | With a bill | A new type is taken to get today's discount |
 | `PLAN_NEARLY_USED` | A plan is up to 2 % unused | It counts as used up |
-| `HOURS_SHARED` | Several servers of a type, some part-time | They get equal parts of the hours |
+| `HOURS_SHARED` | Several servers of a type, some part-time | The hours, or those that a commitment covered, are split in proportion |
 
 ## Constants
 
@@ -146,12 +153,14 @@ held down, so its use says too little.
 
 `tests/test_aws_savings_are_real.py` makes random accounts, bills them hour by hour with a small copy of AWS's rules, and
 checks that the claimed saving is never above the real one. Servers run always, in office hours, at night or for half of
-the day. These cases are outside it:
+the day, some without CPU data, and some servers and databases are deleted. These cases are outside it:
 
 - A discount that is only for today's type, where the new list price is still below today's price: the real saving is then
   smaller than the one shown.
-- A deleted server together with a part-time one of the same type. The part-time one gets the hours of both, up to a full
-  month, so its saving can be too high.
+- An hour with CPU data counts as a full hour. A server that is started and stopped within the hour every day gets up
+  to one or two hours a day too many, if the bill has them because of a deleted server.
+- A server that runs more or less now than in the billed month. The CPU data are of the last two weeks.
+- Without a bill, list prices are for a full month, also for a part-time server.
 - A commitment of another account that is bought or ends after the billed month, or that covers a database whose line also
   has a dearer, deleted engine. It is not visible.
 - Commitments that could not be read, for changes of size and type.

@@ -364,19 +364,25 @@ def test_no_plan_where_a_reservation_covers_unknown_hours() -> None:
     assert result.no_plan is NoPlan.HOURS_UNKNOWN
 
 
-def test_no_plan_where_a_deleted_server_may_have_used_the_reservation_at_night() -> None:
+def test_a_plan_that_a_deleted_server_used_at_night_is_not_used_up() -> None:
+    """The bill has 300 hours of a server that runs by day, and 720 of a deleted one."""
     cost = bill(
         line("APS3-BoxUsage:m4.xlarge", "151.20", 720),
-        line("APS3-BoxUsage:m5.xlarge", "146.40", 1020),
+        line("APS3-BoxUsage:m5.xlarge", "186", 1020),
         payments=(
             paid("BoxUsage:m4.xlarge", "151.20", 720),
-            paid("BoxUsage:m5.xlarge", "60", 300),
-            paid("BoxUsage:m5.xlarge", "86.40", 720, RESERVED),
+            paid("BoxUsage:m5.xlarge", "144", 720),
+            paid("BoxUsage:m5.xlarge", "42", 300, PLANS),
         ),
     )
-    fleet = (server(1, "m4.xlarge", cpu=BUSY), server(2, launched_at=AFTER))
-    result = optimise(cost, servers=fleet)
-    assert (plan_of(result), result.no_plan) == ([], NoPlan.HOURS_UNKNOWN)
+    owned = commitment(hourly_commitment=D(42) / 720)
+    fleet = (
+        server(1, "m4.xlarge", cpu=BUSY),
+        server(2, launched_at=AFTER, cpu=cpu(hours=140)),
+    )
+    result = optimise(cost, servers=fleet, commitments=(owned,))
+    assert (plan_of(result), result.no_plan) == ([], NoPlan.PLAN_NOT_USED_UP)
+    assert result.saving == 0
 
 
 def test_the_reason_why_there_is_no_plan() -> None:
@@ -406,6 +412,29 @@ def test_part_time_servers_of_one_type_count_only_when_all_change_alike() -> Non
         assert {one.in_total for one in pick(result, Kind.SMALLER)} == {in_total}
         assert Limit.HOURS_SHARED in result.limits
     assert Limit.HOURS_SHARED not in optimise(cost, servers=fleet[:1]).limits
+
+
+def test_a_change_is_an_option_when_nobody_knows_how_long_it_ran() -> None:
+    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "144", 720))
+    prices = {REGION: price_file(m8i="0.15")}
+    cases = (
+        (AFTER, None, False),
+        (AFTER, cpu(hours=100), True),
+        (BEFORE, None, True),  # it ran since before the month
+    )
+    for launched, usage, in_total in cases:
+        estate = inventory(cost, servers=(server(launched_at=launched, cpu=usage),))
+        result = find_savings(estate, compute_costs(estate, prices), prices)
+        assert {one.in_total for one in pick(result, Kind.NEWER)} == {in_total}
+        assert (SkipReason.HOURS_UNCLEAR in [s.reason for s in result.skipped]) is not in_total
+        assert (result.saving > 0) is in_total
+
+
+def test_a_database_without_cpu_data_or_with_part_of_the_hours_gets_no_reservation() -> None:
+    cost = db_bill("db.r5.large", "180")
+    for usage, kinds in ((None, 0), (cpu(hours=168), 0), (cpu(), 2)):
+        result = optimise(cost, databases=(database(kind="db.r5.large", cpu=usage),))
+        assert len(pick(result, Kind.RESERVATION)) == kinds
 
 
 def test_a_saving_that_needs_the_same_discount_is_not_in_the_total() -> None:

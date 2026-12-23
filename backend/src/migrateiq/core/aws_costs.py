@@ -24,6 +24,7 @@ from migrateiq.core.aws_inventory import (
     AwsServer,
     Database,
     Disk,
+    Usage,
     summarise,
 )
 from migrateiq.core.service_prices import (
@@ -38,6 +39,7 @@ ZERO = Decimal(0)
 ONE = Decimal(1)
 _STEP = Decimal("1e-10")  # the last digit of the bill
 _GIB = Decimal(2**30)
+_ABOVE_LIST = Decimal("1.0001")  # more than rounding: something dearer is in the same line
 
 GP3_IOPS = 3_000  # included in the price of every EBS gp3 volume, and so is the throughput
 GP3_MIBPS = 125
@@ -45,6 +47,8 @@ GP3_MIBPS = 125
 # A total below this share of its list price was partly paid for by a commitment, or has a private
 # price. The file does not say which, so no saving is claimed on it.
 NEARLY: Final = Decimal("0.98")
+
+CPU_HOURS: Final = 336  # the two weeks of `Usage.hours`
 
 RUNNING = frozenset({"pending", "running"})
 EC2_PLANS = frozenset({"Compute", "EC2Instance"})
@@ -161,7 +165,7 @@ class Limit(StrEnum):
     # A saving on size or type may also be on hours that such a commitment pays for.
     COMMITMENTS_UNREAD = "commitments_not_read_so_none_is_suggested_and_savings_may_be_too_high"
     MONTHLY_TOTALS = "monthly_totals_do_not_show_the_hours_of_use"
-    HOURS_SHARED = "hours_of_part_time_servers_of_one_type_are_shared_evenly"
+    HOURS_SHARED = "hours_of_part_time_servers_of_one_type_are_shared_out"
     NEW_FOR_OLD = "a_new_resource_may_have_replaced_a_deleted_one"
     SAME_DISCOUNT = "savings_assume_the_new_type_gets_the_same_discount"
     PLAN_NEARLY_USED = "a_savings_plan_up_to_2_percent_unused_counts_as_used_up"
@@ -193,6 +197,8 @@ class ComputeCost:
     # The bill has the hours, or those that a commitment covered, only for several servers together,
     # and they need not be alike.
     hours_shared: bool = False
+    # It may not have run all these hours: they can be those of a deleted one of the same type.
+    hours_unclear: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,9 +333,25 @@ def _database_storage(database: Database, deployment: Deployment) -> dict[str, f
     return items
 
 
+def _database_usage(inventory: AwsInventory) -> list[Usage | None]:
+    """The CPU data of each database. A cluster has those of its instances."""
+    members: dict[tuple[str, str | None], Usage] = {}
+    for one in inventory.databases:
+        if one.cpu and one.cluster_id:
+            key = (one.region, one.cluster_id)
+            members[key] = max(members.get(key, one.cpu), one.cpu, key=lambda usage: usage.hours)
+    return [one.cpu or members.get((one.region, one.id)) for one in inventory.databases]
+
+
 def _add_databases(
-    claims: _Claims, inventory: AwsInventory, prices: Mapping[str, ServicePrices], hours: Decimal
+    claims: _Claims,
+    inventory: AwsInventory,
+    prices: Mapping[str, ServicePrices],
+    month: Decimal,
+    *,
+    billed: bool,
 ) -> None:
+    usage = _database_usage(inventory)
     for index, (one, deployment) in enumerate(
         zip(inventory.databases, deployments(inventory), strict=True)
     ):
@@ -342,6 +364,8 @@ def _add_databases(
                 if region
                 else None
             )
+            # The bill can also have the hours of a deleted one. List prices are for a full month.
+            hours = month * ((_running_share(usage[index]) if billed else None) or ONE)
             claims["rds", one.region, one.class_name, deployment].append(
                 _Claim(
                     ("compute", index),
@@ -509,30 +533,55 @@ def _server_pool(server: AwsServer) -> str:
     return server.tenancy if server.lifecycle == "on-demand" else server.lifecycle
 
 
+def _running_share(usage: Usage | None) -> Decimal | None:
+    """The part of the last two weeks with CPU data, which AWS has only while a machine runs."""
+    if usage is None:
+        return None
+    share = Decimal(usage.hours) / CPU_HOURS
+    return ONE if share >= NEARLY else share
+
+
+def _part(available: Decimal, wanted: Decimal) -> Decimal:
+    """The share of what is wanted that there is."""
+    return min(ONE, max(available, ZERO) / wanted) if wanted else ZERO
+
+
 def _server_costs(
     paid: _Hours, servers: Sequence[AwsServer], start: datetime, end: datetime
 ) -> tuple[list[ComputeCost | None], Decimal]:
-    """Give each server the hours it surely ran, then share what is left among those that were
-    started during or after the month, because they may have run before. Never more than the month.
+    """Give each server the hours it surely ran: those since its last start. One started after the
+    month gets as much of what is left as its CPU data show that it runs. One without CPU data can
+    have the rest, but nobody knows whether it ran then. What no server can have run is left over.
 
     Hours of servers that are gone are taken from the on-demand ones first: a commitment that paid
-    for them pays for the others now. Also returns the share of the commitments still in use.
+    for them pays for the others now. Also returns the share of the commitments still in use. When
+    there are hours of deleted servers, only servers that surely ran are proof of that: a part-time
+    one leaves the commitment of a deleted one free while it is off.
     """
     month = _hours(start, end)
     billed = sum(paid.hours.values(), ZERO)
     certain = [_hours(max(server.launched_at, start), end) for server in servers]
     known = sum(certain, ZERO)
-    room = month * len(servers) - known
-    guessed = False
-    if known > billed:
-        ran = [hours * billed / known for hours in certain]
-    else:
-        share = min(ONE, (billed - known) / room) if room else ZERO
-        ran = [hours + (month - hours) * share for hours in certain]
-        guessed = 0 < share < 1 and sum(hours < month for hours in certain) > 1
+    # CPU data are newer than the month, so they say nothing about a server started within it.
+    late = [server.launched_at >= end for server in servers]
+    seen = [
+        month * (_running_share(server.cpu) or ZERO) if after else ZERO
+        for server, after in zip(servers, late, strict=True)
+    ]
+    unclear = [after and server.cpu is None for server, after in zip(servers, late, strict=True)]
+    share = _part(billed - known, sum(seen, ZERO))
+    rest = _part(billed - known - sum(seen, ZERO), month * sum(unclear))
+    scale = _part(billed, known)
+    ran = [
+        sure * scale + hours * share + (month * rest if doubt else ZERO)
+        for sure, hours, doubt in zip(certain, seen, unclear, strict=True)
+    ]
+    guessed = 0 < share < NEARLY and sum(hours > 0 for hours in seen) > 1
     live = min(sum(ran, ZERO), billed)
     on_demand = paid.hours["on_demand"]
     committed = billed - on_demand
+    clear = sum((hours for hours, doubt in zip(ran, unclear, strict=True) if not doubt), ZERO)
+    proof = live if clear >= billed * NEARLY else min(known, billed)
     if live <= 0:
         return [None] * len(servers), ZERO
     kept = min(ONE, live / committed) if committed else ZERO
@@ -550,13 +599,14 @@ def _server_costs(
             plan_share=paid.hours["plan"] * kept / live,
             hours=hours,
             steady=sure == month and known * NEARLY <= billed,
-            hours_shared=uneven or (guessed and sure < month),
+            hours_shared=uneven or (guessed and after),
+            hours_unclear=doubt,
         )
         if hours
         else None
-        for sure, hours in zip(certain, ran, strict=True)
+        for sure, hours, after, doubt in zip(certain, ran, late, unclear, strict=True)
     ]
-    return costs, kept
+    return costs, min(ONE, proof / committed) if committed else ZERO
 
 
 class _Bill:
@@ -631,11 +681,11 @@ class _Bill:
                     continue
                 servers = [inventory.servers[index] for index in indexes]
                 hours = paid[key, operation]
-                costs, kept = _server_costs(hours, servers, start, end)
-                self.plans_in_use[key[1], family(key[2])] += hours.gross["plan"] * kept
+                costs, in_use = _server_costs(hours, servers, start, end)
+                self.plans_in_use[key[1], family(key[2])] += hours.gross["plan"] * in_use
                 if key[3] != "spot":
                     units = hours.hours["reserved"] * (_units(key[2]) or 0)
-                    self.reserved_in_use[key[1], family(key[2])] += units * kept
+                    self.reserved_in_use[key[1], family(key[2])] += units * in_use
                 for index, one in zip(indexes, costs, strict=True):
                     found[index] = one
                     matched[key] += one.total if one else ZERO
@@ -796,13 +846,14 @@ def _database_computes(
         one.kind == "savings_plan" and one.description.startswith("Database")
         for one in inventory.commitments
     )
+    usage = _database_usage(inventory)
     computes: dict[int, ComputeCost] = {}
     for key, found in claims.items():
         if key[0] != "rds" or len(key) != 4:
             continue
         pool = bill.pools.get(key) if bill else None
         rate = _against_list(pool, found) if pool else None
-        ran = min(ONE, pool.usage / (month * len(found))) if pool else ONE
+        billed = _part(pool.usage, sum((c.quantity or ZERO for c in found), ZERO)) if pool else ONE
         doubt = (
             plan
             or (key[1], family(key[2])) in reserved
@@ -810,10 +861,19 @@ def _database_computes(
             or (rate is None or rate < NEARLY if pool else key[1] in unread)
         )
         lowest: dict[Hashable, Decimal] = defaultdict(lambda: ONE)
+        # With too few hours for all, nobody knows which one ran less.
+        short = pool is not None and billed < NEARLY and len(found) > 1
+        unclear = {
+            claim.slot
+            for claim in found
+            if pool and (short or usage[int(str(claim.slot[1]))] is None)
+        }
         by_engine: dict[Hashable, Decimal] = defaultdict(Decimal)
         for claim in found:
-            by_engine[claim.price] += (claim.listed or ZERO) * ran
-        if pool and rate and (len(by_engine) > 1 or rate * NEARLY > 1):
+            # One that may have run less has less of the discount, and leaves more for the others.
+            if claim.slot not in unclear or short:
+                by_engine[claim.price] += (claim.listed or ZERO) * billed
+        if pool and rate and (len({c.price for c in found}) > 1 or rate > _ABOVE_LIST):
             # Several engines, or a dearer one that is gone: the whole discount may be on any.
             ratio = min(ONE, pool.amount / pool.amortized) if pool.amortized > 0 else ONE
             discount = max(pool.amortized - pool.amount, ZERO)
@@ -824,8 +884,18 @@ def _database_computes(
             total = parts.get(claim.slot)
             if total is not None:
                 on_demand = _down(total * lowest[claim.price])
-                one = ComputeCost(total, on_demand, ONE, ZERO, month * ran, steady=ran >= NEARLY)
-                computes[int(str(claim.slot[1]))] = _nothing_to_save(one) if doubt else one
+                index = int(str(claim.slot[1]))
+                hours = (claim.quantity or ZERO) * billed
+                one = ComputeCost(
+                    total,
+                    on_demand,
+                    ONE,
+                    ZERO,
+                    hours,
+                    steady=hours >= month * NEARLY,
+                    hours_unclear=claim.slot in unclear,
+                )
+                computes[index] = _nothing_to_save(one) if doubt else one
     return computes
 
 
@@ -876,7 +946,7 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
 
     claims: _Claims = defaultdict(list)
     _add_disks(claims, inventory.disks, prices)
-    _add_databases(claims, inventory, prices, month)
+    _add_databases(claims, inventory, prices, month, billed=billed)
     _add_buckets(claims, inventory, prices)
 
     parts: Mapping[tuple[Hashable, ...], Decimal | None]

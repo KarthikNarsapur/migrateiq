@@ -26,6 +26,7 @@ from aws_cost_helpers import (
     bill,
     bucket,
     commitment,
+    cpu,
     database,
     disk,
     inventory,
@@ -102,9 +103,10 @@ def test_a_server_started_in_the_month_gets_its_sure_hours_first() -> None:
     middle = datetime(2026, 11, 16, tzinfo=UTC)  # 360 hours are sure
     cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "234", 1170))
     old, new = costs(cost, servers=(server(1), server(2, launched_at=middle))).servers
-    # 720 + 360 are sure. The 90 hours left can only be from before the second one's last start.
-    assert (old.hours, new.hours) == (D(720), D(450))
-    assert (old.total, new.total) == (D(144), D(90))
+    # 720 + 360 are sure. The 90 hours left can be from before the second one's last start, or of a
+    # deleted server. CPU data are of the last two weeks, so they do not tell.
+    assert (old.hours, new.hours) == (D(720), D(360))
+    assert (old.total, new.total) == (D(144), D(72))
     assert old.steady and not new.steady
 
 
@@ -113,6 +115,47 @@ def test_a_server_started_after_the_month_has_no_cost_when_nothing_is_left() -> 
     result = costs(cost, servers=(server(1), server(2, launched_at=AFTER)))
     assert result.servers[0].total == D(144)
     assert result.servers[1] is None
+
+
+def test_a_part_time_server_gets_the_hours_that_its_cpu_data_show() -> None:
+    """The bill also has a deleted server that ran all month."""
+    cost = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "204", 1020))
+    day = server(1, launched_at=AFTER, cpu=cpu(hours=140))  # 10 of 24 hours
+    result = costs(cost, servers=(day,))
+    [one] = result.servers
+    assert (one.hours, one.total, one.hours_unclear) == (D(300), D(60), False)
+    assert [(u.reason, u.amount) for u in result.unmatched] == [(Reason.NO_RESOURCE, D(144))]
+    # Without CPU data it gets what the others leave, at most a full month, with a warning.
+    one, other = costs(cost, servers=(day, server(2, launched_at=AFTER, cpu=None))).servers
+    assert (one.hours, other.hours) == (D(300), D(720))
+    assert (one.hours_unclear, other.hours_unclear) == (False, True)
+    # Never more than the bill has.
+    less = server_bill("m5.xlarge", paid("BoxUsage:m5.xlarge", "20", 100))
+    assert costs(less, servers=(day,)).servers[0].total == D(20)
+    # One or two hours without data are not a server that was off.
+    full = server(1, launched_at=AFTER, cpu=cpu(hours=334))
+    assert costs(cost, servers=(full,)).servers[0].hours == D(720)
+
+
+def test_a_part_time_database_gets_the_hours_that_its_cpu_data_show() -> None:
+    cost = bill(line("InstanceUsage:db.m5.xlarge", "432", 1080, RDS))
+    result = costs(cost, databases=(database(cpu=cpu(hours=168)),))
+    found = result.databases[0].compute
+    assert (found.hours, found.total, found.steady) == (D(360), D(144), False)
+    assert not found.hours_unclear
+    assert sum(u.amount for u in result.unmatched) == D(288)
+    assert costs(cost, databases=(database(cpu=None),)).databases[0].compute.hours_unclear
+    # Two that always run and too few hours for both: one is new, and nobody knows which.
+    both = costs(cost, databases=(database(), database("b"))).databases
+    assert all(one.compute.hours_unclear for one in both)
+
+
+def test_a_database_cluster_has_the_cpu_data_of_its_instances() -> None:
+    cost = bill(line("Multi-AZClusterUsage:db.m5.xlarge", "432", 720, RDS))
+    cluster = replace(database("all", cpu=None), kind="cluster")
+    member = database("one", cluster_id="all", cpu=cpu(hours=336))
+    found = costs(cost, databases=(cluster, member)).databases[0].compute
+    assert not found.hours_unclear
 
 
 def test_spot_and_dedicated_servers_have_their_own_lines() -> None:
