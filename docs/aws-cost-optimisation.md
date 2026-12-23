@@ -1,7 +1,7 @@
 # AWS cost optimisation: how it is calculated
 
-The approved rules are in `docs/phase-1-plan.md`, sections 3 and 4. The code is pure calculation and nothing calls
-it yet:
+The approved rules are in `docs/phase-1-plan.md`, sections 3 and 4. The code is pure calculation.
+`services/aws_advice.py` calls it, and `docs/aws-assessment-api.md` has the result:
 
 - `core/aws_costs.py`: `compute_costs(inventory, prices)` gives the monthly cost of each resource. Amounts are exact.
 - `core/aws_optimise.py`: `find_savings(inventory, costs, prices)` gives the suggestions, rounded to cents.

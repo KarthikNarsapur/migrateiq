@@ -1,8 +1,8 @@
 # Moving AWS to another Region or account
 
 `backend/src/migrateiq/core/aws_move.py` compares what a customer runs today with the same things at the
-target. It is a pure calculation: `plan_move(inventory, prices, choices)` returns a `MovePlan`. No service, API or
-page uses it yet. Why it exists: `docs/phase-1-plan.md`, section 5.
+target. It is a pure calculation: `plan_move(inventory, prices, choices)` returns a `MovePlan`. `services/aws_advice.py`
+calls it, and `docs/aws-assessment-api.md` has the result. Why it exists: `docs/phase-1-plan.md`, section 5.
 
 - `inventory`: the file of `docs/aws-inventory-format.md`, already read.
 - `prices`: the price files (`docs/aws-service-prices.md`) of the target and of every source Region with something in it.
