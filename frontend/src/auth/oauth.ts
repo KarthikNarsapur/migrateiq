@@ -15,6 +15,7 @@
 import type { AppConfig } from "../config";
 import { checkIdToken } from "./idToken";
 import { codeChallengeS256, createCodeVerifier, isValidCodeVerifier, randomToken } from "./pkce";
+import { parseRoute, pathFor } from "../router";
 import { clearSession, setSession } from "./tokenStore";
 
 export const PENDING_KEY = "migrateiq.oauth.pending";
@@ -22,8 +23,6 @@ const PENDING_MAX_AGE_MS = 10 * 60 * 1000;
 const STATE = /^[A-Za-z0-9_-]{43}$/;
 const CODE = /^[A-Za-z0-9._~-]{1,1024}$/;
 const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
-/** Paths the app may return to after sign-in. Anything else returns to the start page. */
-const RETURN_PATH = /^\/(assessments\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/;
 
 export const SCOPES = "openid email";
 
@@ -36,7 +35,8 @@ interface PendingSignIn {
 }
 
 export class SignInError extends Error {
-  constructor(readonly reason: string) {
+  /** `restartAt`: the page to sign in for again. Only when nothing but the time limit was wrong. */
+  constructor(readonly reason: string, readonly restartAt: string | null = null) {
     super(`Sign-in failed: ${reason}`);
     this.name = "SignInError";
   }
@@ -49,17 +49,21 @@ export interface AuthDeps {
   readonly now: () => number;
 }
 
-function defaultDeps(): AuthDeps {
+function defaultDeps(replace = false): AuthDeps {
   return {
     fetch: (...args) => window.fetch(...args),
     storage: window.sessionStorage,
-    navigate: (url) => window.location.assign(url),
+    navigate: (url) => (replace ? window.location.replace(url) : window.location.assign(url)),
     now: () => Date.now(),
   };
 }
 
+/**
+ * The path the app may return to after sign-in: exactly the path of one of its own pages
+ * (router.ts), otherwise the start page.
+ */
 export function safeReturnPath(path: string): string {
-  return RETURN_PATH.test(path) ? path : "/";
+  return pathFor(parseRoute(path)) === path ? path : "/";
 }
 
 /** Cognito managed login endpoints: the sign-in page and the sign-up page take the same query. */
@@ -106,6 +110,23 @@ export function beginSignIn(
 }
 
 /**
+ * A page behind the sign-in was opened or reloaded without a session: go to the managed login at
+ * once, and come back to that page. While Cognito's own session lasts, it does not ask again.
+ * Returns false, and does nothing, on the public start page, where a failed sign-in and a sign-out
+ * also end, so this cannot loop. It replaces the history entry, so that Back does not lead here.
+ */
+export async function resumeSignIn(
+  config: AppConfig,
+  path: string,
+  deps: AuthDeps = defaultDeps(true),
+): Promise<boolean> {
+  const returnTo = safeReturnPath(path);
+  if (returnTo === "/") return false;
+  await beginSignIn(config, returnTo, deps);
+  return true;
+}
+
+/**
  * Same as beginSignIn (PKCE, state, nonce, redirect URI, ID token only) but opens the managed
  * login sign-up page. After sign-up the user is sent through the same authorization code flow
  * and returns to the same callback, so completeSignIn handles both.
@@ -143,8 +164,6 @@ function takePending(deps: AuthDeps): PendingSignIn {
   ) {
     throw new SignInError("no_pending_sign_in");
   }
-  const age = deps.now() - p.createdAt;
-  if (age < 0 || age > PENDING_MAX_AGE_MS) throw new SignInError("sign_in_too_old");
   return {
     state: p.state,
     nonce: p.nonce,
@@ -178,6 +197,9 @@ export async function completeSignIn(
   const params = new URL(callbackUrl).searchParams;
   const state = params.get("state");
   if (state === null || state !== pending.state) throw new SignInError("state_mismatch");
+  const age = deps.now() - pending.createdAt;
+  if (age < 0) throw new SignInError("sign_in_too_old");
+  if (age > PENDING_MAX_AGE_MS) throw new SignInError("sign_in_too_old", pending.returnTo);
   if (params.has("error")) throw new SignInError("authorization_denied");
   const code = params.get("code");
   if (code === null || !CODE.test(code)) throw new SignInError("missing_code");

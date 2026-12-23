@@ -257,9 +257,30 @@ def server_account(
                 number, name, operation=operation, launched_at=start, cpu=usage, memory=memory_use
             )
         )
+    # Some files have the dates of the disks. A disk can also be newer than its server.
+    dates = random.Random(-seed)  # noqa: S311
+    made = [
+        BEFORE
+        if age in ("old", "again")
+        else MIDDLE
+        if age == MIDDLE
+        else YEAR_END - timedelta(days=int(str(age)))
+        for age in ages
+    ]
+    disks = tuple(
+        disk(
+            number,
+            "gp3",
+            attached_to=(one.id,),
+            created_at=YEAR_END - timedelta(days=1) if dates.random() < 0.2 else at,
+        )
+        for number, (one, at) in enumerate(zip(servers, made, strict=True))
+        if changing and seed % 2
+    )
     estate = inventory(
         cost if billed else NO_BILL,
         servers=tuple(servers),
+        disks=disks,
         commitments=tuple(commitments),
     )
     return estate, fleet, now
@@ -320,6 +341,14 @@ def test_servers_made_during_or_after_the_month(block: int, billed: bool) -> Non
     assert claims > 40
 
 
+@pytest.mark.parametrize("seed", [10413, 13339, 13469])
+def test_a_commitment_that_moved_to_a_server_that_is_not_in_the_bill(seed: int) -> None:
+    """Accounts from a longer search, where that server uses hours the bill shows as free."""
+    account = server_account(seed, part_time=seed % 4 < 2, changing=True)
+    claimed, real = claimed_and_real(*account)
+    assert 0 < claimed <= real + D("0.01")
+
+
 def test_servers_without_the_list_of_payments() -> None:
     claims = 0
     for seed in range(1000):
@@ -363,6 +392,14 @@ def test_databases_and_disks(billed: bool) -> None:
             len(RUNS[runs]) * 30 * share
             for (_, runs), share in zip(live + gone, existed, strict=True)
         )
+
+        def created(share: Decimal | int, days: int, dated: int = seed % 2) -> datetime | None:
+            if not dated:  # a file of version 1
+                return None
+            if share == 1:
+                return BEFORE
+            return MIDDLE if share else YEAR_END - timedelta(days=days)
+
         sizes = [pick.randint(1, 3000) for _ in range(4)]
         disk_net = 1 - pick.choice((ZERO, D("0.15"))) if billed else D(1)
         size = sum(sizes) + pick.choice((0, 700))
@@ -378,6 +415,7 @@ def test_databases_and_disks(billed: bool) -> None:
                     f"d{number}",
                     kind,
                     engine=engine,
+                    created_at=created(share, days),
                     cpu=pick.choice(
                         (
                             None,
@@ -386,9 +424,14 @@ def test_databases_and_disks(billed: bool) -> None:
                         )
                     ),
                 )
-                for number, ((engine, runs), (_, days)) in enumerate(zip(live, ages, strict=True))
+                for number, ((engine, runs), (share, days)) in enumerate(
+                    zip(live, ages, strict=True)
+                )
             ),
-            disks=tuple(disk(number, size=size) for number, size in enumerate(sizes)),
+            disks=tuple(
+                disk(number, size=size, created_at=BEFORE if seed % 2 else None)
+                for number, size in enumerate(sizes)
+            ),
         )
         result = find_savings(estate, compute_costs(estate, PRICES), PRICES)
         real = claimed = ZERO

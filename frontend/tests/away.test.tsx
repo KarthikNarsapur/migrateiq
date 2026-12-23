@@ -227,10 +227,10 @@ describe("a deletion", () => {
   }
   const done = { assessment_id: OTHER, deleted: true };
 
-  it("still shown: goes to the upload screen", async () => {
+  it("still shown, of a kind that is not known: goes to the overview", async () => {
     await startDelete();
     await finish(200, done);
-    expect(window.location.pathname).toBe(UPLOAD);
+    expect(window.location.pathname).toBe("/");
   });
 
   it("left: stays on the page the user is on", async () => {

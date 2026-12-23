@@ -17,6 +17,7 @@ import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 const config = testConfig();
 const API = `${config.apiBaseUrl}/assessments`;
 const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
+const NO_REPORT = "This assessment has no report. Upload the file again to get one.";
 const HOSTILE = "<img src=x onerror=alert(1)>";
 const SCRIPT = readFileSync(resolve(import.meta.dirname, "../../collector/migrateiq_collect.py"), "utf8");
 
@@ -138,10 +139,10 @@ describe("the completed body", () => {
   });
 });
 
-function results(over: Json = {}): HTMLElement {
-  const account = parseAwsAccount(aws(over));
+function results(over: Json = {}, reports?: unknown): HTMLElement {
+  const account = parseAwsAccount(aws(over), reports);
   if (account === null) throw new Error("not the contract");
-  return mount(<AwsResultsView account={account} />);
+  return mount(<AwsResultsView config={config} assessmentId={ID} account={account} />);
 }
 const tiles = (view: HTMLElement) =>
   [...view.querySelectorAll(".tile")].map((tile) => [...tile.children].slice(0, 2).map((el) => el.textContent));
@@ -191,6 +192,35 @@ describe("the results", () => {
     expect(view.querySelector(".notice")?.textContent).toContain(why);
     expect(view.textContent).not.toMatch(/USD|0\.00/);
     expect(tableOf(view, "Servers")).toHaveLength(1);
+  });
+
+  it.each([[undefined], [false], [null], ["true"], [1]])("offer no download when reports is %j", (reports) => {
+    const view = results({}, reports);
+    expect(view.textContent).toContain(NO_REPORT);
+    expect(view.textContent).not.toContain("Download");
+  });
+
+  it("offer both downloads when there are reports", () => {
+    const view = results({}, true);
+    expect([...view.querySelectorAll(".results-head button")].map((b) => b.textContent)).toEqual([
+      "Download PDF report",
+      "Download CSV report",
+    ]);
+    expect(view.textContent).not.toContain(NO_REPORT);
+  });
+
+  it("fold the rows of exactly zero into one line that opens", () => {
+    const row = (name: string, amount: string) => ({ name, amount });
+    const zeros = [row("AWS Glue", "0.00"), row(HOSTILE, "0.00")];
+    const view = results({
+      cost: { ...COST, by_service: [row("Amazon RDS", "5.00"), row("Tax", "-0.01"), ...zeros], by_region: [row("NoRegion", "0.00")] },
+    });
+    const details = [...view.querySelectorAll<HTMLDetailsElement>("details")];
+    expect(tableOf(view, "Cost by service, November 2026")).toEqual([["Amazon RDS", "USD 5.00"], ["Tax", "USD -0.01"]]);
+    expect(details.map((one) => one.querySelector("summary")?.textContent)).toEqual(["2 others with USD 0.00", "1 with USD 0.00"]);
+    expect(details[0]?.open).toBe(false);
+    expect([...(details[0]?.querySelectorAll("li") ?? [])].map((li) => li.textContent)).toEqual(["AWS Glue", HOSTILE]);
+    expect(view.querySelector("img")).toBeNull();
   });
 
   it("warn about what could not be read, Regions with the same parts together", () => {
@@ -397,6 +427,45 @@ describe("the page", () => {
     await press(view, "New assessment");
     expect(window.location.pathname).toBe("/aws-to-aws");
     expect(view.querySelector(".chosen-file")).toBeNull();
+  });
+
+  it("downloads a report with the same call as a server list, and says when that fails", async () => {
+    answers = [{ ...completed(aws()), reports: true }];
+    const view = await open(`/assessments/${ID}`);
+    answers = [{}];
+    await press(view, "Download PDF report");
+    await press(view, "Download CSV report");
+    expect(sent.slice(-2)).toEqual([["GET", `/${ID}/report/pdf`, undefined], ["GET", `/${ID}/report/csv`, undefined]]);
+    expect(view.querySelector("main [role=alert]")?.textContent).toContain("unexpected answer");
+  });
+
+  it.each<[string, Json, string]>([
+    ["queued", { status: "QUEUED" }, "aws_account"],
+    ["not started", { status: "PENDING" }, "aws_account"],
+    ["not readable", { status: "INVALID", errors: [] }, "aws_account"],
+    ["failed", { status: "FAILED" }, "aws_account"],
+    ["complete, of a server list", { status: "COMPLETED", summary: {}, tco: { customer_presentable: true, pricing_source: "aws-price-list" }, servers: [] }, "servers"],
+  ])("says nothing about a missing report when it is %s", async (_label, answer, kind) => {
+    list = [{ ...listed(String(answer.status)), kind }];
+    answers = [answer];
+    const view = await open(`/assessments/${ID}`);
+    expect(said(view)).toBeTruthy();
+    expect(view.textContent).not.toContain(NO_REPORT);
+    expect(view.textContent?.includes("Download PDF report")).toBe(kind === "servers");
+  });
+
+  it("knows an AWS result by itself when the list fails: menu, way back and deletion", async () => {
+    listAnswer = () => Promise.resolve(jsonResponse(500, {}));
+    answers = [completed(aws())];
+    const view = await open(`/assessments/${ID}`);
+    expect(current(view)).toEqual([["AWS to AWS", "true"]]);
+    expect(view.querySelector(".back-link")?.getAttribute("href")).toBe("/aws-to-aws/history");
+    listAnswer = null;
+    answers = [{ assessment_id: ID, deleted: true }];
+    await press(view, "Delete assessment");
+    await press(view, "Yes, delete");
+    expect(window.location.pathname).toBe("/aws-to-aws/history");
+    expect(current(view)).toEqual([["History", "page"]]);
   });
 
   const field = (view: HTMLElement, label: string) =>

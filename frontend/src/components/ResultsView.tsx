@@ -1,10 +1,8 @@
 import { useState, type ReactNode } from "react";
 import type { AppConfig } from "../config";
 import type { AssessmentResult, Cell } from "../api/assessments";
-import { downloadReport, getReportLink, type ReportFormat } from "../api/reports";
-import { DownloadIcon } from "../landing/icons";
-import { ErrorNotice } from "./ErrorNotice";
 import { grouped } from "./format";
+import { ResultsHead } from "./ResultsHead";
 import { NOTE_TEXT, STATUS_TEXT, wordsFor } from "./serverText";
 
 export const PAGE_SIZE = 100;
@@ -191,8 +189,6 @@ export function ResultsView({
   readonly result: AssessmentResult;
 }) {
   const [page, setPage] = useState(0);
-  const [downloading, setDownloading] = useState<ReportFormat | null>(null);
-  const [error, setError] = useState<unknown>(null);
   const spAvailable = savingsPlanAvailable(result.tco);
   const currency = typeof result.tco.currency === "string" ? result.tco.currency : "USD";
   // A server with included === false is powered off or suspended: listed apart, in no total.
@@ -216,45 +212,9 @@ export function ResultsView({
   }
   const count = (key: string): Value => result.summary[key] ?? result.tco[key];
 
-  async function download(format: ReportFormat): Promise<void> {
-    setError(null);
-    setDownloading(format);
-    try {
-      // Same tab: the attachment response downloads without unloading the page or the session.
-      await downloadReport(() => getReportLink(config, assessmentId, format));
-    } catch (caught) {
-      setError(caught);
-    } finally {
-      setDownloading(null);
-    }
-  }
-
   return (
     <section className="results" aria-labelledby="results-heading">
-      <div className="results-head">
-        <h2 id="results-heading">Results</h2>
-        <div className="actions">
-          <button
-            type="button"
-            className="lp-btn lp-btn-primary"
-            disabled={downloading !== null}
-            onClick={() => void download("pdf")}
-          >
-            <DownloadIcon className="icon icon-sm" />
-            Download PDF report
-          </button>
-          <button
-            type="button"
-            className="lp-btn btn-secondary"
-            disabled={downloading !== null}
-            onClick={() => void download("csv")}
-          >
-            <DownloadIcon className="icon icon-sm" />
-            Download CSV report
-          </button>
-        </div>
-      </div>
-      {error !== null && <ErrorNotice error={error} context="report" />}
+      <ResultsHead config={config} assessmentId={assessmentId} />
 
       {result.pricingRegion && (
         <p className="results-region">

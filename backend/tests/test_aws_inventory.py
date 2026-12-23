@@ -58,6 +58,7 @@ def disk(**changes: Any) -> dict[str, Any]:
         "iops": 300,
         "throughput_mibps": None,
         "state": "in-use",
+        "created_at": "2025-02-01T08:30:00Z",
         "attached_to": [SERVER_A],
     } | changes
 
@@ -78,6 +79,7 @@ def database(**changes: Any) -> dict[str, Any]:
         "storage_gib": 50,
         "iops": 3000,
         "throughput_mibps": 125,
+        "created_at": "2025-02-02T08:30:00Z",
         "cpu": usage(),
     } | changes
 
@@ -129,8 +131,8 @@ def payment(**changes: Any) -> dict[str, Any]:
 def valid() -> dict[str, Any]:
     return {
         "format": "migrateiq-aws-inventory",
-        "version": 1,
-        "collector_version": "1.0.0",
+        "version": 2,
+        "collector_version": "1.1.0",
         "label": "Shop production",
         "collected_at": "2026-12-22T10:00:00Z",
         "regions": [
@@ -222,6 +224,8 @@ def test_a_valid_file_is_read() -> None:
     assert result.servers[0].cpu == aws_inventory.Usage(336, 4.5, 20.0, 61.25)
     assert result.servers[0].memory is None
     assert result.disks[0].attached_to == (SERVER_A,)
+    assert result.disks[0].created_at == datetime(2025, 2, 1, 8, 30, tzinfo=UTC)
+    assert result.databases[0].created_at == datetime(2025, 2, 2, 8, 30, tzinfo=UTC)
     assert result.databases[0].class_name == "db.t3.medium"
     assert result.buckets[0].storage[0].size_bytes == 5_000_000_000_000
     assert result.commitments[0].hourly_commitment == Decimal("0.05")
@@ -261,6 +265,33 @@ def test_a_valid_file_is_read() -> None:
 )
 def test_legitimate_values_are_accepted(path: tuple[Any, ...], value: Any) -> None:
     accept(changed(*path, to=value))
+
+
+def version_1() -> dict[str, Any]:
+    document = valid() | {"version": 1}
+    del document["disks"][0]["created_at"], document["databases"][0]["created_at"]
+    return document
+
+
+def test_a_file_of_version_1_has_no_creation_dates_and_is_still_read() -> None:
+    old, new = accept(version_1()), accept(valid())
+    assert (old.disks[0].created_at, old.databases[0].created_at) == (None, None)
+    assert old.servers == new.servers and old.cost == new.cost
+    unknown = valid()
+    unknown["disks"][0]["created_at"] = unknown["databases"][0]["created_at"] = None
+    assert accept(unknown) == old
+
+
+@pytest.mark.parametrize("name", ["disks", "databases"])
+def test_each_version_has_exactly_its_own_fields(name: str) -> None:
+    new = valid()
+    del new[name][0]["created_at"]
+    assert (refuse(encode(new)).code, refuse(encode(new)).where) == ("missing_field", f"{name}[0]")
+    old = version_1()
+    old[name][0]["created_at"] = None
+    assert (refuse(encode(old)).code, refuse(encode(old)).where) == ("unknown_field", f"{name}[0]")
+    error = refuse(encode(changed(name, 0, "created_at", to="yesterday")))
+    assert (error.code, error.where) == ("invalid_value", f"{name}[0].created_at")
 
 
 @pytest.mark.parametrize("name", ["", "  "])
@@ -344,10 +375,10 @@ def raw(old: str, new: str) -> bytes:
         (b"null", "not_an_inventory"),
         (b"{}", "not_an_inventory"),
         (raw('"format": "migrateiq-aws-inventory"', '"format": []'), "not_an_inventory"),
-        (raw('"version": 1', '"version": 2'), "unsupported_version"),
-        (raw('"version": 1', '"version": true'), "unsupported_version"),
-        (raw('"version": 1', '"version": 1.0'), "unsupported_version"),
-        (raw('"version": 1', '"version": 1, "version": 1'), "duplicate_field"),
+        (raw('"version": 2', '"version": 3'), "unsupported_version"),
+        (raw('"version": 2', '"version": true'), "unsupported_version"),
+        (raw('"version": 2', '"version": 2.0'), "unsupported_version"),
+        (raw('"version": 2', '"version": 2, "version": 2'), "duplicate_field"),
         (raw('"size_gib": 100', '"size_gib": 1, "size_gib": 1'), "duplicate_field"),
         (raw('"size_gib": 100', '"size_gib": NaN'), "invalid_number"),
         (raw('"size_gib": 100', '"size_gib": -Infinity'), "invalid_number"),
@@ -801,7 +832,8 @@ def test_random_changes_of_the_bytes_never_raise() -> None:
 
 
 def largest() -> bytes:
-    """Every main list at its limit, filled up to 10 MiB with non-ASCII names."""
+    """The main lists at their limits, filled up to 10 MiB with non-ASCII names. All cost lines
+    together with all the rest do not fit."""
     document = valid()
     document["servers"] = [
         server(id=f"i-{n:017x}", memory=usage(), name="") for n in range(aws_inventory.MAX_SERVERS)
@@ -811,7 +843,7 @@ def largest() -> bytes:
     document["buckets"] = [bucket(name=f"b-{n}") for n in range(aws_inventory.MAX_BUCKETS)]
     document["commitments"] = [commitment()] * aws_inventory.MAX_COMMITMENTS
     document["cost"]["lines"] = [
-        line(usage_type=f"u-{n}", service="S") for n in range(aws_inventory.MAX_LINES)
+        line(usage_type=f"u-{n}", service="S") for n in range(aws_inventory.MAX_LINES - 1_000)
     ]
 
     def size() -> int:

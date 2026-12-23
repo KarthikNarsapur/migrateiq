@@ -7,9 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseAwsAccount } from "../src/api/awsAccount";
 import { AwsResultsView } from "../src/components/AwsResultsView";
 import * as words from "../src/components/awsWords";
-import { comparedWithToday, shareOf } from "../src/components/format";
+import { comparedWithToday, isHalfOrMore, shareOf } from "../src/components/format";
 import { MOVE, SAVINGS } from "./awsAdvice.fixture";
-import { choose } from "./helpers";
+import { choose, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,7 +50,7 @@ function show(value: Json): HTMLElement {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  act(() => root?.render(<AwsResultsView account={account} />));
+  act(() => root?.render(<AwsResultsView config={testConfig()} assessmentId="" account={account} />));
   return container;
 }
 const part = (view: HTMLElement, id: string) => view.querySelector(`[aria-labelledby=${id}]`) as HTMLElement;
@@ -285,6 +285,59 @@ describe("the move", () => {
     expect(services[4]?.slice(4, 6)).toEqual(["Not priced", "Not priced"]);
   });
 
+  it.each([
+    ["no_bill", "There is no bill in the file."],
+    ["share_too_small", words.MOST_NOT_ESTIMATED],
+    [NEW_CODE, words.OTHER_REASON],
+    [undefined, "The cost by service in the Move tab says why."],
+  ])("without an estimate, gives the reason (%s) and the list price at the target", (code, why) => {
+    const view = show(move({ estimate: null, estimate_unavailable: code }));
+    const headline = tile(view, "Estimate at the target, a month");
+    expect(headline).toContain("Not known");
+    expect(headline).toContain(why);
+    expect(headline).toContain("At AWS list prices: USD 4,279.22");
+    expect(view.textContent).not.toContain(NEW_CODE);
+    unmount();
+    expect(tile(show(move({ estimate: null, list_target: null, bill: null })), "Estimate at the target, a month")).not.toMatch(/USD|list price/);
+  });
+
+  it("says beside the estimate how much of the bill it does not compare", () => {
+    const words = "of your bill is not in this comparison.";
+    const headline = (over: Json) => {
+      const text = tile(show(move(over)), "Estimate at the target, a month");
+      unmount();
+      return text;
+    };
+    expect(headline({})).toContain(`USD 1,200.10 ${words}`);
+    expect(headline({ estimate: null })).toContain(`USD 1,200.10 ${words}`);
+    for (const not_analysed of ["0.00", "-0.01", null]) {
+      expect(headline({ bill: { ...(MOVE.bill as Json), not_analysed } })).not.toContain(words);
+    }
+    expect(headline({ bill: null })).not.toContain(words);
+  });
+
+  it("ignores rows whose cost today is not known in the guard", () => {
+    const [servers, disks] = MOVE.services as Json[];
+    const unknown = { ...servers, real_today: null, estimated_target: null, estimate_notes: [], estimate_gap: "no_real_cost" };
+    expect(tile(show(move({ services: [unknown, disks] })), "Estimate at the target, a month")).toContain("USD 3,727.24");
+  });
+
+  it("shows no amount for less than half of today's cost", () => {
+    const [servers, disks] = MOVE.services as Json[];
+    const none = { estimated_target: null, estimate_notes: [], estimate_gap: "share_too_small" };
+    const estimate = { today: "10.00", target: "11.00", not_estimated: 1, notes: [] };
+    const of = (large: string) =>
+      show(move({ estimate, services: [{ ...servers, ...none, real_today: large }, { ...disks, real_today: "10.00", estimated_target: "11.00" }] }));
+    let view = of("10.01");
+    expect(tile(view, "Estimate at the target, a month")).toContain(`Not known`);
+    expect(tile(view, "Estimate at the target, a month")).toContain(words.MOST_NOT_ESTIMATED);
+    expect(tile(view, "Estimate at the target, a month")).not.toContain("USD 11.00");
+    expect(tile(view, "The same things today, a month")).toBe(`The same things today, a monthNot known${words.MOST_NOT_ESTIMATED}`);
+    unmount();
+    view = of("10.00");
+    expect(tile(view, "Estimate at the target, a month")).toContain("USD 11.00");
+  });
+
   it("shows the data, what is paid once, the commitments and what is missing", () => {
     const view = show(aws());
     expect(tile(view, "Data transfer between Regions")).toContain("USD 853.16For one full copy, at list priceWithout 1 Region");
@@ -429,7 +482,9 @@ describe("sentences that depend on the rest of the result", () => {
     unmount();
     const none = show(move({ estimate: null }));
     expect(tile(none, "Estimate at the target, a month")).not.toContain(note);
-    expect(tile(none, "The same things today, a month")).toBe("The same things today, a monthNot known");
+    expect(tile(none, "The same things today, a month")).toBe(
+      "The same things today, a monthNot knownThe cost by service in the Move tab says why.",
+    );
   });
 
   it("say how much a commitment covers", () => {
@@ -505,6 +560,18 @@ describe("the amounts", () => {
     expect(comparedWithToday("190.00", "209.00")).toBe("USD 19.00 more than today");
     expect(comparedWithToday("99999999999999.99", "99999999999999.94")).toBe("USD 0.05 less than today");
     expect(comparedWithToday("1.00", "1.00")).toBe("The same as today");
+  });
+
+  it.each<[string, string[], string[], boolean]>([
+    ["exactly half", ["1.00"], ["1.00", "1.00"], true],
+    ["a cent less", ["0.99"], ["0.99", "1.00"], false],
+    ["a refund elsewhere, which hides no cost", ["1.00"], ["1.00", "5.00", "-5.00"], false],
+    ["a refund in the part", ["3.00", "-2.00"], ["3.00", "-2.00", "2.00"], true],
+    ["all zero", ["0.00"], ["0.00", "0.00"], true],
+    ["none known", [], [], true],
+    ["none known in the part", [], ["1.00"], false],
+  ])("are at least half or not: %s", (_label, part, all, expected) => {
+    expect(isHalfOrMore(part, all)).toBe(expected);
   });
 
   it("have a share only of something", () => {

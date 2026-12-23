@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 AWS_PRICE_LIST_SOURCE = "aws-price-list"
+# The cost source of an AWS account assessment: the customer's own bill, not a price list.
+COST_EXPLORER_SOURCE = "aws-cost-explorer"
 FIXTURE_SOURCE = "fixture"
 
 _PRICE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,8})?", re.ASCII)

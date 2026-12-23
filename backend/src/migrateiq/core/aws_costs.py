@@ -50,6 +50,11 @@ GP3_MIBPS: Final = 125
 # price. The file does not say which, so no saving is claimed on it.
 NEARLY: Final = Decimal("0.98")
 
+# When the bill has less than this share of what the disks of a type need for a month, some are new
+# or have grown, and it is not what they cost now. The same for a disk or database that existed for
+# less than this share of the month. Down to it, that cost is at most about a fifth too low.
+MIN_BILLED_SHARE: Final = Decimal("0.8")
+
 CPU_HOURS: Final = 336  # the two weeks of `Usage.hours`
 # One full week, so that weekdays and a weekend have been seen.
 MIN_HISTORY_HOURS: Final = 168
@@ -174,6 +179,7 @@ class Limit(StrEnum):
     SAME_DISCOUNT = "savings_assume_the_new_type_gets_the_same_discount"
     # New since the billed month. What they cost, and whether they get a discount, is not known.
     UNBILLED_SERVERS = "some_servers_have_no_cost_in_the_bill"
+    NEW_STORAGE = "some_disks_or_databases_have_no_full_month_in_the_bill"
     PLAN_NEARLY_USED = "a_savings_plan_up_to_2_percent_unused_counts_as_used_up"
 
 
@@ -235,6 +241,8 @@ class AwsCosts:
     credits: Decimal | None
     servers: tuple[ComputeCost | None, ...]
     disks: tuple[Decimal | None, ...]
+    # The bill does not have a normal month of the disk, so its amount is not what it costs now.
+    disks_new: tuple[bool, ...]
     databases: tuple[DatabaseCost, ...]
     # One amount for each entry of the bucket's `storage`.
     buckets: tuple[tuple[Decimal | None, ...], ...]
@@ -329,13 +337,47 @@ def deployments(inventory: AwsInventory) -> tuple[Deployment | None, ...]:
     return tuple(found)
 
 
-def _add_disks(claims: _Claims, disks: Iterable[Disk], prices: Mapping[str, ServicePrices]) -> None:
+def _billed_share(one: Disk | Database, cost: Cost) -> Decimal:
+    """The largest part of the billed month in which it can have existed. All of it when there is no
+    bill, or when the file does not say when it was created."""
+    if one.created_at is None or cost.month is None or not cost.lines:
+        return ONE
+    start, end = _month(cost.month)
+    return _hours(max(one.created_at, start), end) / _hours(start, end)
+
+
+def _new_servers(inventory: AwsInventory) -> set[tuple[str, str]]:
+    """Servers that were made after the billed month: last started after it, and with no older disk.
+
+    One whose disks were all replaced looks new too. It then has no cost, so nothing is claimed for
+    it. The other way round is not sound: an old disk can be attached to a new server."""
+    cost = inventory.cost
+    disks: dict[tuple[str, str], list[Decimal]] = defaultdict(list)
+    for disk in inventory.disks:
+        for server in disk.attached_to:
+            disks[disk.region, server].append(_billed_share(disk, cost))
+    return {
+        (one.region, one.id)
+        for one in inventory.servers
+        if is_newer_than_bill(one, cost)
+        and (shares := disks.get((one.region, one.id)))
+        and not any(shares)
+    }
+
+
+def _add_disks(
+    claims: _Claims, disks: Iterable[Disk], prices: Mapping[str, ServicePrices], cost: Cost
+) -> None:
     for index, disk in enumerate(disks):
+        share = _billed_share(disk, cost)
+        if not share:
+            continue
         items = disk_items(disk.type, disk.size_gib, disk.iops, disk.throughput_mibps)
         for item, quantity in items.items():
             region = prices.get(disk.region)
             listed = list_disk(region, {item: quantity}) if region else None
-            number = None if quantity is None else Decimal(quantity)
+            number = None if quantity is None else quantity * share
+            listed = None if listed is None else listed * share
             claims["ec2", disk.region, item].append(_Claim(("disk", index), number, listed))
 
 
@@ -370,7 +412,8 @@ def _add_databases(
     for index, (one, deployment) in enumerate(
         zip(inventory.databases, deployments(inventory), strict=True)
     ):
-        if deployment is None:
+        share = _billed_share(one, inventory.cost)
+        if deployment is None or not share:
             continue
         region = prices.get(one.region)
         if one.class_name is not None and one.status != "stopped":
@@ -380,7 +423,7 @@ def _add_databases(
                 else None
             )
             # The bill can also have the hours of a deleted one.
-            hours = month * (_running_share(usage[index]) or ONE)
+            hours = month * share * (_running_share(usage[index]) or ONE)
             claims["rds", one.region, one.class_name, deployment].append(
                 _Claim(
                     ("compute", index),
@@ -393,6 +436,8 @@ def _add_databases(
             price = region.database_storage(one.engine, deployment, item) if region else None
             number = None if quantity is None else Decimal(str(quantity))
             priced = isinstance(price, TieredPrice) and number is not None
+            listed = price.cost(number) * share if priced else None
+            number = None if number is None else number * share
             if is_aurora(one.engine):
                 optimised = "io_optimized_" if deployment is Deployment.IO_OPTIMIZED else ""
                 name = f"aurora {optimised}{item}"
@@ -400,9 +445,7 @@ def _add_databases(
                 name = f"mirror {item}"
             else:
                 name = f"{deployment} {item}"
-            claims["rds", one.region, name].append(
-                _Claim(("storage", index), number, price.cost(number) if priced else None)
-            )
+            claims["rds", one.region, name].append(_Claim(("storage", index), number, listed))
 
 
 def _add_buckets(
@@ -716,12 +759,28 @@ class _Bill:
             self.leave(key, pool.amount - sum(shares, ZERO), Reason.NO_RESOURCE)
         return parts
 
+    def new_disks(self, claims: _Claims) -> list[bool]:
+        """There for too little of the month, or of a type of which the bill has far too little. A
+        file of version 1 has no dates, so there the second is the only sign."""
+        few = {
+            key
+            for key, found in claims.items()
+            if (self.pools[key].usage if key in self.pools else ZERO)
+            < sum((claim.quantity or ZERO for claim in found), ZERO) * MIN_BILLED_SHARE
+        }
+        return [
+            _billed_share(disk, self.inventory.cost) < MIN_BILLED_SHARE
+            or ("ec2", disk.region, f"{disk.type}_gb_month") in few
+            for disk in self.inventory.disks
+        ]
+
     def servers(self, prices: Mapping[str, ServicePrices]) -> list[ComputeCost | None]:
         inventory = self.inventory
         start, end = _month(inventory.cost.month or "")
         wanted: dict[_Key, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+        new = _new_servers(inventory)
         for index, server in enumerate(inventory.servers):
-            if server.state in RUNNING:
+            if server.state in RUNNING and (server.region, server.id) not in new:
                 key = ("ec2", server.region, server.type, _server_pool(server))
                 wanted[key][server.operation].append(index)
         paid = self._paid(wanted, prices)
@@ -955,7 +1014,8 @@ def _database_computes(
                     ONE,
                     ZERO,
                     runs * billed,
-                    steady=runs == month and claim.slot not in unclear,
+                    # Of the time since it was created, when that was within the month.
+                    steady=_running_share(usage[index]) == ONE and claim.slot not in unclear,
                     hours_unclear=claim.slot in unclear,
                 )
                 computes[index] = _nothing_to_save(one) if doubt else one
@@ -1019,7 +1079,8 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
     month = _hours(*_month(cost.month)) if billed and cost.month else HOURS_PER_MONTH
 
     claims: _Claims = defaultdict(list)
-    _add_disks(claims, inventory.disks, prices)
+    _add_disks(claims, inventory.disks, prices, cost)
+    disks_new = [False] * len(inventory.disks)
     _add_databases(claims, inventory, prices, month)
     _add_buckets(claims, inventory, prices)
 
@@ -1027,6 +1088,7 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
     bill = _Bill(inventory) if billed else None
     if bill:
         parts = bill.split(claims)
+        disks_new = bill.new_disks(claims)
         servers = bill.servers(prices)
         limits += [Limit.MONTHLY_TOTALS, Limit.NEW_FOR_OLD, Limit.SAME_DISCOUNT]
         unused_plans, rounding = _apply_commitments(inventory, servers, bill)
@@ -1046,6 +1108,10 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
             for server, one in zip(inventory.servers, servers, strict=True)
         ):
             limits.append(Limit.UNBILLED_SERVERS)
+        if any(disks_new) or any(
+            _billed_share(one, cost) < MIN_BILLED_SHARE for one in inventory.databases
+        ):
+            limits.append(Limit.NEW_STORAGE)
         if bill.by_usage and not cost.servers_by_payment:
             limits.append(Limit.PAYMENTS_MISSING)
     else:
@@ -1073,6 +1139,7 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
         credits=summary.credits,
         servers=tuple(servers),
         disks=tuple(parts.get(("disk", index)) for index in range(len(inventory.disks))),
+        disks_new=tuple(disks_new),
         databases=tuple(
             DatabaseCost(computes.get(index), parts.get(("storage", index)))
             for index in range(len(inventory.databases))

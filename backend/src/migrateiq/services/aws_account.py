@@ -7,7 +7,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from migrateiq.core.aws_inventory import AwsInventory, AwsServer, summarise
-from migrateiq.services.models import COST_EXPLORER_SOURCE, KIND_AWS_ACCOUNT
+from migrateiq.core.pricing import COST_EXPLORER_SOURCE
+from migrateiq.services.models import KIND_AWS_ACCOUNT
 
 MAX_COST_ROWS = 50
 MAX_SERVERS_SHOWN = 500

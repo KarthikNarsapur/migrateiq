@@ -1,4 +1,4 @@
-# AWS inventory file, version 1
+# AWS inventory file, version 2
 
 Written by the collector (`collector/migrateiq_collect.py`) and read by
 `backend/src/migrateiq/core/aws_inventory.py`. This file is the contract between them. Why it exists is in
@@ -10,13 +10,16 @@ missing. Numbers are JSON numbers and never NaN or infinite. Text never contains
 format characters: the collector removes them, and the reader refuses a file that has one. **Money and usage are decimal strings**, such as
 `"9.3049"` or `"-13.18"`, never exponents: at most 12 digits before and 10 after the point. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 
+**Version 1** is the same without `created_at` on disks and databases. The reader still accepts it, and takes the dates as
+not known. Each version has exactly its own fields.
+
 ## Top level
 
 | Field | Value |
 |---|---|
 | `format` | `"migrateiq-aws-inventory"` |
-| `version` | `1` |
-| `collector_version` | `"1.0.0"` style |
+| `version` | `2` |
+| `collector_version` | `"1.1.0"` style |
 | `label` | Name chosen by the customer, 1 to 64 characters |
 | `collected_at` | Time |
 | `regions` | List, at most 60 |
@@ -62,7 +65,7 @@ The collector lowers anything above 100 to 100. Null when there is no data. The 
 `id` (`vol-...`), `region`, `type` (`gp2`, `gp3`, `io1`, `io2`, `st1`, `sc1`, `standard`), `size_gib` (integer),
 `iops` (integer or null), `throughput_mibps` (integer or null), `state` (`creating`, `available`, `in-use`,
 `deleting`, `deleted`, `error`), `attached_to` (list of server ids, empty when attached to nothing; an id may be
-missing from `servers`).
+missing from `servers`), `created_at` (EBS `CreateTime`, a time or null).
 
 ## `databases[]` (RDS and Aurora)
 
@@ -78,6 +81,7 @@ missing from `servers`).
 | `storage_type` | Text or null |
 | `storage_gib` | Number or null. For Aurora, the volume in use, on the cluster only |
 | `iops`, `throughput_mibps` | Integer or null |
+| `created_at` | RDS `InstanceCreateTime` or `ClusterCreateTime`. Time or null |
 | `cpu` | Usage object or null (instances only) |
 
 A Multi-AZ cluster that is not Aurora can report its storage on the cluster **and** on each of its instances. A reader

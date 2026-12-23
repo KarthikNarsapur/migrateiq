@@ -3,6 +3,8 @@ import type { AppConfig } from "../config";
 import { deleteAssessment } from "../api/assessments";
 import { AlertIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
 import { isRegionCode } from "../regions";
+import type { Route } from "../router";
+import { RouteLink } from "../shell/RouteLink";
 import { awsFileProblem, unknownFileProblem } from "../messages";
 import { runningText, stageOf, stagesOf, STATUS_TEXT } from "../tracker/progress";
 import { kindKnown, type AssessmentTracker, type OptionId, type TrackedAssessment } from "../tracker/tracker";
@@ -43,6 +45,7 @@ export function AssessmentScreen({
   assessmentId,
   tracker,
   assessment,
+  back,
   onNew,
   onDeleted,
 }: {
@@ -51,6 +54,8 @@ export function AssessmentScreen({
   readonly tracker: AssessmentTracker;
   /** Undefined until the tracker has taken it up. */
   readonly assessment: TrackedAssessment | undefined;
+  /** The list it is in, or the overview while its kind is not known. */
+  readonly back: Route;
   readonly onNew: () => void;
   /** Called once the assessment has been deleted: the screen has nothing left to show. */
   readonly onDeleted: () => void;
@@ -149,6 +154,10 @@ export function AssessmentScreen({
     <div className="screen">
       <header className="page-head">
         <div className="page-head-text">
+          <RouteLink to={back} className="back-link">
+            Back to{" "}
+            {back.name === "aws-history" ? "AWS to AWS history" : back.name === "history" ? "On-Prem to AWS history" : "overview"}
+          </RouteLink>
           <h1>Assessment</h1>
           <p className="muted">
             ID: <code>{assessmentId}</code>
@@ -243,7 +252,7 @@ export function AssessmentScreen({
       {settled?.status === "COMPLETED" &&
         settled.result !== null &&
         (settled.result.kind === "aws_account" ? (
-          <AwsResultsView account={settled.result} />
+          <AwsResultsView config={config} assessmentId={assessmentId} account={settled.result} />
         ) : (
           <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
         ))}

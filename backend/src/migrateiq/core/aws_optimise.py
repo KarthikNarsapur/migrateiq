@@ -124,6 +124,7 @@ class SuggestionNote(StrEnum):
     THREE_YEARS = "instead_of_1_year"
     UNBILLED_SERVERS = "a_new_server_may_use_the_plan"
     COVERED_SERVERS = "a_server_with_a_commitment_may_use_the_plan"
+    LIST_PRICE = "at_list_price_because_the_bill_has_no_full_month"
 
 
 class NoPlan(StrEnum):
@@ -747,17 +748,28 @@ class _Finder:
     # -- Disks and buckets --------------------------------------------------
 
     def disks(self) -> None:
+        """A disk without a full month in the bill is shown at its list price. That is not in
+        today's total, so what it can save is not in the total either."""
         states = {(s.region, s.id): s.state for s in self.inventory.servers}
         of_stopped: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
-        for disk, cost in zip(self.inventory.disks, self.costs.disks, strict=True):
+        at_list = set()
+        for disk, cost, new in zip(
+            self.inventory.disks, self.costs.disks, self.costs.disks_new, strict=True
+        ):
             if disk.state not in ("creating", "available", "in-use"):
                 continue
             resource = Resource("disk", disk.region, disk.id)
+            if new:
+                items = disk_items(disk.type, disk.size_gib, disk.iops, disk.throughput_mibps)
+                prices = self.prices.get(disk.region)
+                cost = list_disk(prices, items) if prices else None
             if cost is None:
                 self.skip(resource, SkipReason.NO_COST)
                 continue
-            if disk.state == "available" and not disk.attached_to:
-                self.found += _suggest(
+            found: list[Suggestion] = []
+            attached = [(disk.region, server) for server in disk.attached_to]
+            if disk.state == "available" and not attached:
+                found = _suggest(
                     Kind.UNATTACHED,
                     resource,
                     (disk.type, "deleted"),
@@ -766,12 +778,13 @@ class _Finder:
                     self.level(Confidence.MEDIUM),
                     in_total=True,
                 )
-                continue
-            if disk.type == "gp2":
-                self.gp3(resource, disk.size_gib, disk.iops, cost)
-            attached = [(disk.region, server) for server in disk.attached_to]
+            elif disk.type == "gp2":
+                found = self.gp3(resource, disk.size_gib, disk.iops, cost)
+            self.found += [_option(s, SuggestionNote.LIST_PRICE) for s in found] if new else found
             if attached and all(states.get(server) == "stopped" for server in attached):
                 of_stopped[min(attached)] += cost  # once, also when several servers share it
+                if new:
+                    at_list.add(min(attached))
         for (region, server), cost in of_stopped.items():
             self.found += _suggest(
                 Kind.STOPPED,
@@ -781,22 +794,25 @@ class _Finder:
                 cost,
                 Confidence.LOW,
                 in_total=False,
+                notes=(SuggestionNote.LIST_PRICE,) if (region, server) in at_list else (),
             )
 
-    def gp3(self, resource: Resource, size: int, reported: int | None, cost: Decimal) -> None:
+    def gp3(
+        self, resource: Resource, size: int, reported: int | None, cost: Decimal
+    ) -> list[Suggestion]:
         """gp3 with what the gp2 volume can reach: its IOPS or 3,000 burst, and throughput."""
         prices = self.prices.get(resource.region or "")
         if prices is None:
             self.skip(resource, SkipReason.NO_PRICE)
-            return
+            return []
         iops = max(3_000, reported or 0, min(3 * size, 16_000))
         mibps = 128 if size <= 170 else 250
         old = list_disk(prices, disk_items("gp2", size, None, None))
         new = list_disk(prices, disk_items("gp3", size, iops, mibps))
         if not old or new is None:
             self.skip(resource, SkipReason.NO_PRICE)
-            return
-        self.found += _suggest(
+            return []
+        return _suggest(
             Kind.GP3,
             resource,
             ("gp2", f"gp3, {iops} IOPS, {mibps} MiB/s"),
@@ -995,11 +1011,19 @@ class _Finder:
         for server, cost in zip(self.inventory.servers, self.costs.servers, strict=True):
             planned, listed = self._plan_rates(server.type, server, years)
             rate = self._paid_rate(server, cost)
-            if cost and cost.on_demand_share < 1 and planned:
+            # A commitment may have moved to a server that is not in the bill.
+            unbilled = (
+                cost is None
+                and rate is not None
+                and self.inventory.commitments
+                and server.state in RUNNING
+                and _skip_server(server, cost) is SkipReason.NO_COST
+            )
+            if planned and (unbilled or (cost and cost.on_demand_share < 1)):
                 # Without a rate no size of it is on demand, so its worth is not used.
                 worth = ZERO if rate is None else rate * listed / planned
                 group = (server.region, family(server.type), server.operation)
-                use = _PlanUse(planned / listed, worth, planned * cost.plan_share)
+                use = _PlanUse(planned / listed, worth, planned * (cost.plan_share if cost else 0))
                 sizes[group].append(use)
         last = free = ZERO
         low, high, moved = [], [], self.costs.plans_nearly_used / self.costs.month_hours

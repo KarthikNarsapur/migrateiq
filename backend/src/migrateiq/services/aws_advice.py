@@ -24,6 +24,7 @@ from migrateiq.core.aws_move import (
     MoveChoices,
     MovePlan,
     ServiceTotal,
+    no_estimate,
     plan_move,
 )
 from migrateiq.core.aws_optimise import Kind, Suggestion, find_savings
@@ -258,6 +259,7 @@ def _move(inventory: AwsInventory, move: MoveRequest, load: _Load) -> dict[str, 
         raise _UnavailableError(PRICES_UNAVAILABLE)
 
     compared = any(one.compared for one in plan.services)
+    unavailable = no_estimate(plan)
     blockers = sorted(plan.blockers, key=lambda one: -len(one.resources))
     reasons = Counter((i.service, reason) for i in plan.items for reason in i.reasons)
     notes = Counter((i.service, note) for i in plan.items for note in i.notes)
@@ -270,7 +272,8 @@ def _move(inventory: AwsInventory, move: MoveRequest, load: _Load) -> dict[str, 
         "prices_as_of": _as_of(prices),
         "list_today": money(plan.list_today) if compared else None,
         "list_target": money(plan.list_target) if compared else None,
-        "estimate": _estimate(plan),
+        "estimate": None if unavailable else _estimate(plan),
+        "estimate_unavailable": unavailable,
         "services": [_service(one) for one in plan.services],
         "bill": None if plan.bill is None else _bill(plan.bill),
         "not_priced": _counts(reasons, "reason"),
@@ -312,15 +315,13 @@ def _counts(found: Mapping[tuple[str, str], int], name: str) -> list[dict[str, A
     ]
 
 
-def _estimate(plan: MovePlan) -> dict[str, Any] | None:
+def _estimate(plan: MovePlan) -> dict[str, Any]:
     """The services that have an estimate, so that both amounts are about the same things."""
     rows = [
         (one.real_today, one.estimated_target)
         for one in plan.services
         if one.real_today is not None and one.estimated_target is not None
     ]
-    if not rows:
-        return None
     return {
         "today": money(sum((real for real, _ in rows), Decimal(0))),
         "target": money(sum((estimate.amount for _, estimate in rows), Decimal(0))),

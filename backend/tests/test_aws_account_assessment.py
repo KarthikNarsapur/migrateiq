@@ -44,6 +44,7 @@ from migrateiq.handlers import (
 from migrateiq.services import processing
 from migrateiq.services.aws_account import aws_account_document
 from pricing_stub import make_presentable
+from report_helpers import csv_cells, pdf_text
 from test_aws_inventory import encode, line, server, valid, without_cost
 
 JSON_TYPE = "application/json"
@@ -94,8 +95,10 @@ def get(assessment_id: str, tenant: str = "tenant-a") -> dict[str, Any]:
     )
 
 
-def report(assessment_id: str, tenant: str = "tenant-a") -> dict[str, Any]:
-    path = {"assessment_id": assessment_id, "report_format": "pdf"}
+def report(
+    assessment_id: str, tenant: str = "tenant-a", report_format: str = "pdf"
+) -> dict[str, Any]:
+    path = {"assessment_id": assessment_id, "report_format": report_format}
     return report_url.handler(api_event(tenant=tenant, path=path), FakeContext())
 
 
@@ -427,6 +430,7 @@ class TestResult:
             "status": "COMPLETED",
             "assessment_id": assessment.assessment_id,
             "kind": "aws_account",
+            "reports": True,
             "aws": {
                 "label": "Shop production",
                 "collected_at": "2026-12-22T10:00:00Z",
@@ -520,6 +524,16 @@ class TestResult:
         assert (account["savings"], account["savings_unavailable"]) == (None, "older_result")
         assert (account["move"], account["move_unavailable"]) == (None, None)
 
+    def test_a_move_from_before_the_code_for_no_estimate_is_still_shown(self, api_env: Any) -> None:
+        assessment = uploaded(api_env)
+        start(assessment.assessment_id, {"move": MOVE})
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        document = stored_document(api_env, assessment)
+        del document["aws"]["move"]["estimate_unavailable"]
+        store_document(api_env, assessment, document)
+        move = response_body(get(assessment.assessment_id))["aws"]["move"]
+        assert move == document["aws"]["move"] | {"estimate_unavailable": None}
+
     @pytest.mark.parametrize("source", ["fixture", "aws-cost-explorer", None])
     def test_savings_from_another_price_source_are_never_shown(
         self, api_env: Any, source: str | None
@@ -584,14 +598,6 @@ class TestResult:
         assert report(theirs.assessment_id)["statusCode"] == 404
         assert api_env.calls.operations == []
 
-    def test_there_is_no_report_whatever_the_status(self, api_env: Any) -> None:
-        for assessment in (uploaded(api_env), completed(api_env)):
-            api_env.calls.clear()
-            response = report(assessment.assessment_id)
-            assert response["statusCode"] == 404
-            assert response_body(response)["error"]["code"] == "not_found"
-            assert api_env.calls.operations == []
-
     def test_the_history_names_the_kind(self, api_env: Any) -> None:
         old = seed_assessment(api_env, "tenant-a")
         assessment = completed(api_env)
@@ -603,6 +609,128 @@ class TestResult:
             old.assessment_id: ("servers", None),
             assessment.assessment_id: ("aws_account", 1),
         }
+
+
+class TestReports:
+    """docs/aws-assessment-api.md, "Reports"."""
+
+    REPORT_KEYS = ("report_pdf_key", "report_csv_key")
+
+    def without_reports(self, env: Any, assessment: SimpleNamespace) -> None:
+        """Completed with its result, and nothing to download."""
+        body = response_body(get(assessment.assessment_id))
+        assert body["reports"] is False and body["aws"]["cost"]["total"] == "39.40"
+        env.calls.clear()
+        response = report(assessment.assessment_id, report_format="csv")
+        assert response["statusCode"] == 404
+        assert response_body(response)["error"]["code"] == "not_found"
+        assert env.calls.operations == []
+
+    def test_both_are_stored_like_those_of_a_server_list(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stored(assessment: SimpleNamespace) -> list[dict[str, Any]]:
+            item = item_of(api_env, assessment)
+            stem = item["result_key"].removesuffix(".json")
+            assert [item[k] for k in self.REPORT_KEYS] == [f"{stem}.pdf", f"{stem}.csv"]
+            puts = {p["Key"]: p for p in api_env.calls.params("PutObject")}
+            found = [puts[item[key]] | {"Key": "", "Body": b""} for key in self.REPORT_KEYS]
+            own = assessment.assessment_id
+            return [one | {k: str(v).replace(own, "ID") for k, v in one.items()} for one in found]
+
+        account = stored(completed(api_env))
+        assert account == stored(completed_servers(api_env, monkeypatch))
+
+    @pytest.mark.parametrize("report_format", ["pdf", "csv"])
+    def test_the_link_gives_the_file(self, api_env: Any, report_format: str) -> None:
+        assessment = completed(api_env)
+        response = report(assessment.assessment_id, report_format=report_format)
+        assert response["statusCode"] == 200
+        key = item_of(api_env, assessment)[f"report_{report_format}_key"]
+        assert key in response_body(response)["url"]
+        data = api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read()
+        if report_format == "pdf":
+            assert "USD 39.40" in pdf_text(data)
+        else:
+            assert ["Summary", "Total cost"] in [row[:2] for row in csv_cells(data)]
+
+    def test_before_completion_and_for_an_older_result_it_is_a_404(self, api_env: Any) -> None:
+        response = report(uploaded(api_env).assessment_id)
+        assert response["statusCode"] == 404
+        older = completed(api_env)
+        api_env.table.update_item(
+            Key={"pk": "TENANT#tenant-a", "sk": older.sk},
+            UpdateExpression="REMOVE report_pdf_key, report_csv_key",
+        )
+        self.without_reports(api_env, older)
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"pricing_source": "aws-price-list"},
+            {"pricing_source": "fixture"},
+            {"customer_presentable": False},
+        ],
+    )
+    def test_an_item_that_is_not_presentable_gives_no_link(
+        self, api_env: Any, changes: dict[str, Any]
+    ) -> None:
+        assessment = completed(api_env)
+        update(api_env, assessment, **changes)
+        api_env.calls.clear()
+        assert report(assessment.assessment_id)["statusCode"] == 503
+        assert api_env.calls.operations == []
+
+    def test_an_error_in_a_report_keeps_the_result_and_logs_only_its_type(
+        self, api_env: Any, log_capture: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken(*_: Any, **__: Any) -> Any:
+            raise ValueError("SECRET-NAME")
+
+        monkeypatch.setattr(processing, "build_account_reports", broken)
+        monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
+        assessment = completed(api_env)
+        self.without_reports(api_env, assessment)
+        (event,) = [r for r in log_capture.records if r["message"] == "report_build_failed"]
+        assert event["reason"] == "ValueError"
+        assert "SECRET-NAME" not in log_capture.text
+        assert not is_visible(api_env, assessment.key)
+
+    def test_a_spent_budget_costs_only_the_reports(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr(deadline, "_monotonic", lambda: clock[0])
+        real = processing.build_account_reports
+
+        def slow(*args: Any, **kwargs: Any) -> Any:
+            clock[0] += 1000.0
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(processing, "build_account_reports", slow)
+        self.without_reports(api_env, completed(api_env))
+
+    @pytest.mark.parametrize("failing", [".pdf", ".csv"])
+    def test_a_report_that_cannot_be_stored_costs_only_the_download(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch, failing: str
+    ) -> None:
+        real = processing._store
+
+        def store(s3: Any, settings: Any, key: str, *args: Any, **kwargs: Any) -> None:
+            if key.endswith(failing):
+                raise ClientError({"Error": {"Code": "SlowDown"}}, "PutObject")
+            real(s3, settings, key, *args, **kwargs)
+
+        monkeypatch.setattr(processing, "_store", store)
+        assessment = completed(api_env)
+        self.without_reports(api_env, assessment)
+        # The one that is there is known to the item, so the delete button removes it.
+        item = item_of(api_env, assessment)
+        listed = api_env.s3.list_objects_v2(
+            Bucket=REPORTS_BUCKET, Prefix=f"results/tenant-a/{assessment.assessment_id}/"
+        )
+        keys = {one["Key"] for one in listed["Contents"]}
+        assert keys == {item[k] for k in ("result_key", *self.REPORT_KEYS) if k in item}
 
 
 class TestTheTwoKindsNeverMix:
@@ -681,7 +809,7 @@ class TestWorker:
             (b"SECRET-CONTENT", "file:malformed_json"),
             (b"{}", "file:not_an_inventory"),
             (encode(valid() | {"SECRET-CONTENT": 1}), "file:unknown_field"),
-            (encode(valid() | {"version": 2}), "file:unsupported_version"),
+            (encode(valid() | {"version": 3}), "file:unsupported_version"),
         ],
     )
     def test_a_bad_file_is_invalid_with_the_code_only(
@@ -753,13 +881,13 @@ class TestWorker:
     def test_only_the_scanned_version_is_read(self, api_env: Any) -> None:
         assessment = completed(api_env)
         assert api_env.calls.operations == [
-            "GetObjectTagging", "GetObject", "PutObject", "DeleteObject",
+            "GetObjectTagging", "GetObject", *["PutObject"] * 3, "DeleteObject",
         ]  # fmt: skip
         (read,) = api_env.calls.params("GetObject")
         assert read["VersionId"] == assessment.version
-        (put,) = api_env.calls.params("PutObject")
-        assert put["Key"].startswith(f"results/tenant-a/{assessment.assessment_id}/")
-        assert put["ServerSideEncryption"] == "aws:kms"
+        for put in api_env.calls.params("PutObject"):
+            assert put["Key"].startswith(f"results/tenant-a/{assessment.assessment_id}/")
+            assert put["ServerSideEncryption"] == "aws:kms"
 
     def test_a_newer_unscanned_version_goes_back_to_pending(self, api_env: Any) -> None:
         assessment = queued(api_env)

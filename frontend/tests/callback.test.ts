@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { finishRedirect } from "../src/auth/callback";
+import { describe, expect, it, vi } from "vitest";
+import { finishRedirect, openSession } from "../src/auth/callback";
 import { SignInError } from "../src/auth/oauth";
 import { testConfig } from "./helpers";
 
@@ -45,5 +45,39 @@ describe("finishRedirect", () => {
     expect(window.location.search).toBe("");
     expect(window.location.pathname).toBe("/");
     await expect(pending).resolves.toBeInstanceOf(SignInError);
+  });
+});
+
+describe("openSession", () => {
+  const PAGE = "/aws-to-aws/history";
+
+  it("leaves for the managed login from a page behind the sign-in, not from the public page", async () => {
+    const finish = vi.fn(async () => null);
+    const resume = vi.fn(async (_c: unknown, path: string) => path !== "/");
+    expect(await openSession(config, null, PAGE, finish, resume)).toEqual({ leaving: true, error: null });
+    expect(await openSession(config, null, "/", finish, resume)).toEqual({ leaving: false, error: null });
+    expect(resume.mock.calls.map(([, path]) => path)).toEqual([PAGE, "/"]);
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  it("shows the public page with the error when the browser blocks the redirect's storage", async () => {
+    const blocked = new Error("blocked");
+    const resume = vi.fn(() => Promise.reject(blocked));
+    expect(await openSession(config, null, PAGE, undefined, resume)).toEqual({ leaving: false, error: blocked });
+  });
+
+  it("shows the app after a good redirect and the error after a bad one, without another sign-in", async () => {
+    const resume = vi.fn(async () => true);
+    for (const error of [null, new SignInError("authorization_denied"), new SignInError("state_mismatch")]) {
+      expect(await openSession(config, HREF, "/", async () => error, resume)).toEqual({ leaving: false, error });
+    }
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it("starts again for the same page when only the time limit was over", async () => {
+    const late = new SignInError("sign_in_too_old", PAGE);
+    const resume = vi.fn(async () => true);
+    expect((await openSession(config, HREF, "/", async () => late, resume)).leaving).toBe(true);
+    expect(resume).toHaveBeenCalledWith(config, PAGE);
   });
 });

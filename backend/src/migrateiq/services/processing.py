@@ -52,10 +52,15 @@ from migrateiq.common.tenancy import (
     TenantRepository,
 )
 from migrateiq.core import inventory
+from migrateiq.core.account_report import build_account_reports
 from migrateiq.core.aws_inventory import AwsInventoryError, parse_aws_inventory
 from migrateiq.core.estimate import estimate_documents
 from migrateiq.core.price_snapshot import SnapshotRefusedError
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, PricingProvider
+from migrateiq.core.pricing import (
+    AWS_PRICE_LIST_SOURCE,
+    COST_EXPLORER_SOURCE,
+    PricingProvider,
+)
 from migrateiq.core.regions import LEGACY_REGION
 from migrateiq.core.report import (
     CSV_CONTENT_TYPE,
@@ -75,7 +80,6 @@ from migrateiq.services.aws_advice import (
 )
 from migrateiq.services.models import (
     ADVICE_SOURCE,
-    COST_EXPLORER_SOURCE,
     CSV_TYPE,
     GENERIC_FAILURE,
     GENERIC_REJECTION,
@@ -499,16 +503,7 @@ def process_assessment(
     _store(s3, settings, result_key, payload, "application/json")
     report_keys: dict[str, str] = {}
     if rendered is not None:
-        for report_format, body, content_type in (
-            ("pdf", rendered.pdf, PDF_CONTENT_TYPE),
-            ("csv", rendered.csv, CSV_CONTENT_TYPE),
-        ):
-            key = f"{stem}.{report_format}"
-            _store(
-                s3, settings, key, body, content_type,
-                disposition=attachment(assessment_id, report_format),
-            )  # fmt: skip
-            report_keys[REPORT_KEY_ATTRIBUTES[report_format]] = key
+        _store_reports(s3, settings, stem, assessment_id, rendered, report_keys)
     outcome = settle(
         repo,
         sk,
@@ -575,14 +570,17 @@ def _finish_aws_account(
             settings,
         )  # fmt: skip
     deadline.check()
-    result_key = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}.json"
+    stem = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}"
+    result_key = f"{stem}.json"
     _store(s3, settings, result_key, payload, "application/json")
+    report_keys = _account_reports(document, stem, s3, settings, deadline, logger)
     outcome = settle(
         repo,
         sk,
         AssessmentStatus.COMPLETED,
         {
             "result_key": result_key,
+            **report_keys,
             "summary": {"servers_total": len(parsed.servers)},
             "customer_presentable": True,
             "pricing_source": COST_EXPLORER_SOURCE,
@@ -591,6 +589,32 @@ def _finish_aws_account(
     )
     logger.info("assessment_completed", servers=len(parsed.servers))
     return outcome
+
+
+def _account_reports(
+    document: dict[str, Any],
+    stem: str,
+    s3: Any,
+    settings: Settings,
+    deadline: Deadline,
+    logger: Any,
+) -> dict[str, str]:
+    """Build and store both reports. Never raises: the result is worth more than they are, so an
+    error or a spent budget completes the assessment without them.
+
+    A report that was stored before the error is returned, so that a delete finds it.
+    """
+    keys: dict[str, str] = {}
+    try:
+        deadline.check()
+        reports = build_account_reports(
+            document, generated_at=datetime.now(UTC), on_progress=deadline.check
+        )
+        _store_reports(s3, settings, stem, document["assessment_id"], reports, keys)
+    except Exception as error:
+        # Only the type: the message can hold values of the file.
+        logger.error("report_build_failed", reason=type(error).__name__)
+    return keys
 
 
 def _delete_upload(
@@ -643,6 +667,27 @@ def _store(
         SSEKMSKeyId=settings.data_kms_key_arn,
         **extra,
     )
+
+
+def _store_reports(
+    s3: Any,
+    settings: Settings,
+    stem: str,
+    assessment_id: str,
+    reports: Reports,
+    keys: dict[str, str],
+) -> None:
+    """Store both reports next to the result. `keys` gets each one as soon as it is stored."""
+    for report_format, body, content_type in (
+        ("pdf", reports.pdf, PDF_CONTENT_TYPE),
+        ("csv", reports.csv, CSV_CONTENT_TYPE),
+    ):
+        key = f"{stem}.{report_format}"
+        _store(
+            s3, settings, key, body, content_type,
+            disposition=attachment(assessment_id, report_format),
+        )  # fmt: skip
+        keys[REPORT_KEY_ATTRIBUTES[report_format]] = key
 
 
 def _back_to_pending(repo: TenantRepository, sk: str, logger: Any) -> Outcome | None:

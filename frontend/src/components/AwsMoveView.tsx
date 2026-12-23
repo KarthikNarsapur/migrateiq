@@ -11,6 +11,8 @@ import {
   databaseText,
   ESTIMATE_GAP,
   ESTIMATE_NOTE,
+  ESTIMATE_UNAVAILABLE,
+  MOST_NOT_ESTIMATED,
   ITEM_NOTE,
   LEFT_OUT,
   MOVE_UNAVAILABLE,
@@ -34,7 +36,7 @@ import {
   SYSTEM,
   TIED_TO,
 } from "./awsWords";
-import { comparedWithToday, grouped } from "./format";
+import { comparedWithToday, grouped, isAboveZero, isHalfOrMore } from "./format";
 import { Notice } from "./Notice";
 import { Panel } from "./ResultsView";
 
@@ -94,9 +96,26 @@ const serviceRow = (one: MoveService) => [
   </>,
 ];
 
+/** The estimate as a whole, or why there is none. An amount for the smaller part of the cost would mislead. */
+function wholeEstimate({ estimate, estimateUnavailable, services }: Move): { readonly estimate: Move["estimate"]; readonly why: string } {
+  if (estimate === null || estimate.target === null) {
+    return {
+      estimate: null,
+      why:
+        estimateUnavailable === null
+          ? "The cost by service in the Move tab says why."
+          : say(estimateUnavailable, ESTIMATE_UNAVAILABLE, OTHER_REASON),
+    };
+  }
+  const today = (rows: readonly MoveService[]): string[] => rows.flatMap(({ realToday }) => realToday ?? []);
+  const covers = isHalfOrMore(today(services.filter((one) => one.estimatedTarget !== null)), today(services));
+  return covers ? { estimate, why: "" } : { estimate: null, why: MOST_NOT_ESTIMATED };
+}
+
 /** What the move adds to the summary: the estimate, with all that can make it wrong. */
 export function EstimateTile({ move }: { readonly move: Move }) {
-  const { estimate, targetRegion, regionsLeftOut, notIncluded, billWarnings } = move;
+  const { estimate, why } = wholeEstimate(move);
+  const { listTarget, targetRegion, regionsLeftOut, notIncluded, billWarnings, bill } = move;
   const left = regionsLeftOut.length;
   const warnings = [
     ...sayAll(estimate?.notes ?? [], ESTIMATE_NOTE, OTHER_WARNING),
@@ -107,6 +126,9 @@ export function EstimateTile({ move }: { readonly move: Move }) {
             : `${grouped(estimate.notEstimated)} rows of the cost by service have no estimate and are not in here.`,
         ]
       : []),
+    ...(bill !== null && bill.notAnalysed !== null && isAboveZero(bill.notAnalysed)
+      ? [`${usd(bill.notAnalysed, "Not known")} of your bill is not in this comparison.`]
+      : []),
     ...(left > 0 ? [`${grouped(left)} ${left === 1 ? "Region is" : "Regions are"} not in here. The Move tab says why.`] : []),
     ...(estimate !== null && notIncluded.length > 0
       ? ["Some costs at the target and of the move are not in here. The Move tab lists them."]
@@ -116,7 +138,12 @@ export function EstimateTile({ move }: { readonly move: Move }) {
   return (
     <Tile title="Estimate at the target, a month" value={usd(estimate?.target ?? null, "Not known")}>
       <TileNote>In {regionText(targetRegion)}</TileNote>
-      {estimate === null && <TileNote>The cost by service in the Move tab says why</TileNote>}
+      {estimate === null && <TileNote>{why}</TileNote>}
+      {estimate === null && listTarget !== null && (
+        <TileNote>
+          At AWS list prices: <strong>{usd(listTarget, "Not priced")}</strong>, for what has a price in both Regions
+        </TileNote>
+      )}
       {estimate !== null && estimate.today !== null && estimate.target !== null && (
         <TileNote>{comparedWithToday(estimate.today, estimate.target)}, for the same things</TileNote>
       )}
@@ -129,12 +156,14 @@ export function EstimateTile({ move }: { readonly move: Move }) {
   );
 }
 
-function Figures({ move: { estimate, services, listToday, listTarget } }: { readonly move: Move }) {
+function Figures({ move }: { readonly move: Move }) {
+  const { services, listToday, listTarget } = move;
+  const { estimate, why } = wholeEstimate(move);
   const notCompared = services.reduce((sum, one) => sum + one.notCompared, 0);
   return (
     <dl className="tiles">
       <Tile title="The same things today, a month" value={usd(estimate?.today ?? null, "Not known")}>
-        {estimate !== null && <TileNote>From your bill, before credits</TileNote>}
+        <TileNote>{estimate === null ? why : "From your bill, before credits"}</TileNote>
       </Tile>
       <Tile title="AWS list price at the target, a month" value={usd(listTarget, "Not priced")}>
         <TileNote>{usd(listToday, "Not priced")} at list price today</TileNote>

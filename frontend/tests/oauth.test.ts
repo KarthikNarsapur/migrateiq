@@ -6,6 +6,7 @@ import {
   beginSignIn,
   beginSignUp,
   completeSignIn,
+  resumeSignIn,
   safeReturnPath,
   signOut,
   type AuthDeps,
@@ -41,7 +42,42 @@ function callback(params: Record<string, string>): string {
   return `${config.redirectUri}?${new URLSearchParams(params).toString()}`;
 }
 
+/** Every page behind the sign-in but the overview, which is "/". */
+const PAGES = [
+  "/on-prem/new",
+  "/on-prem/history",
+  "/aws-to-aws",
+  "/aws-to-aws/history",
+  "/azure-to-aws",
+  "/gcp-to-aws",
+  "/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10",
+];
+
 afterEach(() => clearSession());
+
+describe("resumeSignIn", () => {
+  it("goes to the managed login from a page behind the sign-in, and comes back to that page", async () => {
+    for (const page of PAGES) {
+      const d = deps();
+      expect(await resumeSignIn(config, page, d), page).toBe(true);
+      const authorize = new URL(d.navigated[0] ?? "");
+      expect(authorize.origin + authorize.pathname).toBe(`${config.cognitoDomain}/oauth2/authorize`);
+      expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+      const pending = JSON.parse(d.storage.getItem(PENDING_KEY) ?? "{}") as Record<string, string>;
+      expect(authorize.searchParams.get("state")).toBe(pending.state);
+      expect(pending.returnTo).toBe(page);
+    }
+  });
+
+  it("stays on the public page for the start page and unknown paths", async () => {
+    for (const path of ["/", "/x", "/auth/callback", "//evil.example.com"]) {
+      const d = deps();
+      expect(await resumeSignIn(config, path, d), path).toBe(false);
+      expect(d.navigated).toEqual([]);
+      expect(d.storage.getItem(PENDING_KEY)).toBeNull();
+    }
+  });
+});
 
 describe("beginSignIn", () => {
   it("sends the browser to the managed login with code flow, PKCE S256, state and nonce", async () => {
@@ -69,8 +105,16 @@ describe("beginSignIn", () => {
     expect(safeReturnPath("/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10")).toBe(
       "/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10",
     );
-    for (const bad of ["//evil.example.com", "https://evil.example.com/", "/auth/callback", "/x"]) {
-      expect(safeReturnPath(bad)).toBe("/");
+    for (const page of PAGES) expect(safeReturnPath(page), page).toBe(page);
+    for (const bad of [
+      "//evil.example.com",
+      "https://evil.example.com/",
+      "/auth/callback",
+      "/x",
+      "/assessments/not-an-id",
+      ...PAGES.flatMap((page) => [`${page}/`, `/${page}`, `${page}?next=x`, `${page}#x`, `${page}\n`, `\\${page}`]),
+    ]) {
+      expect(safeReturnPath(bad), bad).toBe("/");
     }
     const d = deps();
     const { pending } = await begin(d, "//evil.example.com");
@@ -210,7 +254,16 @@ describe("completeSignIn", () => {
     const late = { ...d, now: () => NOW_MS + 11 * 60 * 1000 };
     await expect(
       completeSignIn(config, callback({ code: "c", state: pending.state ?? "" }), late),
-    ).rejects.toThrow(new SignInError("sign_in_too_old"));
+    ).rejects.toMatchObject({ reason: "sign_in_too_old", restartAt: pending.returnTo });
+    expect(d.fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a restart to an old sign-in with a wrong state", async () => {
+    const { d } = await ready();
+    const late = { ...d, now: () => NOW_MS + 11 * 60 * 1000 };
+    await expect(
+      completeSignIn(config, callback({ code: "c", state: "A".repeat(43) }), late),
+    ).rejects.toMatchObject({ reason: "state_mismatch", restartAt: null });
   });
 
   it("rejects an ID token whose nonce does not match", async () => {

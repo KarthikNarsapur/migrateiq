@@ -12,6 +12,7 @@ import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 const config = testConfig();
 const HISTORY = "/on-prem/history";
+const AWS_HISTORY = "/aws-to-aws/history";
 const LIST = `${config.apiBaseUrl}/assessments`;
 const id = (n: number) => `0b9f1c1e-4a6e-4f37-9a43-${String(n).padStart(12, "0")}`;
 const HOSTILE = `<img src=x onerror=alert(1)>\u202Exslx.${"a".repeat(200)}.csv`;
@@ -206,7 +207,7 @@ describe("the history page", () => {
 
   it("loads once when opened, and says so", async () => {
     const view = render();
-    expect(get(view, "h1").textContent).toBe("History");
+    expect(get(view, "h1").textContent).toBe("On-Prem to AWS history");
     expect(main(view)).toContain("last 7 days");
     expect(summary(view)).toBe("Loading your assessments…");
     expect(main(view)).not.toContain("No assessments");
@@ -216,11 +217,52 @@ describe("the history page", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("says which kind each assessment is", async () => {
+  const AWS = { kind: "aws_account", file_name: "migrateiq-aws-inventory.json" };
+  it.each([
+    [HISTORY, "On-Prem to AWS history", ["estate-1.csv", "estate-3.csv"]],
+    [AWS_HISTORY, "AWS to AWS history", [AWS.file_name]],
+  ])("%s lists only its own kind", async (path, title, expected) => {
+    const view = render(path);
+    // A row without a kind comes from a service that only knew server lists.
+    await answer(0, body([item(1), item(2, AWS), item(3, { kind: undefined })]));
+    expect(get(view, "h1").textContent).toBe(title);
+    expect(files(view)).toEqual(expected);
+    expect(summary(view)).toMatch(new RegExp(`^Showing ${expected.length} assessments?`));
+  });
+
+  it.each([
+    [HISTORY, [item(2, AWS)], "On-Prem to AWS", "server list", "/on-prem/new"],
+    [AWS_HISTORY, [item(1)], "AWS to AWS", "file of an AWS account", "/aws-to-aws"],
+  ])("%s with assessments of the other kind only: is empty in its own words", async (path, list, option, upload, start) => {
+    const view = render(path);
+    await answer(0, body(list));
+    expect(view.querySelector("table")).toBeNull();
+    expect(main(view)).toContain(`No ${option} assessments in the last 7 days`);
+    expect(main(view)).toContain(upload);
+    press(view, "Start a new assessment");
+    expect(window.location.pathname).toBe(start);
+  });
+
+  it.each([
+    ["cut", body([item(1)], { truncated: true })],
+    ["not all readable", body([item(1), null])],
+  ])("does not claim that there are none when the list is %s and has only the other kind", async (_label, value) => {
+    const view = render(AWS_HISTORY);
+    await answer(0, value);
+    expect(summary(view)).toContain("No AWS to AWS assessments among the ones we received.");
+    expect(main(view)).toContain("There may be some that are missing from this list.");
+    expect(main(view)).not.toMatch(/in the last 7 days\.?Your|assessments in the last 7 days|once you have uploaded/);
+    button(view, "Start a new assessment");
+  });
+
+  it("the other history is loaded anew, and shows nothing of the first", async () => {
     const view = render();
-    await answer(0, body([item(1), item(2, { kind: "aws_account", file_name: "migrateiq-aws-inventory.json" })]));
-    const types = [...view.querySelectorAll("tbody tr")].map((tr) => tr.querySelector("td")?.textContent);
-    expect(types).toEqual(["TypeServer list", "TypeAWS account"]);
+    await answer(0, body([item(1), item(2, AWS)]));
+    act(() => navigate({ name: "aws-history" }));
+    expect(calls).toHaveLength(2);
+    expect(view.querySelector("table")).toBeNull();
+    await answer(1, body([item(1), item(2, AWS)]));
+    expect(files(view)).toEqual([AWS.file_name]);
   });
 
   it("is a table with headers, the local time and no costs", async () => {
@@ -228,7 +270,6 @@ describe("the history page", () => {
     await answer(0, body([item(1)]));
     expect([...view.querySelectorAll("thead th[scope=col]")].map((th) => th.textContent)).toEqual([
       "File",
-      "Type",
       "Created",
       "Status",
       "Servers",
@@ -313,7 +354,7 @@ describe("the history page", () => {
     const view = render();
     await answer(0, body([]));
     expect(view.querySelector("table")).toBeNull();
-    expect(main(view)).toContain("No assessments in the last 7 days");
+    expect(main(view)).toContain("No On-Prem to AWS assessments in the last 7 days");
     press(view, "Start a new assessment");
     expect(window.location.pathname).toBe("/on-prem/new");
   });
@@ -326,7 +367,7 @@ describe("the history page", () => {
     press(view, "Refresh");
     await answer(1, body([], { truncated: true }));
     expect(main(view)).toContain("This list may be incomplete");
-    expect(main(view)).not.toContain("No assessments in the last 7 days");
+    expect(main(view)).not.toMatch(/No .*assessments in the last 7 days|No assessments/);
     button(view, "Start a new assessment");
   });
 
@@ -376,6 +417,21 @@ describe("the history page", () => {
 });
 
 describe("stale answers", () => {
+  it("a list that was on its way during a deletion does not bring the deleted one back", async () => {
+    one = () => jsonResponse(200, { status: "FAILED" });
+    const view = render(`/assessments/${id(1)}`);
+    await wait();
+    one = () => jsonResponse(200, { assessment_id: id(1), deleted: true });
+    press(view, "Delete assessment");
+    press(view, "Yes, delete");
+    await wait();
+    act(() => navigate({ name: "history" }));
+    // It still says that the deleted one runs.
+    await answer(0, body([item(1, { status: "QUEUED", servers_total: null }), item(2)]));
+    expect(files(view)).toEqual(["estate-2.csv"]);
+    expect(view.querySelector(".app-nav-running")).toBeNull();
+  });
+
   it("only the last refresh counts, whatever the order of the answers", async () => {
     const view = render();
     press(view, "Refresh");

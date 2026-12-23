@@ -15,8 +15,8 @@ import { NAV_OPTIONS, type NavOption } from "./navigation";
 
 export interface MainNavProps {
   readonly route: Route;
-  /** The option of the assessment on the page, if there is one. */
-  readonly assessmentOption: OptionId;
+  /** The option of the assessment on the page. Null when there is none, or while its kind is not known. */
+  readonly assessmentOption: OptionId | null;
   /** The sidebar is narrowed to icons: the lists do not fit and stay closed. */
   readonly rail: boolean;
   /** The options with an assessment that runs: labelled on every page, open or closed. */
@@ -28,7 +28,7 @@ export interface MainNavProps {
 }
 
 /** Whether the option holds this route. Assessments share one route. */
-function holds(option: NavOption, route: Route, assessmentOption: OptionId): boolean {
+function holds(option: NavOption, route: Route, assessmentOption: OptionId | null): boolean {
   return route.name === "assessment" ? option.id === assessmentOption : option.routes.includes(route.name);
 }
 
@@ -36,10 +36,11 @@ export function MainNav({ route, assessmentOption, rail, running, onWiden, onFol
   const path = pathFor(route);
   const holding = NAV_OPTIONS.filter((option) => holds(option, route, assessmentOption)).map(({ id }) => id);
   const [opened, setOpened] = useState<readonly string[]>(holding);
-  // Another page was opened, from anywhere: show where it is in the menu.
-  const [shownPath, setShownPath] = useState(path);
-  if (shownPath !== path) {
-    setShownPath(path);
+  // Another page was opened, from anywhere, or it is now known what the page is about: show where it is in the menu.
+  const place = [path, ...holding].join(" ");
+  const [shownPlace, setShownPlace] = useState(place);
+  if (shownPlace !== place) {
+    setShownPlace(place);
     setOpened([...new Set([...opened, ...holding])]);
   }
 
@@ -68,8 +69,7 @@ export function MainNav({ route, assessmentOption, rail, running, onWiden, onFol
           const expanded = !rail && opened.includes(option.id);
           const listId = `nav-${option.id}`;
           const mine = holding.includes(option.id);
-          // A page that two options list is current in the one that holds it.
-          const isCurrent = (to: Route): boolean => mine && pathFor(to) === path;
+          const isCurrent = (to: Route): boolean => pathFor(to) === path;
           const entryIsCurrent = option.entries.some((e) => e.route !== null && isCurrent(e.route));
           // The option stands in for a page in its area that no visible entry names.
           const inArea = mine && !(entryIsCurrent && expanded);

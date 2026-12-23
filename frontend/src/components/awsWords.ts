@@ -84,6 +84,8 @@ export const SUGGESTION_NOTE: Words = {
   a_new_server_may_use_the_plan: "A server that has no cost in the bill may use the plan first. We do not know what it costs today.",
   a_server_with_a_commitment_may_use_the_plan:
     "Another commitment may pay for only a part of a server. The rest may use this plan first, and we do not know what it costs.",
+  at_list_price_because_the_bill_has_no_full_month:
+    "The bill does not have a full month of this, so today and after are AWS list prices.",
 };
 
 export const CONFIDENCE: Words = { high: "High", medium: "Medium", low: "Low" };
@@ -154,6 +156,8 @@ export const LIMIT: Words = {
   savings_assume_the_new_type_gets_the_same_discount: "We assume that the new types get the same discount as today.",
   some_servers_have_no_cost_in_the_bill: "Some servers are new and not in the bill yet. Their cost and savings are not in these figures.",
   a_savings_plan_up_to_2_percent_unused_counts_as_used_up: "A Savings Plan with up to 2% unused counts as fully used.",
+  some_disks_or_databases_have_no_full_month_in_the_bill:
+    "The bill does not have a full month of some disks or databases, for example because they are new. Today's cost here is too low for them.",
 };
 
 export const SERVICE: Words = {
@@ -170,6 +174,15 @@ export const ESTIMATE_NOTE: Words = {
   commitments_unread: "This can be too low: some Savings Plans and reservations could not be read, and they may not move.",
 };
 
+export const MOST_NOT_ESTIMATED = "Most of your cost today has no estimate.";
+
+/** Why there is no estimate for the move as a whole. */
+export const ESTIMATE_UNAVAILABLE: Words = {
+  no_bill: "There is no bill in the file.",
+  no_real_cost: "The bill has no cost for what we compare.",
+  share_too_small: `${MOST_NOT_ESTIMATED}`,
+};
+
 export const ESTIMATE_GAP: Words = {
   no_bill: "There is no bill in the file.",
   part_unread: "The script could not read everything in this Region.",
@@ -178,6 +191,7 @@ export const ESTIMATE_GAP: Words = {
   size_unknown: "The size of something without a price is not known.",
   share_too_small: "Too little of it has a price in both Regions.",
   bill_far_from_list: "The bill is too different from the list prices of the same things.",
+  all_stopped: "All of it is stopped, so the machines cost nothing on either side.",
 };
 
 export const NOT_PRICED: Words = {

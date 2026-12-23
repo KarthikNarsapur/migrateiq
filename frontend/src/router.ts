@@ -3,8 +3,9 @@
  *
  *   /                     the On-Prem to AWS overview, where a signed-in visitor lands
  *   /on-prem/new          upload an inventory
- *   /on-prem/history      the assessments of the last 7 days, those of AWS accounts included
+ *   /on-prem/history      the server list assessments of the last 7 days
  *   /aws-to-aws           collect and upload the inventory of an AWS account
+ *   /aws-to-aws/history   the AWS account assessments of the last 7 days
  *   /azure-to-aws, /gcp-to-aws   the options that are not available yet
  *   /assessments/<uuid>   one assessment
  *
@@ -18,6 +19,7 @@ export const CALLBACK_PATH = "/auth/callback";
 
 const UPLOAD_PATH = "/on-prem/new";
 const HISTORY_PATH = "/on-prem/history";
+const AWS_HISTORY_PATH = "/aws-to-aws/history";
 
 /** The other options. The route name is also the path. */
 const OPTIONS = ["aws-to-aws", "azure-to-aws", "gcp-to-aws"] as const;
@@ -27,6 +29,7 @@ export type Route =
   | { readonly name: "overview" }
   | { readonly name: "upload" }
   | { readonly name: "history" }
+  | { readonly name: "aws-history" }
   | { readonly name: "assessment"; readonly assessmentId: string };
 
 export function parseRoute(pathname: string): Route {
@@ -35,6 +38,7 @@ export function parseRoute(pathname: string): Route {
   const option = OPTIONS.find((name) => pathname === `/${name}`);
   if (option !== undefined) return { name: option };
   if (pathname === UPLOAD_PATH) return { name: "upload" };
+  if (pathname === AWS_HISTORY_PATH) return { name: "aws-history" };
   return { name: pathname === HISTORY_PATH ? "history" : "overview" };
 }
 
@@ -46,6 +50,8 @@ export function pathFor(route: Route): string {
       return UPLOAD_PATH;
     case "history":
       return HISTORY_PATH;
+    case "aws-history":
+      return AWS_HISTORY_PATH;
     case "assessment":
       return `/assessments/${route.assessmentId}`;
     default:

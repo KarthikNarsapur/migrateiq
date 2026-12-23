@@ -8,7 +8,7 @@
  */
 
 import type { AppConfig } from "../config";
-import { completeSignIn } from "./oauth";
+import { SignInError, completeSignIn, resumeSignIn } from "./oauth";
 
 export interface CallbackDeps {
   readonly href: string;
@@ -32,5 +32,34 @@ export async function finishRedirect(
     return null;
   } catch (error) {
     return error;
+  }
+}
+
+/**
+ * What to do about sign-in before the app is shown: finish a redirect, or leave for the managed
+ * login when a page behind the sign-in was opened. A redirect that came back after the time limit
+ * starts again for the same page; each start has its own limit, so that cannot loop.
+ */
+export async function openSession(
+  config: AppConfig,
+  callbackHref: string | null,
+  path: string,
+  finish: typeof finishRedirect = finishRedirect,
+  resume: (config: AppConfig, path: string) => Promise<boolean> = resumeSignIn,
+): Promise<{ readonly leaving: boolean; readonly error: unknown }> {
+  let error: unknown = null;
+  let page: string | null = path;
+  if (callbackHref !== null) {
+    error = await finish(config, {
+      href: callbackHref,
+      replaceUrl: (next) => window.history.replaceState(null, "", next),
+      complete: completeSignIn,
+    });
+    page = error instanceof SignInError ? error.restartAt : null;
+  }
+  try {
+    return { leaving: page !== null && (await resume(config, page)), error };
+  } catch (failure) {
+    return { leaving: false, error: failure };
   }
 }

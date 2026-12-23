@@ -21,6 +21,7 @@ not supported.
 ## What it reads
 
 - Every enabled Region: servers, disks, RDS and Aurora databases, S3 buckets, Reserved Instances and Savings Plans.
+  For disks and databases also the date they were created, to tell which of them last month's bill can have.
 - CloudWatch, for the last 14 days: CPU use of running servers and of databases that are not stopped, and memory use of servers that send
   `mem_used_percent` with the CloudWatch agent (the agent on Windows uses another name, which is not read). Also the
   size of buckets and Aurora databases.

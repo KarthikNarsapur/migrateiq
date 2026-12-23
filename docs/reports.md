@@ -16,7 +16,7 @@ Cognito ID-token authorizer like every other route; the tenant comes only from t
 | 400 | Bad `assessment_id` or format | generic `validation_error` |
 | 403 | No tenant claim | generic `forbidden` |
 | 404 | Unknown assessment, another tenant's, or one past its TTL (`expires_at` at or before now); all indistinguishable, no S3 call | generic `not_found` |
-| 409 | The assessment is not `COMPLETED` (still waiting, or `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`), or it is completed but has no key for that report (logged as `report_not_available`) | generic `conflict` |
+| 409 | The assessment is not `COMPLETED` (still waiting, or `REJECTED`, `INVALID`, `FAILED`, `EXPIRED`), or it is completed but has no key for that report (logged as `report_not_available`). An AWS account assessment without the report is a 404 instead (`docs/aws-assessment-api.md`) | generic `conflict` |
 | 410 | `COMPLETED` and `completed_at` plus `RETENTION_DAYS` has passed (decided from the item, no S3 call); or, inside retention, the report object is missing | `result_expired` |
 | 503 | The result is not customer presentable (rule 13); no S3 call is made | `service_unavailable` |
 | 500 | A `COMPLETED` item without a readable `completed_at` (no S3 call), a report key outside this assessment's prefix (logged as `tenant_isolation_violation`), unexpected object metadata, any other S3 error | generic `internal_error` |
@@ -61,7 +61,9 @@ presentable `COMPLETED` item without a report key answers 409 `conflict` with a
 **Bad report data fails fast.** A `ReportDataError` while building the reports is deterministic
 for that result, so a retry would fail the same way. The worker logs `report_build_failed` with
 a fixed reason slug (no names or figures), marks the assessment `FAILED` (`failed_reason`
-`report_data`) on the first delivery and writes nothing. The worker's deadline is checked
+`report_data`) on the first delivery and writes nothing. This is for server list assessments
+only: an AWS account assessment completes without its reports, and the reason is the type of the
+error (`docs/aws-assessment-api.md`, "Reports"). The worker's deadline is checked
 between building the PDF and the CSV.
 
 **Savings Plan figures.** When any priced server has no Savings Plan rate the CSV and PDF show

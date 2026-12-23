@@ -1,12 +1,14 @@
 /** What an AWS account has, what it costs, how to pay less and what a move costs. Every text comes from the customer's file. */
 
 import { useState } from "react";
+import type { AppConfig } from "../config";
 import type { AwsAccount, AwsCost, CostRow, CountName, UnreadPart } from "../api/awsAccount";
 import { AwsMoveView, EstimateTile } from "./AwsMoveView";
-import { regionName, Tile, TileNote } from "./AwsParts";
+import { regionName, Sentences, Tile, TileNote } from "./AwsParts";
 import { AwsSavingsView, SavingLimits, SavingTile } from "./AwsSavingsView";
 import { grouped } from "./format";
 import { Notice } from "./Notice";
+import { ResultsHead } from "./ResultsHead";
 import { money, PAGE_SIZE, Pager, Panel, TableScroll } from "./ResultsView";
 import { Tabs, type Tab } from "./Tabs";
 
@@ -52,6 +54,8 @@ function unreadGroups(unread: AwsAccount["unread"]): ReadonlyArray<readonly [str
   return [...groups];
 }
 
+const isZero = ({ amount }: CostRow): boolean => /^-?0\.00$/.test(amount);
+
 function CostTable({
   title,
   column,
@@ -63,11 +67,13 @@ function CostTable({
   readonly rows: readonly CostRow[];
   readonly currency: string;
 }) {
+  const zeros = rows.filter(isZero);
+  const others = rows.filter((row) => !isZero(row));
   return (
     <Panel title={title}>
       {rows.length === 0 ? (
         <p className="muted">There is nothing to show.</p>
-      ) : (
+      ) : others.length > 0 && (
         <table className="data-table cost-table">
           <thead>
             <tr>
@@ -78,7 +84,7 @@ function CostTable({
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ name, amount }, index) => (
+            {others.map(({ name, amount }, index) => (
               <tr key={index}>
                 <th scope="row">
                   <bdi>{name}</bdi>
@@ -88,6 +94,15 @@ function CostTable({
             ))}
           </tbody>
         </table>
+      )}
+      {zeros.length > 0 && (
+        <details className="more">
+          <summary>
+            {others.length === 0 ? zeros.length : `${zeros.length} ${zeros.length === 1 ? "other" : "others"}`}{" "}
+            with {money("0.00", currency)}
+          </summary>
+          <Sentences items={zeros.map(({ name }) => <bdi key={name}>{name}</bdi>)} />
+        </details>
       )}
     </Panel>
   );
@@ -206,7 +221,15 @@ function YourAccount({ account, month }: { readonly account: AwsAccount; readonl
   );
 }
 
-export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
+export function AwsResultsView({
+  config,
+  assessmentId,
+  account,
+}: {
+  readonly config: AppConfig;
+  readonly assessmentId: string;
+  readonly account: AwsAccount;
+}) {
   const { label, collectedAt, unread, cost, savings, move } = account;
   const month = cost.status === "available" ? MONTH.format(new Date(`${cost.month}-01T00:00:00Z`)) : "";
   const tabs: readonly Tab[] = [
@@ -223,9 +246,7 @@ export function AwsResultsView({ account }: { readonly account: AwsAccount }) {
   ];
   return (
     <section className="results" aria-labelledby="results-heading">
-      <div className="results-head">
-        <h2 id="results-heading">Results</h2>
-      </div>
+      <ResultsHead config={config} assessmentId={assessmentId} reports={account.reports} />
       <p className="results-region">
         AWS account <bdi className="account-label">{label}</bdi>, read on {TIME.format(new Date(collectedAt))} UTC.
         MigrateIQ only recommends: it changes nothing in your account.

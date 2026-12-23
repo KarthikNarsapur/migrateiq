@@ -8,7 +8,7 @@ import { App } from "../src/App";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { CSV_COLUMNS, CSV_ENVIRONMENTS } from "../src/components/OverviewScreen";
 import { parseRoute, pathFor, type Route } from "../src/router";
-import { pageRequests, regionsNamed, testConfig } from "./helpers";
+import { jsonResponse, pageRequests, regionsNamed, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,6 +84,7 @@ describe("routes", () => {
     [UPLOAD, { name: "upload" }],
     [HISTORY, { name: "history" }],
     ["/aws-to-aws", { name: "aws-to-aws" }],
+    ["/aws-to-aws/history", { name: "aws-history" }],
     ["/azure-to-aws", { name: "azure-to-aws" }],
     ["/gcp-to-aws", { name: "gcp-to-aws" }],
     [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],
@@ -92,7 +93,7 @@ describe("routes", () => {
     expect(pathFor(route)).toBe(path);
   });
 
-  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
+  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/aws-to-aws/history/", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
     "unknown path %s shows the overview and asks for nothing of its own",
     (path) => {
       expect(parseRoute(path)).toEqual({ name: "overview" });
@@ -101,11 +102,10 @@ describe("routes", () => {
     },
   );
 
-  it("New assessment on an assessment opens the upload screen", () => {
+  it("New assessment on an assessment whose kind is not known opens the overview", () => {
     const view = render(`/assessments/${ID}`);
     act(() => [...view.querySelectorAll<HTMLElement>("main button")].find((b) => b.textContent === "New assessment")?.click());
-    expect(window.location.pathname).toBe(UPLOAD);
-    expect(view.querySelector("input[type=file]")).not.toBeNull();
+    expect(window.location.pathname).toBe("/");
   });
 });
 
@@ -133,7 +133,7 @@ describe("menu", () => {
     expect(view.querySelector("[role=menu], [role=menuitem]")).toBeNull();
   });
 
-  it.each(["/", UPLOAD, HISTORY, `/assessments/${ID}`])("opens only the option that holds %s", (path) => {
+  it.each(["/", UPLOAD, HISTORY])("opens only the option that holds %s", (path) => {
     expect(expanded(render(path))).toEqual(["On-Prem to AWS"]);
   });
 
@@ -200,15 +200,49 @@ describe("menu", () => {
     const view = render();
     act(() => link(view, HISTORY).click());
     expect(window.location.pathname).toBe(HISTORY);
-    expect(h1(view)).toBe("History");
+    expect(h1(view)).toBe("On-Prem to AWS history");
     expect(current(view)).toEqual([["History", "page"]]);
     expect(document.activeElement).toBe(get(view, "main"));
     act(() => toggle(view, "On-Prem to AWS").click());
     expect(current(view)[0]).toEqual(["On-Prem to AWS", "true"]);
   });
 
-  it("marks the option on an assessment", () => {
-    expect(current(render(`/assessments/${ID}`))).toEqual([["On-Prem to AWS", "true"]]);
+  it("gives each option its own history", () => {
+    const view = render("/aws-to-aws/history");
+    expect(h1(view)).toBe("AWS to AWS history");
+    expect(expanded(view)).toEqual(["AWS to AWS"]);
+    expect(current(view)).toEqual([["History", "page"]]);
+    act(() => toggle(view, "On-Prem to AWS").click());
+    act(() => link(view, HISTORY).click());
+    expect(h1(view)).toBe("On-Prem to AWS history");
+    expect(get(entries(view, "On-Prem to AWS"), "[aria-current]").textContent).toBe("History");
+    expect(current(view)).toHaveLength(1);
+  });
+
+  it.each([
+    ["servers", "On-Prem to AWS", HISTORY],
+    ["aws_account", "AWS to AWS", "/aws-to-aws/history"],
+  ])("marks the option on an assessment as soon as its kind (%s) is known, and does not guess before", async (kind, label, path) => {
+    let answer: (response: Response) => void = () => undefined;
+    fetchMock.mockImplementation((url: unknown) =>
+      String(url).endsWith("/assessments") ? new Promise<Response>((done) => (answer = done)) : new Promise(() => undefined),
+    );
+    const view = render(`/assessments/${ID}`);
+    expect(current(view)).toEqual([]);
+    expect(expanded(view)).toEqual([]);
+    expect(view.querySelector(".back-link")?.textContent).toBe("Back to overview");
+    expect(view.querySelector(".back-link")?.getAttribute("href")).toBe("/");
+    const created_at = new Date().toISOString().replace(/\.\d+Z/, "Z");
+    const row = { assessment_id: ID, file_name: "f", created_at, status: "COMPLETED", servers_total: 1, kind };
+    answer(jsonResponse(200, { window_days: 7, truncated: false, assessments: [row] }));
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(current(view)).toEqual([[label, "true"]]);
+    expect(expanded(view)).toEqual([label]);
+    const back = get<HTMLAnchorElement>(view, ".back-link");
+    expect(back.textContent).toBe(`Back to ${label} history`);
+    act(() => back.click());
+    expect(window.location.pathname).toBe(path);
+    expect(h1(view)).toBe(`${label} history`);
   });
 
   it("narrowed to icons, keeps the names and widens to open an option", () => {

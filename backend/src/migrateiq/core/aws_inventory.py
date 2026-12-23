@@ -25,7 +25,6 @@ from decimal import Decimal
 from typing import Any, NoReturn
 
 FORMAT = "migrateiq-aws-inventory"
-VERSION = 1
 
 MAX_BYTES = 10 * 1024 * 1024
 # Checked before json.loads builds anything. The deepest valid value is
@@ -137,6 +136,7 @@ class Disk:
     throughput_mibps: int | None
     state: str
     attached_to: tuple[str, ...]
+    created_at: datetime | None = None  # None also for every file of version 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +156,7 @@ class Database:
     iops: int | None
     throughput_mibps: int | None
     cpu: Usage | None
+    created_at: datetime | None = None  # None also for every file of version 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,40 +512,34 @@ _read_server = _object(
     },
 )
 
-_read_disk = _object(
-    Disk,
-    {
-        "id": _pattern(_DISK_ID),
-        "region": _region,
-        "type": _one_of("gp2", "gp3", "io1", "io2", "st1", "sc1", "standard"),
-        "size_gib": _integer(1, MAX_GIB),
-        "iops": _rate,
-        "throughput_mibps": _rate,
-        "state": _one_of("creating", "available", "in-use", "deleting", "deleted", "error"),
-        "attached_to": _unique(_list(_pattern(_SERVER_ID), MAX_ATTACHMENTS)),
-    },
-)
+_DISK: Mapping[str, _Check] = {
+    "id": _pattern(_DISK_ID),
+    "region": _region,
+    "type": _one_of("gp2", "gp3", "io1", "io2", "st1", "sc1", "standard"),
+    "size_gib": _integer(1, MAX_GIB),
+    "iops": _rate,
+    "throughput_mibps": _rate,
+    "state": _one_of("creating", "available", "in-use", "deleting", "deleted", "error"),
+    "attached_to": _unique(_list(_pattern(_SERVER_ID), MAX_ATTACHMENTS)),
+}
 
-_read_database = _object(
-    _build_database,
-    {
-        "id": _long,
-        "kind": _one_of("instance", "cluster"),
-        "cluster_id": _optional(_long),
-        "region": _region,
-        "engine": _short,
-        "engine_version": _short,
-        "status": _short,
-        "class": _optional(_short),
-        "multi_az": _boolean,
-        "licence": _optional(_short),
-        "storage_type": _optional(_short),
-        "storage_gib": _optional(_number(MAX_GIB)),
-        "iops": _rate,
-        "throughput_mibps": _rate,
-        "cpu": _usage,
-    },
-)
+_DATABASE: Mapping[str, _Check] = {
+    "id": _long,
+    "kind": _one_of("instance", "cluster"),
+    "cluster_id": _optional(_long),
+    "region": _region,
+    "engine": _short,
+    "engine_version": _short,
+    "status": _short,
+    "class": _optional(_short),
+    "multi_az": _boolean,
+    "licence": _optional(_short),
+    "storage_type": _optional(_short),
+    "storage_gib": _optional(_number(MAX_GIB)),
+    "iops": _rate,
+    "throughput_mibps": _rate,
+    "cpu": _usage,
+}
 
 _read_bucket = _object(
     Bucket,
@@ -657,23 +652,28 @@ def _any(value: Any) -> Any:
     return value
 
 
-_read_inventory = _object(
-    _build_inventory,
-    {
-        "format": _any,
-        "version": _any,
-        "collector_version": _pattern(_COLLECTOR_VERSION),
-        "label": _short,
-        "collected_at": _time,
-        "regions": _list(_read_region, MAX_REGIONS),
-        "servers": _list(_read_server, MAX_SERVERS),
-        "disks": _list(_read_disk, MAX_DISKS),
-        "databases": _list(_read_database, MAX_DATABASES),
-        "buckets": _list(_read_bucket, MAX_BUCKETS),
-        "commitments": _list(_read_commitment, MAX_COMMITMENTS),
-        "cost": _read_cost,
-    },
-)
+def _reader(added: Mapping[str, _Check]) -> _Check:
+    """`added` are the fields of a disk and a database that version 1 does not have."""
+    return _object(
+        _build_inventory,
+        {
+            "format": _any,
+            "version": _any,
+            "collector_version": _pattern(_COLLECTOR_VERSION),
+            "label": _short,
+            "collected_at": _time,
+            "regions": _list(_read_region, MAX_REGIONS),
+            "servers": _list(_read_server, MAX_SERVERS),
+            "disks": _list(_object(Disk, {**_DISK, **added}), MAX_DISKS),
+            "databases": _list(_object(_build_database, {**_DATABASE, **added}), MAX_DATABASES),
+            "buckets": _list(_read_bucket, MAX_BUCKETS),
+            "commitments": _list(_read_commitment, MAX_COMMITMENTS),
+            "cost": _read_cost,
+        },
+    )
+
+
+_READERS = {1: _reader({}), 2: _reader({"created_at": _optional(_time)})}
 
 
 # ---------------------------------------------------------------------------
@@ -746,9 +746,9 @@ def _read(data: bytes) -> AwsInventory:
     # Before the exact field check, so that a file of a later version gets the right message.
     if type(root) is not dict or root.get("format") != FORMAT:
         raise _BadValueError("not_an_inventory")
-    if type(root.get("version")) is not int or root["version"] != VERSION:
+    if type(root.get("version")) is not int or root["version"] not in _READERS:
         raise _BadValueError("unsupported_version")
-    return _read_inventory(root)
+    return _READERS[root["version"]](root)
 
 
 def parse_aws_inventory(data: bytes) -> AwsInventory | AwsInventoryError:

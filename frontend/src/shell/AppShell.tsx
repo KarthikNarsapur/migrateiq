@@ -23,8 +23,8 @@ import "../landing/fonts";
 
 export interface AppShellProps {
   readonly route: Route;
-  /** The option of the assessment on the page, if there is one. */
-  readonly assessmentOption: OptionId;
+  /** The option of the assessment on the page. Null when there is none, or while its kind is not known. */
+  readonly assessmentOption: OptionId | null;
   /** Display only. */
   readonly email: string | null;
   readonly onSignOut: () => void;

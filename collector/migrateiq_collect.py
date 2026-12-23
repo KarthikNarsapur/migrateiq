@@ -33,7 +33,7 @@ from botocore import xform_name
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 OUTPUT = "migrateiq-aws-inventory.json"
 CACHE_FOLDER = ".migrateiq-collector-cache"
 CACHE_HOURS = 24
@@ -448,6 +448,7 @@ def read_disks(aws, region):
             "iops": one.get("Iops"),
             "throughput_mibps": one.get("Throughput"),
             "state": one["State"],
+            "created_at": time_text(one["CreateTime"]) if one.get("CreateTime") else None,
             "attached_to": [
                 item["InstanceId"] for item in one.get("Attachments", []) if item.get("InstanceId")
             ],
@@ -459,6 +460,8 @@ def read_disks(aws, region):
 
 def database(one, region, kind):
     instance = kind == "instance"
+    # RDS gives none while an instance is being created.
+    created = one.get("InstanceCreateTime" if instance else "ClusterCreateTime")
     return {
         "id": one["DBInstanceIdentifier" if instance else "DBClusterIdentifier"],
         "kind": kind,
@@ -467,6 +470,7 @@ def database(one, region, kind):
         "engine": one["Engine"],
         "engine_version": one["EngineVersion"],
         "status": one["DBInstanceStatus" if instance else "Status"],
+        "created_at": time_text(created) if created else None,
         "class": one["DBInstanceClass"] if instance else one.get("DBClusterInstanceClass"),
         "multi_az": bool(one.get("MultiAZ")),
         "licence": one.get("LicenseModel"),
@@ -1138,7 +1142,7 @@ def run(label, ask):
     inventory = clean(
         {
             "format": "migrateiq-aws-inventory",
-            "version": 1,
+            "version": 2,
             "collector_version": VERSION,
             "label": label,
             "collected_at": time_text(now),

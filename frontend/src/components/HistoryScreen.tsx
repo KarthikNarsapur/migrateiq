@@ -42,6 +42,17 @@ function statusOf(row: HistoryRow, tracked: TrackedAssessment | undefined, uploa
 /** The browser's time zone, and a month in letters: no doubt about which number is the day. */
 const LOCAL_TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
+const WORDS = {
+  servers: {
+    option: "On-Prem to AWS",
+    empty: "Your assessments are listed here once you have uploaded a server list.",
+  },
+  aws_account: {
+    option: "AWS to AWS",
+    empty: "Your assessments are listed here once you have uploaded the file of an AWS account.",
+  },
+} as const;
+
 const counted = (n: number): string => `${n} ${n === 1 ? "assessment" : "assessments"}`;
 
 /** The visible label of a stacked row. Screen readers already get it from the column header. */
@@ -73,10 +84,6 @@ function Row({
         </RouteLink>
       </th>
       <td role="cell">
-        <CellLabel>Type</CellLabel>
-        {row.kind === "aws_account" ? "AWS account" : "Server list"}
-      </td>
-      <td role="cell">
         <CellLabel>Created</CellLabel>
         <time id={createdId} dateTime={row.createdAt}>{LOCAL_TIME.format(new Date(row.createdAt))}</time>
       </td>
@@ -103,15 +110,17 @@ function Row({
 }
 
 /**
- * The assessments of the last days. Loaded when the page is opened and on Refresh, never by itself,
+ * The assessments of one kind of the last days: the service sends both kinds in one list. Loaded when the page is opened and on Refresh, never by itself,
  * and kept only while the page is shown. The status of an assessment that the tracker follows is live.
  */
 export function HistoryScreen({
+  kind,
   tracker,
   assessments,
   failedUploads,
   onNew,
 }: {
+  readonly kind: HistoryRow["kind"];
   readonly tracker: AssessmentTracker;
   readonly assessments: readonly TrackedAssessment[];
   readonly failedUploads: ReadonlySet<string>;
@@ -149,7 +158,8 @@ export function HistoryScreen({
     setAttempt((n) => n + 1);
   }
 
-  const rows = history?.rows ?? [];
+  const { option, empty } = WORDS[kind];
+  const rows = history?.rows.filter((row) => row.kind === kind) ?? [];
   const incomplete = history !== null && (history.truncated || history.skipped > 0);
   // Said with the count, so that the warnings below are announced too.
   const warnings = [
@@ -162,15 +172,16 @@ export function HistoryScreen({
       ? ""
       : rows.length > 0
         ? `Showing ${counted(rows.length)}${rows.length > 1 ? ", newest first" : ""}.${warnings}`
-        : `No assessments to show.${warnings}`;
+        : incomplete
+          ? `No ${option} assessments among the ones we received.${warnings}`
+          : "No assessments to show.";
   return (
     <div className="screen">
       <header className="page-head history-head">
         <div className="page-head-text">
-          <h1>History</h1>
+          <h1>{option} history</h1>
           <p className="muted">
-            On-Prem to AWS and AWS to AWS assessments from the last {HISTORY_DAYS} days. Times are in
-            your local time zone.
+            Assessments from the last {HISTORY_DAYS} days. Times are in your local time zone.
           </p>
         </div>
         <div className="actions">
@@ -224,14 +235,11 @@ export function HistoryScreen({
         // The roles are the elements' own. Said again because the stacked layout changes `display`,
         // and some browsers then drop them.
         <div className="lp-card history-card">
-          <table role="table" className="data-table history-table" aria-label="Assessments">
+          <table role="table" className="data-table history-table" aria-label={`${option} assessments`}>
             <thead role="rowgroup">
               <tr role="row">
                 <th role="columnheader" scope="col">
                   File
-                </th>
-                <th role="columnheader" scope="col">
-                  Type
                 </th>
                 <th role="columnheader" scope="col">
                   Created
@@ -263,8 +271,16 @@ export function HistoryScreen({
           <span className="lp-icon-tile">
             <ClockIcon />
           </span>
-          {!incomplete && <h2>No assessments in the last {HISTORY_DAYS} days</h2>}
-          <p>Your assessments are listed here once you have uploaded a file.</p>
+          {incomplete ? (
+            <p>There may be some that are missing from this list.</p>
+          ) : (
+            <>
+              <h2>
+                No {option} assessments in the last {HISTORY_DAYS} days
+              </h2>
+              <p>{empty}</p>
+            </>
+          )}
           <button type="button" className="lp-btn lp-btn-primary" onClick={onNew}>
             Start a new assessment
             <ArrowRightIcon className="icon icon-sm" />

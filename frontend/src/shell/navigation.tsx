@@ -52,12 +52,11 @@ export const NAV_OPTIONS: readonly NavOption[] = [
     label: "AWS to AWS",
     icon: <AwsToAwsIcon />,
     overview: { name: "aws-to-aws" },
-    // One list for both, so one page.
     entries: [
       { label: "New assessment", route: { name: "aws-to-aws" } },
-      { label: "History", route: { name: "history" } },
+      { label: "History", route: { name: "aws-history" } },
     ],
-    routes: ["aws-to-aws"],
+    routes: ["aws-to-aws", "aws-history"],
   },
   {
     id: "azure-to-aws",

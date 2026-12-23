@@ -1,8 +1,8 @@
 # AWS account assessment: API contract
 
 An assessment made from the collector's file (`docs/aws-inventory-format.md`) instead of a server list. It shows
-what the customer has, what it costs, how to pay less (`savings`) and, when asked for, what a move costs (`move`). There
-are no PDF or CSV reports yet.
+what the customer has, what it costs, how to pay less (`savings`) and, when asked for, what a move costs (`move`). It
+has a PDF and a CSV report, see "Reports".
 
 The three existing calls are used, with the same sign-in, tenant rules, malware scan, statuses and errors.
 
@@ -12,7 +12,7 @@ The three existing calls are used, with the same sign-in, tenant rules, malware 
 | `POST /assessments/{id}/start` | For an `application/json` upload the body is `{}` or `{"move": {...}}`, see below. For the others `current_monthly_cost` and `region` stay required. The wrong body for the file type is a 400 |
 | `GET /assessments/{id}` | When completed, the body below |
 | `GET /assessments` | Every row also has `kind`: `servers` or `aws_account` |
-| `GET /assessments/{id}/report/{format}` | An AWS account assessment has no reports yet: 404 `not_found`, whatever its status, as for an unknown assessment |
+| `GET /assessments/{id}/report/{format}` | The same as for a server list, see "Reports". Without the report it is a 404 `not_found`, whatever the status, as for an unknown assessment |
 
 ## Start body
 
@@ -50,6 +50,7 @@ instead.** Sums are made on exact values and rounded once.
   "status": "COMPLETED",
   "assessment_id": "…",
   "kind": "aws_account",
+  "reports": true,
   "aws": {
     "label": "Production",
     "collected_at": "2026-12-22T10:00:00Z",
@@ -77,6 +78,8 @@ instead.** Sums are made on exact values and rounded once.
 }
 ```
 
+- `reports` is true when both reports can be downloaded. It is false for a result made before reports existed, and
+  when they could not be made. Offer the download only when it is true.
 - `total` is before credits. `net_total` is after negotiated discounts and before credits, or null. `credits` is null when
   the bill lists none.
 - `complete` is false when anything is in `unread`. It says nothing about cost: see `cost.status`, one of
@@ -187,6 +190,7 @@ source Regions) or `stored_move_not_valid` (the stored choices are no longer acc
   "list_today": "210.00",
   "list_target": "231.00",
   "estimate": {"today": "190.00", "target": "209.00", "not_estimated": 1, "notes": ["discount_may_not_move"]},
+  "estimate_unavailable": null,
   "services": [
     {
       "service": "servers",
@@ -228,7 +232,10 @@ source Regions) or `stored_move_not_valid` (the stored choices are no longer acc
 - `list_*` are AWS list prices a month, of the items that have a price on both sides (`compared`). They are null if there is
   none. `real_today` and `estimated_target` come from the bill.
 - `estimate` adds up only the services with an `estimated_target`, so its two amounts compare the same things.
-  `not_estimated` counts the others. It is null if there is none. **Its notes have to be shown with it.**
+  `not_estimated` counts the others. **Its notes have to be shown with it.**
+- `estimate` is null when those services carry less than 80 % of the real cost of all `services`: a figure for the rest would
+  mislead. `estimate_unavailable` then has a code, and is null otherwise. A result made before this field existed has null
+  too, also without an `estimate`. The list prices are there in any case.
 - `bill` is null without a bill. `total` = every `real_today` + `not_analysed` + `staying`, up to a cent of rounding for each.
 - `transfer_total` and `both_sides.cost` are paid once, not every month. `transfer_total` leaves out Regions whose
   `transfer_status` is `not_priced` or `same_region`, and is null if none has a price. `both_sides.not_priced` counts what
@@ -240,6 +247,50 @@ source Regions) or `stored_move_not_valid` (the stored choices are no longer acc
 - `hourly_commitment` is USD an hour and keeps all its digits.
 - `not_included` is what a move also needs and nothing here prices. It has to be shown.
 - `bill_warnings` can have `servers_by_payment_exceeds_lines`: AWS changed the bill during the read.
+
+## Reports
+
+The worker makes a PDF and a CSV when the assessment completes, from the same stored result
+(`core/account_report.py`). They have the same place, names, encryption, lifetime, deletion and download link as those
+of a server list (`docs/reports.md`).
+
+- Codes become sentences, the same as on the page (`core/account_words.py`). Tests fail when a code has no
+  sentence, or when the page has other words.
+- An amount that is not known reads `Not known` or `Not priced`, never 0. This is also so for a size, and a one-time
+  cost, of 0 in the result when something behind it was not read (`unread`) or has no size. If only a part is
+  missing, the amount stays and a note says so.
+- Totals say whether they are before or after negotiated discounts.
+- The part of the bill that the move does not compare is named with its amount next to the estimate, as on the page.
+- **Rule 13.** No report is made unless the bill is the customer's own, and the prices for savings and a move come
+  from the AWS Price List.
+- **When a report fails**, the assessment is still completed, with `reports: false`. This includes a full time budget
+  and an error in S3. It is logged as `report_build_failed` with the type of the error only. It is not tried again,
+  because the uploaded file is deleted. A new upload makes a new one.
+
+**PDF:** summary with its warnings, suggestions, options (outside the total), what was not analysed, the move by service,
+blockers, data and one-time cost, commitments, the rest of the bill, what is not included, cost by service and the
+counts. A table has at most 50 rows, largest first where they have an amount, and says how many are left out. Cost by service
+has them all, at most 51. The PDF
+has only Western European letters: others are shown as `?`, and very long names are cut.
+
+**CSV:** one table with a header in its first row, for the filter of a spreadsheet. It has every row of the result, up to
+the limits above. A row named `More rows` says how many the result leaves out. **Filter on `Section` first:** the same money
+is in several sections, so a sum over the whole column means nothing.
+
+| Column | Content |
+|---|---|
+| `Section` | `Report`, `Summary`, `What to know`, `Suggestion`, `Option, not in the total`, `No Savings Plan in the total`, `Not decided`, `Cost not analysed, by reason`, `Cost not analysed, by service`, `Move by service, estimate`, `Move by service, AWS list prices`, `Cannot move as it is`, `Data to move`, `Data to move, total`, `One-time cost`, `Commitment that may not move`, `The bill and the move`, `Not compared for the move, by service`, `Also needed for the move, not in any figure`, `Single items of the move`, `Cost by service`, `Cost by Region`, `What is in the account`, `Server` |
+| `Item`, `ID` | The name of the resource, service or figure, and its ID. For a blocker, up to 20 IDs |
+| `Region` | Code of the Region. For the move in `Summary`, the target |
+| `Kind`, `Detail` | What sort of thing or change it is, and today's and the new type |
+| `Count` | How many resources the row is about |
+| `Size (GB)` | GB of 2^30 bytes, or `Not known` |
+| `Today`, `After`, `Saving (USD a month)` | Without thousands separators. For the move, `After` is at the target |
+| `Paid once (USD)` | Not every month |
+| `Confidence`, `Notes` | The reason and everything to check |
+
+A cell that a spreadsheet could read as a formula begins with a single quote (`'`). This is also so for negative amounts, such as
+credits.
 
 ## Codes
 
@@ -267,6 +318,7 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `a_new_resource_may_have_replaced_a_deleted_one` | It may have got the cost of the old one |
 | `savings_assume_the_new_type_gets_the_same_discount` | As today's type |
 | `some_servers_have_no_cost_in_the_bill` | They are new since the billed month. Their cost and savings are not in the figures |
+| `some_disks_or_databases_have_no_full_month_in_the_bill` | They existed for less than 80 % of the billed month, or the bill has far too little for the disks there now. `today` does not have their full cost |
 | `a_savings_plan_up_to_2_percent_unused_counts_as_used_up` | An existing plan is nearly used up |
 
 ### `savings.unmatched`: `reason` (`aws_costs.Reason`)
@@ -333,6 +385,7 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `instead_of_1_year` | Replaces the 1-year commitment. Never add the two |
 | `a_new_server_may_use_the_plan` | A server without a cost in the bill may use the plan first, and what it costs is not known |
 | `a_server_with_a_commitment_may_use_the_plan` | The commitment may cover it only in part, and what the rest costs is not known |
+| `at_list_price_because_the_bill_has_no_full_month` | Disks. All or a part of the amounts is AWS's list price for a month, not from the bill, and is not in `savings.today` |
 
 ### `savings.no_plan` (`aws_optimise.NoPlan`)
 
@@ -414,10 +467,19 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `no_bill` | There is no bill |
 | `part_unread` | This service could not be read in full |
 | `no_real_cost` | The bill has no cost for it |
-| `nothing_to_compare` | No item has a price on both sides |
+| `nothing_to_compare` | Nothing of it is there now, or nothing that costs something has a price on both sides |
+| `all_stopped` | All of it is stopped now, so there is nothing to pay on either side and no ratio of prices |
 | `size_unknown` | Something without a price can be of any size |
 | `share_too_small` | Too little of it has a price on both sides |
 | `bill_far_from_list` | The real cost is far from the list prices of the same things |
+
+### `estimate_unavailable` (`aws_move.NoEstimate`)
+
+| Code | Meaning |
+|---|---|
+| `no_bill` | There is no bill |
+| `no_real_cost` | The bill has no cost for the services compared |
+| `share_too_small` | The services with an estimate carry less than 80 % of the real cost |
 
 ### `transfer_status` (`aws_move.TransferStatus`)
 
