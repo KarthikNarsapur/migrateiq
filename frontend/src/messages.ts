@@ -133,7 +133,7 @@ export const AWS_GUARD_MESSAGES = {
 
 const RUN_AGAIN = "Run the script again and upload the new file as it is, without opening it in an editor that changes it.";
 
-/** Codes of backend/src/migrateiq/core/aws_inventory.py and services/processing.py, without "file:". */
+/** Codes of backend/src/migrateiq/core/aws_inventory.py, core/inventory_checks.py and services/processing.py, without "file:". */
 const AWS_FILE_PROBLEMS = new Map([
   ["empty_file", `The file is empty. ${RUN_AGAIN}`],
   ["file_too_large", "The file is larger than 10 MiB, the most that can be read."],
