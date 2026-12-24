@@ -110,7 +110,7 @@ NOT_PRICED_NEEDS: Final = tuple(
 _CENT = Decimal("0.01")
 _SHARE = Decimal("0.0001")
 # Enough digits for the largest amounts a file can hold, whatever the caller's context is.
-_CONTEXT = Context(prec=50)
+CONTEXT = Context(prec=50)
 
 
 class Service(StrEnum):
@@ -502,7 +502,7 @@ def _traits(name: str) -> _Traits | None:
 
 
 @dataclass(frozen=True, slots=True)
-class _Candidate:
+class Candidate:
     vcpu: int
     memory_gib: Decimal
     price: Decimal
@@ -511,11 +511,11 @@ class _Candidate:
     traits: _Traits
 
 
-def _candidates(
+def candidates(
     names: Iterable[str],
     size_of: Callable[[str], Size | None],
     price_of: Callable[[str], Decimal | None],
-) -> list[_Candidate]:
+) -> list[Candidate]:
     """What the target sells, smallest first and then cheapest."""
     found = []
     for name in names:
@@ -532,11 +532,11 @@ def _candidates(
             or family in PREVIOUS_GENERATION_FAMILIES
         ):
             continue
-        found.append(_Candidate(size.vcpu, size.memory_gib, price, name, size, traits))
+        found.append(Candidate(size.vcpu, size.memory_gib, price, name, size, traits))
     return sorted(found, key=lambda c: (c.vcpu, c.memory_gib, c.price, c.name))
 
 
-def _closest(name: str, size: Size | None, candidates: Iterable[_Candidate]) -> str | None:
+def _closest(name: str, size: Size | None, candidates: Iterable[Candidate]) -> str | None:
     traits = _traits(name)
     if traits is None or size is None or size.architecture is None:
         return None
@@ -604,21 +604,26 @@ class _Raw:
             self.region,
             self.id,
             self.cluster,
-            None if self.today is None else _cents(self.today),
-            None if self.target is None else _cents(self.target),
+            None if self.today is None else cents(self.today),
+            None if self.target is None else cents(self.target),
             self.reasons,
             self.notes,
         )
 
 
-def _cents(value: Decimal) -> Decimal:
+def cents(value: Decimal) -> Decimal:
     # The first step removes what a division leaves in the last digit, which
     # could otherwise turn an exact half cent into a little less.
     return round(value, 12).quantize(_CENT, rounding=ROUND_HALF_UP)
 
 
-def _gb(size_bytes: int) -> Decimal:
+def billing_gb(size_bytes: int) -> Decimal:
     return Decimal(size_bytes) / BYTES_PER_GB
+
+
+def tier_share(price: TieredPrice | None, size: int, everything: int) -> Decimal | None:
+    """What `size` bytes cost when the tiers count `everything` that is stored."""
+    return None if price is None else price.cost(billing_gb(everything)) * size / everything
 
 
 # Servers behind one database price.
@@ -943,9 +948,6 @@ class _Estate:
                 today[bucket.region or "", usage] += one.size_bytes
                 target[usage] += one.size_bytes
 
-        def share(price: TieredPrice | None, size: int, everything: int) -> Decimal | None:
-            return None if price is None else price.cost(_gb(everything)) * size / everything
-
         found = []
         for bucket in buckets:
             region = bucket.region or ""
@@ -964,8 +966,8 @@ class _Estate:
                 thing = _Thing(BlockerKind.STORAGE_CLASS, region, one.class_name)
                 parts.append(
                     _Part(
-                        share(before, one.size_bytes, today[region, usage]),
-                        share(after, one.size_bytes, target[usage]),
+                        tier_share(before, one.size_bytes, today[region, usage]),
+                        tier_share(after, one.size_bytes, target[usage]),
                         thing if gone else None,
                     )
                 )
@@ -983,7 +985,7 @@ class _Estate:
                     None if unknown else _sum(part.target for part in parts),
                     (missing,) if unknown else _why(parts),
                     () if unknown or parts else (Note.EMPTY,),
-                    gb=_gb(sum(one.size_bytes for one in bucket.storage)),
+                    gb=billing_gb(sum(one.size_bytes for one in bucket.storage)),
                     # Without a count of objects either, it may be empty: `buckets_not_measured`.
                     unknown=unknown and bucket.objects is not None,
                 )
@@ -994,14 +996,14 @@ class _Estate:
 
     def blockers(self) -> tuple[Blocker, ...]:
         target = self._target.prices
-        sold: dict[tuple[str, ...], list[_Candidate]] = {}
+        sold: dict[tuple[str, ...], list[Candidate]] = {}
 
         def alternative(thing: _Thing) -> str | None:
             source = self._sources[thing.region].prices
             if thing.kind is BlockerKind.SERVER_TYPE:
                 key: tuple[str, ...] = (thing.detail,)
                 if key not in sold:
-                    sold[key] = _candidates(
+                    sold[key] = candidates(
                         target.ec2_types(),
                         target.ec2_size,
                         lambda name: target.ec2_on_demand(name, thing.detail),
@@ -1010,7 +1012,7 @@ class _Estate:
             if thing.kind is BlockerKind.DATABASE_CLASS:
                 key = (thing.engine, thing.licence or "", thing.deployment)
                 if key not in sold:
-                    sold[key] = _candidates(
+                    sold[key] = candidates(
                         target.database_classes(),
                         target.database_size,
                         lambda name: target.database_on_demand(
@@ -1104,7 +1106,7 @@ def _data(region: str, target: str, parts: AwsInventory, market: _Market | None)
     disks = Decimal(sum(d.size_gib for d in parts.disks if d.state not in {"deleting", "deleted"}))
     sizes = _database_sizes(parts.databases)
     databases = sum((Decimal(str(size)) for size in sizes if size is not None), Decimal(0))
-    buckets = _gb(
+    buckets = billing_gb(
         sum(
             one.size_bytes
             for bucket in parts.buckets
@@ -1112,7 +1114,7 @@ def _data(region: str, target: str, parts: AwsInventory, market: _Market | None)
             if not one.class_name.endswith("Overhead")  # charged for, but not data
         )
     )
-    files = _gb(
+    files = billing_gb(
         sum(f.standard_bytes + f.infrequent_bytes + f.archive_bytes for f in parts.file_systems)
     )
     total = disks + databases + buckets + files
@@ -1143,13 +1145,13 @@ def _data(region: str, target: str, parts: AwsInventory, market: _Market | None)
 def _rounded_data(data: DataToMove) -> DataToMove:
     return DataToMove(
         data.region,
-        _cents(data.disks_gb),
-        _cents(data.databases_gb),
-        _cents(data.buckets_gb),
-        None if data.file_systems_gb is None else _cents(data.file_systems_gb),
-        _cents(data.total_gb),
+        cents(data.disks_gb),
+        cents(data.databases_gb),
+        cents(data.buckets_gb),
+        None if data.file_systems_gb is None else cents(data.file_systems_gb),
+        cents(data.total_gb),
         data.unknown_sizes,
-        None if data.transfer_cost is None else _cents(data.transfer_cost),
+        None if data.transfer_cost is None else cents(data.transfer_cost),
         data.transfer_status,
     )
 
@@ -1192,14 +1194,14 @@ def _read_bill(
     bill = Bill(
         month=cost.month,
         after_discounts=net,
-        total=_cents(total),
+        total=cents(total),
         not_analysed=tuple(
-            NotAnalysed(region, service, _cents(amount))
+            NotAnalysed(region, service, cents(amount))
             for (region, service), amount in sorted(rest.items(), key=lambda r: (-r[1], r[0]))
             if amount
         ),
-        staying=_cents(staying),
-        adjustments={name: _cents(amount) for name, amount in sorted(adjustments.items())},
+        staying=cents(staying),
+        adjustments={name: cents(amount) for name, amount in sorted(adjustments.items())},
     )
     return bill, analysed
 
@@ -1248,14 +1250,14 @@ def _service_total(
     return ServiceTotal(
         service=service,
         region=region,
-        list_today=_cents(today),
-        list_target=_cents(target),
+        list_today=cents(today),
+        list_target=cents(target),
         compared=len(both),
         not_compared=len(items) - len(both),
-        real_today=None if real is None else _cents(real),
+        real_today=None if real is None else cents(real),
         estimated_target=None
         if gap or real is None
-        else Estimate(_cents(real * target / today), notes),
+        else Estimate(cents(real * target / today), notes),
         priced_share=None if share is None else share.quantize(_SHARE, rounding=ROUND_HALF_UP),
         estimate_gap=gap,
     )
@@ -1408,7 +1410,7 @@ def plan_move(
 
     Raises ValueError when the choices do not fit the file or a price file is missing.
     """
-    with localcontext(_CONTEXT):
+    with localcontext(CONTEXT):
         return _plan(inventory, prices, choices)
 
 
@@ -1482,15 +1484,15 @@ def _plan(
     return MovePlan(
         items=tuple(item.rounded() for item in raw),
         services=services,
-        list_today=_cents(sum((i.today or Decimal(0) for i in both), Decimal(0))),
-        list_target=_cents(sum((i.target or Decimal(0) for i in both), Decimal(0))),
+        list_today=cents(sum((i.today or Decimal(0) for i in both), Decimal(0))),
+        list_target=cents(sum((i.target or Decimal(0) for i in both), Decimal(0))),
         bill=bill,
         blockers=estate.blockers(),
         data=tuple(map(_rounded_data, data)),
-        transfer_total=_cents(sum(transfers, Decimal(0))) if transfers else None,
+        transfer_total=cents(sum(transfers, Decimal(0))) if transfers else None,
         both_sides=BothSides(
             days=days,
-            cost=_cents(overlap) if at_target or not twice or not days else None,
+            cost=cents(overlap) if at_target or not twice or not days else None,
             not_priced=len(twice) - len(at_target),
         ),
         commitments=affected,
