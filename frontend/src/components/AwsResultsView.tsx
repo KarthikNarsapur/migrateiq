@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { AppConfig } from "../config";
-import type { AwsAccount, AwsCost, CostRow, CountName, UnreadPart } from "../api/awsAccount";
+import type { AwsAccount, AwsCost, CostRow, CountName, MoreCountName, UnreadPart } from "../api/awsAccount";
 import { AwsMoveView, EstimateTile } from "./AwsMoveView";
 import { regionName, Sentences, Tile, TileNote } from "./AwsParts";
 import { AwsSavingsView, SavingLimits, SavingTile } from "./AwsSavingsView";
@@ -12,12 +12,17 @@ import { ResultsHead } from "./ResultsHead";
 import { money, PAGE_SIZE, Pager, Panel, TableScroll } from "./ResultsView";
 import { Tabs, type Tab } from "./Tabs";
 
-const COUNTS: ReadonlyArray<readonly [string, CountName]> = [
+const COUNTS: ReadonlyArray<readonly [string, CountName | MoreCountName]> = [
   ["Servers (EC2)", "servers"],
   ["Disks (EBS)", "disks"],
   ["Databases (RDS and Aurora)", "databases"],
   ["Buckets (S3)", "buckets"],
   ["Savings Plans and Reserved Instances", "commitments"],
+  ["Load balancers", "load_balancers"],
+  ["NAT gateways", "nat_gateways"],
+  ["Elastic IP addresses", "addresses"],
+  ["Snapshots", "snapshots"],
+  ["File systems (EFS)", "file_systems"],
 ];
 
 const PART_TEXT: Record<UnreadPart, string> = {
@@ -28,6 +33,12 @@ const PART_TEXT: Record<UnreadPart, string> = {
   databases: "databases",
   buckets: "buckets",
   commitments: "Savings Plans and Reserved Instances",
+  load_balancers: "load balancers",
+  nat_gateways: "NAT gateways",
+  addresses: "Elastic IP addresses",
+  snapshots: "snapshots",
+  file_systems: "file systems (EFS)",
+  traffic: "traffic of load balancers and NAT gateways",
 };
 
 const NO_COST: Record<Exclude<AwsCost["status"], "available">, string> = {
@@ -132,12 +143,17 @@ function YourAccount({ account, month }: { readonly account: AwsAccount; readonl
         <Panel title="What is in the account">
           <table className="key-values">
             <tbody>
-              {COUNTS.map(([name, key]) => (
-                <tr key={key}>
-                  <th scope="row">{name}</th>
-                  <td>{grouped(counts[key])}</td>
-                </tr>
-              ))}
+              {COUNTS.map(([name, key]) => {
+                const number = counts[key];
+                return (
+                  number !== undefined && (
+                    <tr key={key}>
+                      <th scope="row">{name}</th>
+                      <td>{grouped(number)}</td>
+                    </tr>
+                  )
+                );
+              })}
             </tbody>
           </table>
         </Panel>
@@ -266,7 +282,8 @@ export function AwsResultsView({
           </ul>
           <p>
             What is there is missing from the counts and lists below. Check the permissions of the
-            sign-in you used, then run the script again.
+            sign-in you used, then run the script again. For a connected account, compare the policy of
+            its role with the one shown when you connect an account.
           </p>
         </Notice>
       )}

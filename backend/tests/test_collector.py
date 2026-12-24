@@ -174,6 +174,161 @@ EMPTY: dict[str, Stub] = {
 }
 
 
+def no_balancers(params: dict[str, Any], _region: str) -> dict[str, Any]:
+    return {"LoadBalancers": [], "LoadBalancerDescriptions": []}
+
+
+# moto has thousands of snapshots of its own, so the `estate` fixture has stubs for these.
+EMPTY_NETWORK: dict[str, Stub] = {
+    "DescribeLoadBalancers": no_balancers,
+    "DescribeNatGateways": lambda *_: {"NatGateways": []},
+    "DescribeAddresses": lambda *_: {"Addresses": []},
+    "DescribeSnapshots": lambda *_: {"Snapshots": []},
+    "DescribeFileSystems": lambda *_: {"FileSystems": []},
+}
+LONG_AGO = NOW - timedelta(days=400)
+IP = "203.0.113.7"
+
+
+def one_region(answer: dict[str, Any], empty: dict[str, Any]) -> Stub:
+    return lambda _params, region: answer if region == "ap-south-1" else empty
+
+
+def balancers(params: dict[str, Any], region: str) -> dict[str, Any]:
+    """The same operation in two services. Two pages in the newer one."""
+    if region != "ap-south-1":
+        return no_balancers(params, region)
+    one = {
+        "LoadBalancerArn": f"arn:aws:elb:{region}:{ACCOUNT}:loadbalancer/app/web/50dc",
+        "DNSName": "SECRET-web.elb.amazonaws.com",
+        "LoadBalancerName": "web",
+        "Scheme": "internet-facing",
+        "Type": "application",
+        "State": {"Code": "active", "Reason": "SECRET"},
+        "CreatedTime": LONG_AGO,
+    }
+    net = {
+        **one,
+        "LoadBalancerArn": one["LoadBalancerArn"].replace("app/web", "net/idle"),
+        "LoadBalancerName": "idle",
+        "Scheme": "internal",
+        "Type": "network",
+    }
+    classic = {
+        "LoadBalancerName": "web",
+        "DNSName": "SECRET-old.elb.amazonaws.com",
+        "Scheme": "internet-facing",
+        "CreatedTime": LONG_AGO,
+    }
+    if "Marker" in params:
+        assert params["Marker"] == "two"
+        return {"LoadBalancers": [net], "LoadBalancerDescriptions": []}
+    return {
+        "LoadBalancers": [one],
+        "LoadBalancerDescriptions": [classic],
+        "NextMarker": "two",
+    }
+
+
+def nat(number: int, **changes: Any) -> dict[str, Any]:
+    return {
+        "NatGatewayId": f"nat-{number:017x}",
+        "State": "available",
+        "ConnectivityType": "public",
+        "CreateTime": LONG_AGO,
+        "NatGatewayAddresses": [{"PublicIp": IP}],
+        "Tags": [{"Key": "Name", "Value": "SECRET"}],
+        **changes,
+    }
+
+
+def snapshot(number: int, **changes: Any) -> dict[str, Any]:
+    return {
+        "SnapshotId": f"snap-{number:017x}",
+        "VolumeId": "vol-0123456789abcdef0",
+        "VolumeSize": 100,
+        "State": "completed",
+        "StartTime": LONG_AGO + timedelta(days=number),
+        "StorageTier": "standard",
+        "Description": "SECRET",
+        "OwnerId": ACCOUNT,
+        **changes,
+    }
+
+
+NETWORK: dict[str, Stub] = {
+    "DescribeLoadBalancers": balancers,
+    "DescribeNatGateways": one_region(
+        {
+            "NatGateways": [
+                nat(1),
+                nat(2, ConnectivityType="private"),
+                nat(3, State="deleted"),
+                nat(4, AvailabilityMode="regional"),
+            ]
+        },
+        {"NatGateways": []},
+    ),
+    "DescribeAddresses": one_region(
+        {
+            "Addresses": [
+                {"PublicIp": IP, "AllocationId": "eipalloc-0123456789abcdef0"},
+                {
+                    "PublicIp": IP,
+                    "AllocationId": "eipalloc-0123456789abcdef1",
+                    "AssociationId": "eipassoc-0123456789abcdef1",
+                    "InstanceId": "i-0123456789abcdef0",
+                    "PublicIpv4Pool": "amazon",
+                },
+                {
+                    "PublicIp": IP,
+                    "AllocationId": "eipalloc-0123456789abcdef2",
+                    "PublicIpv4Pool": "ipv4pool-ec2-own",
+                },
+            ]
+        },
+        {"Addresses": []},
+    ),
+    "DescribeSnapshots": one_region(
+        {
+            "Snapshots": [
+                snapshot(2, StorageTier="archive", FullSnapshotSizeInBytes=1024),
+                snapshot(1),
+                snapshot(3, Description="Created by CreateImage(i-1) for ami-1 SECRET"),
+                snapshot(4, Description="[Copied snap-1 from eu-west-1] SECRET"),
+                snapshot(5, VolumeId="vol-ffffffff"),
+                snapshot(6, State="pending"),
+                snapshot(7, StartTime=NOW - timedelta(days=89)),
+            ]
+        },
+        {"Snapshots": []},
+    ),
+    "DescribeFileSystems": one_region(
+        {
+            "FileSystems": [
+                {
+                    "FileSystemId": "fs-0123456789abcdef0",
+                    "Name": f"shared {ACCOUNT}",
+                    "CreationTime": LONG_AGO,
+                    "LifeCycleState": "available",
+                    "SizeInBytes": {"Value": 1000, "ValueInIA": 300, "ValueInArchive": 100},
+                    "ThroughputMode": "provisioned",
+                    "ProvisionedThroughputInMibps": 1.5,
+                    "Tags": [{"Key": "password", "Value": "SECRET"}],
+                },
+                {
+                    "FileSystemId": "fs-0123456789abcdef1",
+                    "CreationTime": LONG_AGO,
+                    "LifeCycleState": "deleting",
+                    "SizeInBytes": {"Value": 1},
+                },
+            ]
+        },
+        {"FileSystems": []},
+    ),
+}
+
+
 class World:
     """A moto account with stubs on top, and a record of every call."""
 
@@ -185,6 +340,7 @@ class World:
             "DescribeRegions": lambda *_: {"Regions": [{"RegionName": name} for name in REGIONS]},
             "DescribeSavingsPlans": savings_plans,
             **EMPTY,
+            **EMPTY_NETWORK,
             "GetCostAndUsage": cost_explorer(COSTS),
         }
 
@@ -321,6 +477,7 @@ def estate(account: SimpleNamespace, world: World) -> SimpleNamespace:
     """The moto account, with reservations from stubs."""
     for operation in EMPTY:
         del world.stubs[operation]
+    world.stubs.update(NETWORK)
 
     def reserved(_params: dict[str, Any], region: str) -> dict[str, Any]:
         one = {
@@ -354,8 +511,13 @@ def estate(account: SimpleNamespace, world: World) -> SimpleNamespace:
 
 DECIMAL = r"-?[0-9]{1,12}(\.[0-9]{1,10})?"
 TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
-PARTS = "servers|disks|cpu|memory|databases|buckets|commitments"
+PARTS = (
+    "servers|disks|cpu|memory|databases|buckets|commitments"
+    "|load_balancers|nat_gateways|addresses|snapshots|file_systems|traffic"
+)
 USAGE = {"hours": int, "average": float, "p95": float, "maximum": float}
+TRAFFIC = {"hours": int, "bytes": int}
+HEX = "([0-9a-f]{8}|[0-9a-f]{17})"
 
 # docs/aws-inventory-format.md. A string is a regular expression. A tuple is "one of these".
 FORMAT = {
@@ -434,6 +596,67 @@ FORMAT = {
             "ends_at": (TIME, None),
         }
     ],
+    "load_balancers": [
+        {
+            "name": r".{1,64}",
+            "type": "application|network|gateway|classic",
+            "region": r"[a-z0-9-]+",
+            "internet_facing": bool,
+            "state": r".{1,64}",
+            "created_at": TIME,
+            "traffic": (TRAFFIC, None),
+        }
+    ],
+    "nat_gateways": [
+        {
+            "id": f"nat-{HEX}",
+            "region": r"[a-z0-9-]+",
+            "public": bool,
+            "regional": bool,
+            "state": "pending|available|deleting",
+            "created_at": TIME,
+            "traffic": (TRAFFIC, None),
+        }
+    ],
+    "addresses": [
+        {
+            "id": f"eipalloc-{HEX}",
+            "region": r"[a-z0-9-]+",
+            "attached": bool,
+            "server": (f"i-{HEX}", None),
+        }
+    ],
+    "snapshots": [
+        {
+            "region": r"[a-z0-9-]+",
+            "count": int,
+            "unused_count": int,
+            "unused_disk_gib": int,
+            "unused": [
+                {
+                    "id": f"snap-{HEX}",
+                    "disk_gib": int,
+                    "full_bytes": (int, None),
+                    "archived": bool,
+                    "started_at": TIME,
+                }
+            ],
+        }
+    ],
+    "file_systems": [
+        {
+            "id": f"fs-{HEX}",
+            "name": (r".{1,256}", None),
+            "region": r"[a-z0-9-]+",
+            "one_zone": bool,
+            "standard_bytes": int,
+            "infrequent_bytes": int,
+            "archive_bytes": int,
+            "throughput_mode": "bursting|provisioned|elastic",
+            "provisioned_mibps": (int, float, None),
+            "created_at": TIME,
+        }
+    ],
     "cost": {
         "status": "available|not_enabled|denied|no_data|error",
         "month": (r"[0-9]{4}-[0-9]{2}", None),
@@ -485,7 +708,18 @@ def check_format(data: dict[str, Any]) -> None:
     assert data.keys() == FORMAT.keys()
     known = [one["region"] for one in data["regions"]]
     assert len(set(known)) == len(known)
-    for name in ("servers", "disks", "databases", "commitments"):
+    lists = (
+        "servers",
+        "disks",
+        "databases",
+        "commitments",
+        "load_balancers",
+        "nat_gateways",
+        "addresses",
+        "snapshots",
+        "file_systems",
+    )
+    for name in lists:
         assert all(one["region"] in [*known, None] for one in data[name])
     for one in data["commitments"]:
         assert (one["kind"] == "savings_plan") == (one["hourly_commitment"] is not None)
@@ -532,7 +766,7 @@ def test_a_full_run_follows_the_format_field_by_field(estate: SimpleNamespace) -
     assert databases["shop"]["storage_gib"] == 5.0
     assert databases["shop"]["cpu"] is None
 
-    assert data["version"] == 2
+    assert data["version"] == 3
     today = {collect.time_text(NOW)[:10], collect.time_text(datetime.now(UTC))[:10]}
     dated = data["disks"] + data["databases"]
     assert {one["created_at"][:10] for one in dated} <= today  # moto made them just now
@@ -553,6 +787,111 @@ def test_a_full_run_follows_the_format_field_by_field(estate: SimpleNamespace) -
         ("savings_plan", None, "0.05"),
         ("savings_plan", "ap-south-1", "0.05"),  # and not the plan that has ended
     ]
+
+
+def test_network_and_file_services_are_read(estate: SimpleNamespace) -> None:
+    assert estate.world.run() == 0
+    data = estate.world.data
+    made = [(one["name"], one["type"], one["internet_facing"]) for one in data["load_balancers"]]
+    assert made == [
+        ("idle", "network", False),
+        ("web", "application", True),
+        ("web", "classic", True),
+    ]
+    # CloudWatch has nothing for a load balancer that nobody uses.
+    assert data["load_balancers"][0]["traffic"] == {"hours": 0, "bytes": 0}
+    gateways = [(one["id"][-1], one["public"], one["regional"]) for one in data["nat_gateways"]]
+    assert gateways == [("1", True, False), ("2", False, False), ("4", True, True)]
+    assert data["nat_gateways"][2]["traffic"] is None  # kept by zone, so it is not known
+    assert [(one["attached"], one["server"]) for one in data["addresses"]] == [
+        (False, None),
+        (True, "i-0123456789abcdef0"),
+    ]  # and not the customer's own address
+    here, there = data["snapshots"]
+    assert (here["count"], here["unused_count"], here["unused_disk_gib"]) == (7, 2, 200)
+    unused = [(one["id"][-1], one["full_bytes"], one["archived"]) for one in here["unused"]]
+    assert unused == [("1", None, False), ("2", 1024, True)]  # the oldest first
+    assert (there["count"], there["unused"]) == (0, [])
+    (files,) = data["file_systems"]
+    assert files["name"] == "shared ACCOUNT"
+    sizes = [files[f"{name}_bytes"] for name in ("standard", "infrequent", "archive")]
+    assert sizes == [600, 300, 100]
+    assert (files["one_zone"], files["provisioned_mibps"]) == (False, 1.5)
+    text = estate.world.output.read_text()
+    assert IP not in text and "amazonaws.com" not in text
+    asked = [params for name, params in estate.world.requests if name == "DescribeSnapshots"]
+    assert all(params["OwnerIds"] == ["self"] for params in asked)  # not the public ones
+
+
+def test_traffic_is_the_sum_of_its_metrics(world: World) -> None:
+    names: list[str] = []
+
+    def answer(params: dict[str, Any], _region: str) -> dict[str, Any]:
+        results = []
+        for query in params["MetricDataQueries"]:
+            one = query["MetricStat"]
+            assert (one["Stat"], one["Period"]) == ("Sum", 3600)
+            names.append(one["Metric"]["MetricName"])
+            out = names[-1] == "BytesOutToDestination"
+            values = [10.0, 5.0] if out else [2.0]
+            results.append(
+                {
+                    "Id": query["Id"],
+                    "Values": values,
+                    "Timestamps": [NOW] * len(values),
+                    "StatusCode": "Complete",
+                }
+            )
+        return {"MetricDataResults": results}
+
+    world.stubs.update(NETWORK, GetMetricData=answer)
+    assert world.run() == 0
+    data = world.data
+    # The fewer hours of the two, so that a gateway is not called unused on half of its data.
+    assert data["nat_gateways"][0]["traffic"] == {"hours": 1, "bytes": 17}
+    assert data["load_balancers"][0]["traffic"] == {"hours": 1, "bytes": 2}
+    assert sorted(set(names)) == [
+        "BytesOutToDestination",
+        "BytesOutToSource",
+        "EstimatedProcessedBytes",
+        "ProcessedBytes",
+    ]
+    read_back(world)
+
+
+def test_traffic_that_cannot_be_read_is_not_zero(estate: SimpleNamespace) -> None:
+    estate.world.fail("GetMetricData", "AccessDenied")
+    assert estate.world.run() == 0
+    data = estate.world.data
+    assert "traffic" in data["regions"][0]["unread"]
+    assert all(one["traffic"] is None for one in data["load_balancers"] + data["nat_gateways"])
+
+
+def test_an_old_role_still_works_and_the_missing_parts_are_named(estate: SimpleNamespace) -> None:
+    for operation in EMPTY_NETWORK:
+        estate.world.fail(operation, "AccessDenied")
+    assert estate.world.run() == 0
+    found = read_back(estate.world)
+    parts = {"load_balancers", "nat_gateways", "addresses", "snapshots", "file_systems"}
+    assert all(set(one.unread) == parts for one in found.regions)
+    assert len(found.servers) == 3 and found.snapshots == ()
+
+
+def test_no_snapshot_is_called_unused_when_the_disks_are_not_known(estate: SimpleNamespace) -> None:
+    estate.world.fail("DescribeVolumes", "AccessDenied")
+    assert estate.world.run() == 0
+    data = estate.world.data
+    assert data["snapshots"] == []
+    assert {"disks", "snapshots"} <= set(data["regions"][0]["unread"])
+
+
+def test_many_unused_snapshots_are_counted_and_the_oldest_named(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "MAX_UNUSED_SNAPSHOTS", 1)
+    world.stubs["DescribeSnapshots"] = NETWORK["DescribeSnapshots"]
+    assert world.run() == 0
+    here = world.data["snapshots"][0]
+    assert (here["unused_count"], here["unused_disk_gib"]) == (2, 200)
+    assert [one["id"][-1] for one in here["unused"]] == ["1"]
 
 
 def read_back(world: World) -> AwsInventory:
@@ -643,7 +982,12 @@ def test_the_list_holds_only_reads_that_exist_in_the_aws_models() -> None:
 def test_the_policy_in_the_guide_allows_these_calls_and_no_others() -> None:
     guide = (SCRIPT.parents[1] / "docs" / "aws-collector.md").read_text(encoding="utf-8")
     policy = json.loads(guide.split("```json")[1].split("```")[0])
-    needed = {f"{service}:{operation}" for service, operation in collect.ALLOWED_CALLS}
+    prefixes = {
+        "elb": "elasticloadbalancing",
+        "elbv2": "elasticloadbalancing",
+        "efs": "elasticfilesystem",
+    }
+    needed = {f"{prefixes.get(name, name)}:{one}" for name, one in collect.ALLOWED_CALLS}
     needed -= {"sts:GetCallerIdentity"}  # always allowed
     needed = needed - {"s3:ListBuckets"} | {"s3:ListAllMyBuckets"}
     assert set(policy["Statement"][0]["Action"]) == needed
@@ -783,6 +1127,11 @@ def test_impossible_decimals_are_refused(value: str) -> None:
     [
         ("DescribeInstances", "servers"),
         ("DescribeVolumes", "disks"),
+        ("DescribeLoadBalancers", "load_balancers"),
+        ("DescribeNatGateways", "nat_gateways"),
+        ("DescribeAddresses", "addresses"),
+        ("DescribeSnapshots", "snapshots"),
+        ("DescribeFileSystems", "file_systems"),
         ("DescribeReservedInstances", "commitments"),
         ("DescribeDBInstances", "databases"),
         ("DescribeDBClusters", "databases"),
@@ -796,13 +1145,15 @@ def test_one_part_failing_in_one_region_does_not_stop_the_run(
     world.fail(operation, "UnauthorizedOperation", "ap-south-1")
     assert world.run() == 0
     check_format(world.data)
+    # Without the disks, nobody can say which snapshots have lost theirs.
+    also = ["snapshots"] if part == "disks" else []
     assert world.data["regions"] == [
-        {"region": "ap-south-1", "unread": [part]},
+        {"region": "ap-south-1", "unread": [part, *also]},
         {"region": "us-east-1", "unread": []},
     ]
     shown = capsys.readouterr().out
     assert f"ap-south-1: could not read {part} (UnauthorizedOperation)" in shown
-    assert f"Not read in ap-south-1: {part}" in shown
+    assert f"Not read in ap-south-1: {part.replace('_', ' ')}" in shown
     assert "alice" not in shown
 
 
@@ -813,7 +1164,7 @@ def test_metrics_failing_leaves_the_lists(estate: SimpleNamespace) -> None:
     assert world.run() == 0
     check_format(world.data)
     assert world.data["regions"] == [
-        {"region": "ap-south-1", "unread": ["buckets", "cpu", "databases", "memory"]},
+        {"region": "ap-south-1", "unread": ["buckets", "cpu", "databases", "memory", "traffic"]},
         {"region": "us-east-1", "unread": ["buckets"]},
     ]
     assert len(world.data["servers"]) == 3

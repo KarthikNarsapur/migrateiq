@@ -21,10 +21,11 @@ not supported.
 ## What it reads
 
 - Every enabled Region: servers, disks, RDS and Aurora databases, S3 buckets, Reserved Instances and Savings Plans.
+  Also load balancers, NAT gateways, Elastic IP addresses, snapshots and EFS file systems.
   For disks and databases also the date they were created, to tell which of them last month's bill can have.
 - CloudWatch, for the last 14 days: CPU use of running servers and of databases that are not stopped, and memory use of servers that send
   `mem_used_percent` with the CloudWatch agent (the agent on Windows uses another name, which is not read). Also the
-  size of buckets and Aurora databases.
+  size of buckets and Aurora databases, and the bytes that load balancers and NAT gateways passed on.
 - Cost Explorer, for the last full month: cost and usage by Region, service and usage type, for this account only. Credits, refunds,
   taxes and discounts are kept apart from the cost of the services. So is any kind of cost that the script does not
   know; it then names it on the screen.
@@ -37,6 +38,8 @@ If something cannot be read, the script says so, marks it in the file, and conti
   script. A test checks that there is no other way to call AWS or the network.
 - It does not write passwords, user data, environment variables, IP addresses, file contents, or tags other than
   `Name`. Account IDs are replaced with `ACCOUNT`.
+- Of an Elastic IP it writes the AWS ID and whether it is used, never the address. Of snapshots it writes how many there are, and
+  details only of old ones whose disk is gone.
 - It does not list DocumentDB and Neptune. They appear in the costs only.
 
 You can read the file before uploading it: `python3 -m json.tool migrateiq-aws-inventory.json | less`
@@ -68,10 +71,15 @@ itself. The script reads the whole account, so the resource is `*`.
         "ce:GetCostAndUsage",
         "cloudwatch:GetMetricData",
         "cloudwatch:ListMetrics",
+        "ec2:DescribeAddresses",
         "ec2:DescribeInstances",
+        "ec2:DescribeNatGateways",
         "ec2:DescribeRegions",
         "ec2:DescribeReservedInstances",
+        "ec2:DescribeSnapshots",
         "ec2:DescribeVolumes",
+        "elasticfilesystem:DescribeFileSystems",
+        "elasticloadbalancing:DescribeLoadBalancers",
         "rds:DescribeDBClusters",
         "rds:DescribeDBInstances",
         "rds:DescribeReservedDBInstances",

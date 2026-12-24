@@ -442,6 +442,19 @@ _COUNTS = (
     ("Buckets (S3)", "buckets"),
     ("Savings Plans and Reserved Instances", "commitments"),
 )
+# Not in a result that was made from a file before version 3.
+_MORE_COUNTS = (
+    ("Load balancers", "load_balancers"),
+    ("NAT gateways", "nat_gateways"),
+    ("Elastic IP addresses", "addresses"),
+    ("Snapshots", "snapshots"),
+    ("File systems (EFS)", "file_systems"),
+)
+
+
+def _count_rows(counts: Mapping[str, int]) -> list[tuple[str, int]]:
+    known = _COUNTS + tuple(one for one in _MORE_COUNTS if one[1] in counts)
+    return [(label, counts[field]) for label, field in known]
 
 
 # ---------------------------------------------------------------------------
@@ -722,8 +735,8 @@ def _csv_account(aws: Mapping[str, Any]) -> Iterator[_Row]:
     for one in cost["by_region"]:
         name = _region(one["name"])
         yield _Row("Cost by Region", name, region=name, today=one["amount"] or NOT_KNOWN)
-    for label, field in _COUNTS:
-        yield _Row("What is in the account", label, count=counts[field])
+    for label, number in _count_rows(counts):
+        yield _Row("What is in the account", label, count=number)
     for one in servers:
         average, peak = one["cpu_average"], one["cpu_p95"]
         use = "No CPU data."
@@ -901,9 +914,9 @@ def _layout(aws: Mapping[str, Any], assessment_id: str, generated: str) -> list[
             len(found),
             lambda one: (one["name"], _figure(one["amount"], NOT_KNOWN)),
         )
-    pages.ensure(110)  # the counts stay together
+    pages.ensure(110)  # most of the counts stay together
     _section(pages, "What is in the account")
-    _pairs(pages, [(label, f"{aws['counts'][field]:,}") for label, field in _COUNTS])
+    _pairs(pages, [(label, f"{number:,}") for label, number in _count_rows(aws["counts"])])
     return _with_footers(pages, assessment_id)
 
 

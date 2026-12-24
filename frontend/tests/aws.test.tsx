@@ -113,6 +113,7 @@ describe("the completed body", () => {
     ["a Region without parts", aws({ complete: false, unread: [{ region: "eu-north-1", parts: [] }] })],
     ["a missing count", aws({ counts: { ...counts(1), buckets: undefined } })],
     ["a count as text", aws({ counts: counts("1") })],
+    ["some of the newer counts", aws({ counts: { ...counts(1), snapshots: 1 } })],
     ["more servers than it counts", aws({ counts: counts(0) })],
     ["another number of servers than it says", aws({ servers_shown: 2 })],
     ["over 500 servers", aws({ servers: many, servers_shown: 501, counts: counts(501) })],
@@ -152,6 +153,23 @@ const tableOf = (view: HTMLElement, title: string) => {
 };
 
 describe("the results", () => {
+  it("show the newer counts and parts of a file that has them", () => {
+    const more = { load_balancers: 5, nat_gateways: 6, addresses: 7, snapshots: 12_345, file_systems: 8 };
+    const view = results({
+      counts: { ...counts(1), ...more },
+      complete: false,
+      unread: [{ region: "ap-south-1", parts: ["file_systems", "traffic"] }],
+    });
+    expect(tableOf(view, "What is in the account").slice(5)).toEqual([
+      ["Load balancers", "5"],
+      ["NAT gateways", "6"],
+      ["Elastic IP addresses", "7"],
+      ["Snapshots", "12,345"],
+      ["File systems (EFS)", "8"],
+    ]);
+    expect(view.textContent).toContain("ap-south-1: file systems (EFS), traffic of load balancers and NAT gateways");
+  });
+
   it("show the total before credits, the credits apart, the month, the counts and both splits", () => {
     const view = results();
     expect(tiles(view)).toEqual([
@@ -376,9 +394,15 @@ describe("the page", () => {
   it("names the permission of every call the script can make", () => {
     const block = /ALLOWED_CALLS = frozenset\(([\s\S]*?)\n\)/.exec(SCRIPT)?.[1] ?? "";
     const actions = [...block.matchAll(/\("(\w+)", "(\w+)"\)/g)].map(([, service, call]) => `${service}:${call}`);
-    // Needs no permission; and S3 names this one differently.
-    const needed = actions.filter((a) => a !== "sts:GetCallerIdentity").map((a) => (a === "s3:ListBuckets" ? "s3:ListAllMyBuckets" : a));
-    expect(needed.sort()).toEqual(READ_ACTIONS);
+    const otherNames: Record<string, string> = {
+      "s3:ListBuckets": "s3:ListAllMyBuckets",
+      "elb:DescribeLoadBalancers": "elasticloadbalancing:DescribeLoadBalancers",
+      "elbv2:DescribeLoadBalancers": "elasticloadbalancing:DescribeLoadBalancers",
+      "efs:DescribeFileSystems": "elasticfilesystem:DescribeFileSystems",
+    };
+    // Needs no permission.
+    const needed = actions.filter((a) => a !== "sts:GetCallerIdentity").map((a) => otherNames[a] ?? a);
+    expect([...new Set(needed)].sort()).toEqual(READ_ACTIONS);
   });
 
   it("copies the command, and says so when it cannot", async () => {

@@ -7,8 +7,10 @@
 import { parseAdvice, type AwsAdvice } from "./awsAdvice";
 import { BadValue, check, count, isUtcTimestamp, list, money, oneOf, orNull, percent, record, SHORT_TEXT, text } from "./check";
 
-const PARTS = ["servers", "disks", "cpu", "memory", "databases", "buckets", "commitments"] as const;
+const PARTS = ["servers", "disks", "cpu", "memory", "databases", "buckets", "commitments", "load_balancers", "nat_gateways", "addresses", "snapshots", "file_systems", "traffic"] as const;
 const COUNTS = ["servers", "disks", "databases", "buckets", "commitments"] as const;
+/** Not in a result that was made from a file before version 3. */
+const MORE_COUNTS = ["load_balancers", "nat_gateways", "addresses", "snapshots", "file_systems"] as const;
 const COST_STATUSES = ["available", "not_enabled", "denied", "no_data", "error"] as const;
 
 const MAX_REGIONS = 60;
@@ -19,6 +21,7 @@ const MONTH = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
 
 export type UnreadPart = (typeof PARTS)[number];
 export type CountName = (typeof COUNTS)[number];
+export type MoreCountName = (typeof MORE_COUNTS)[number];
 
 /** A decimal string with two decimals. */
 export interface CostRow {
@@ -64,7 +67,7 @@ export interface AwsAccount extends AwsAdvice {
   readonly collectedAt: string;
   /** Empty when everything was read. Says nothing about the cost. */
   readonly unread: ReadonlyArray<{ readonly region: string; readonly parts: readonly UnreadPart[] }>;
-  readonly counts: Readonly<Record<CountName, number>>;
+  readonly counts: Readonly<Record<CountName, number> & Partial<Record<MoreCountName, number>>>;
   readonly cost: AwsCost;
   /** At most 500; counts.servers is the full number. */
   readonly servers: readonly AwsServer[];
@@ -105,7 +108,8 @@ function parse(value: unknown, reports: unknown): AwsAccount {
   });
   check(aws.complete === (unread.length === 0));
   const found = record(aws.counts);
-  const counts = Object.fromEntries(COUNTS.map((name) => [name, count(found[name])])) as Record<CountName, number>;
+  const names = MORE_COUNTS.some((name) => name in found) ? [...COUNTS, ...MORE_COUNTS] : COUNTS;
+  const counts = Object.fromEntries(names.map((name) => [name, count(found[name])])) as AwsAccount["counts"];
   const servers = list(aws.servers, MAX_SERVERS, (server) => ({
     id: text(server.id),
     name: orNull(server.name, text),

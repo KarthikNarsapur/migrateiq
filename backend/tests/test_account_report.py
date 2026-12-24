@@ -31,7 +31,13 @@ from aws_cost_helpers import (
 )
 from migrateiq.core import account_report, account_words, aws_costs, aws_move, aws_optimise
 from migrateiq.core.account_report import build_account_reports
-from migrateiq.core.aws_inventory import PARTS, WARNING_PAYMENTS_EXCEED_LINES, AwsInventory
+from migrateiq.core.aws_inventory import (
+    MORE_PARTS,
+    PARTS,
+    WARNING_PAYMENTS_EXCEED_LINES,
+    AwsInventory,
+    NatGateway,
+)
 from migrateiq.core.aws_inventory import RegionStatus as Region
 from migrateiq.core.report import FORMULA_TRIGGERS, ReportRefusedError, Reports
 from migrateiq.services import aws_advice
@@ -159,7 +165,7 @@ class TestWords:
                 assert set(getattr(account_words, name)) == set(codes), name
 
     def test_the_other_codes_have_a_sentence(self) -> None:
-        assert account_words.PART_TEXT.keys() == PARTS
+        assert account_words.PART_TEXT.keys() == PARTS | MORE_PARTS
         assert account_words.BILL_WARNING.keys() == {WARNING_PAYMENTS_EXCEED_LINES}
         assert account_words.NO_COST.keys() == {"not_enabled", "denied", "no_data", "error"}
         assert account_words.LEFT_OUT.keys() == {"not_in_file", "no_prices"}
@@ -241,6 +247,15 @@ class TestRefusal:
 
 
 class TestContent:
+    def test_the_newer_services_are_counted_only_when_the_file_has_them(self) -> None:
+        old = build(document(estate()))
+        assert "NAT gateways" not in [row["Item"] for row in rows_of(old, "What is in the account")]
+        gateway = NatGateway("nat-00000001", REGION, True, False, "available", GENERATED_AT, None)
+        new = build(document(estate(version=3, nat_gateways=(gateway,))))
+        counts = {row["Item"]: row["Count"] for row in rows_of(new, "What is in the account")}
+        assert (counts["NAT gateways"], counts["Snapshots"]) == ("1", "0")
+        assert "Elastic IP addresses 0" in text_of(new)
+
     def test_the_pdf_has_every_part_in_order(self) -> None:
         text = text_of(build(document(estate())))
         titles = [

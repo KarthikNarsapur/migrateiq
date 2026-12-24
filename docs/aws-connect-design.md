@@ -25,9 +25,9 @@ deletes the stack. Deleting the stack works without us. File upload stays, for c
 
 The role has one policy of our own, with two statements (owner's choice, 2026-12-23):
 
-1. **Allow** the 13 read calls that the public collector script makes today (`docs/aws-collector.md`): lists of
-   Regions, servers, disks, databases, buckets and commitments, CPU figures, and cost totals.
-2. **Deny everything else** (`Deny` with `NotAction` and the same 13 calls).
+1. **Allow** the 18 read calls (13 until wave 2) that the public collector script makes today (`docs/aws-collector.md`): lists of
+   Regions, servers, disks, databases, buckets and commitments, load balancers, NAT gateways, addresses, snapshots and file systems, CPU and traffic figures, and cost totals.
+2. **Deny everything else** (`Deny` with `NotAction` and the same 18 calls).
 
 AWS already refuses what no policy allows. The second statement adds one thing: if somebody later attaches a wider
 policy to the role, such as `ReadOnlyAccess`, it still gives us nothing more.
@@ -37,8 +37,7 @@ policy to the role, such as `ReadOnlyAccess`, it still gives us nothing more.
 - Resources are `*`, because most of these list calls have no narrower form in AWS.
 - The answer of `ec2:DescribeInstances` holds more than we need, such as IP addresses and tags. The collector keeps
   only the fields of `docs/aws-inventory-format.md`, as in the script.
-- When stage 5 adds services, the 13 calls become more, and customers update their role once. The page tells them
-  when a connection needs it.
+- Wave 2 made 13 calls into 18. A role from before still works: what it refuses is named in the result.
 
 AWS-managed policies were compared and not chosen. In the copies of November 2026, `ReadOnlyAccess` can read S3
 files, DynamoDB items and SSM parameters. `ViewOnlyAccess` lacks three of our calls and allows calls that can show
@@ -106,7 +105,7 @@ starts the unchanged script **in a process of its own** for every reading (`serv
 | A customer points us at another customer's account | We make the external ID: random, 128 bits or more, one per connection, never taken from the customer and never changed. The role trusts us only with that ID |
 | The customer's role is open to anybody through us | The test also tries the role **without** an external ID and with a **wrong** one. If either works, we refuse the connection. Both tests are repeated before every reading. Only a clear "access denied" counts as refused; any other error stops the reading |
 | The customer enters a role that we did not design | They enter only the account ID. We build the role name ourselves. After signing in to the role we check that the account is the expected one |
-| The role has more rights than we asked for | The role itself denies every other call, and every session carries our own policy with the same 13 calls |
+| The role has more rights than we asked for | The role itself denies every other call, and every session carries our own policy with the same 18 calls |
 | Someone uses the feature to read MigrateIQ's own account | Refused in code, and by an explicit deny in the permissions boundary |
 | The reader falls back to its own rights by mistake | The collector must be given the customer's session and has no default. The reader's own role has none of the inventory rights |
 | Another function of ours signs in to customers | The boundary allows it for the reader's role only. The two functions with that role are the reader and the test |

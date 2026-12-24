@@ -17,7 +17,8 @@ Today these services are in the total, but marked "cost shown, savings not analy
 | EFS | Files in Standard only: move those not used to Infrequent Access | No, option: we do not know how often files are read | Yes |
 | Data transfer | None. The cost is split into internet, other Regions, between zones | - | Yes |
 
-"No traffic" means that CloudWatch has data for at least 168 hours and the sum is zero. With less data there is no advice. A
+"No traffic" means zero bytes in 14 days on something older than that. For a NAT gateway CloudWatch must also have data for at least 168 hours;
+a load balancer without traffic has no data at all (corrected while building). A
 load balancer with little traffic gets none, because it may be needed.
 
 **Why snapshots are not in the total.** AWS stores only the changes since the last snapshot, and the list gives the size of the
@@ -31,7 +32,7 @@ which ones look unused, but claim no exact saving. A snapshot that belongs to a 
 | `elasticloadbalancing:DescribeLoadBalancers` | Name, type, scheme, state, creation time |
 | `ec2:DescribeNatGateways` | ID, state, public or private, creation time |
 | `ec2:DescribeAddresses` | ID, whether it is attached, and to which server. **Never the IP address** |
-| `ec2:DescribeSnapshots` (own ones only) | ID, disk ID, disk size, tier, start time, and whether it belongs to a machine image |
+| `ec2:DescribeSnapshots` (own ones only) | How many there are. Of the 200 oldest that look unused: ID, disk size, size, tier, start time |
 | `elasticfilesystem:DescribeFileSystems` | ID, size for each class, one or several zones, throughput, creation time |
 
 All five only list. None can read a file, a snapshot's content or a secret, and none can change anything. The names of load
@@ -45,9 +46,9 @@ that are refused are named in the report, and the page says how to update the ro
 ## The inventory file: version 3
 
 New lists `load_balancers`, `nat_gateways`, `addresses`, `snapshots`, `file_systems`, each strict like the others, and new names for
-`unread`. Traffic is stored as the hours with data and the sum in bytes. Limits: 5,000 of each, 100,000 snapshots. Above the snapshot limit
-the collector keeps the ones whose disk is gone, oldest first, and says how many it left out, because daily backups make large
-numbers normal. The reader still accepts versions 1 and 2, and shows these services by cost only.
+`unread`. Traffic is stored as the hours with data and the sum in bytes. Limits: 5,000 of each. The contract is `aws-inventory-format.md`.
+**Changed while building:** snapshots are one entry for each Region, with their number and the 200 oldest unused ones, and not a list of up to
+100,000. The advice needs no more, and the file stays far below its size limit, also with daily backups. The reader still accepts versions 1 and 2, and shows these services by cost only.
 
 ## How the cost is worked out
 

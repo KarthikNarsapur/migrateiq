@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""MigrateIQ collector: writes a list of your AWS servers, disks, databases, buckets and costs.
+"""MigrateIQ collector: writes a list of what runs in your AWS account, and its costs.
 
 Run it in AWS CloudShell:  python3 migrateiq_collect.py --label Production
 
 - It only reads. Every AWS call it can make is in ALLOWED_CALLS below.
 - It sends nothing to MigrateIQ or anyone else. It writes one file, migrateiq-aws-inventory.json,
   which you can read before you upload it.
-- It does not read passwords, user data, environment variables, file contents or any tag but Name.
+- It does not write passwords, user data, environment variables, IP addresses, file contents or any
+  tag but Name.
   Account IDs are replaced with ACCOUNT.
 """
 
@@ -33,7 +34,7 @@ from botocore import xform_name
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 OUTPUT = "migrateiq-aws-inventory.json"
 CACHE_FOLDER = ".migrateiq-collector-cache"
 CACHE_HOURS = 24
@@ -47,6 +48,12 @@ ALLOWED_CALLS = frozenset(
         ("ec2", "DescribeInstances"),
         ("ec2", "DescribeVolumes"),
         ("ec2", "DescribeReservedInstances"),
+        ("ec2", "DescribeNatGateways"),
+        ("ec2", "DescribeAddresses"),
+        ("ec2", "DescribeSnapshots"),
+        ("elbv2", "DescribeLoadBalancers"),
+        ("elb", "DescribeLoadBalancers"),
+        ("efs", "DescribeFileSystems"),
         ("rds", "DescribeDBInstances"),
         ("rds", "DescribeDBClusters"),
         ("rds", "DescribeReservedDBInstances"),
@@ -60,11 +67,14 @@ ALLOWED_CALLS = frozenset(
 )
 # The field that carries the next page, in the request and in the response.
 PAGE_TOKENS = {
-    "ec2": "NextToken",
-    "rds": "Marker",
-    "cloudwatch": "NextToken",
-    "s3": "ContinuationToken",
-    "savingsplans": "nextToken",
+    "ec2": ("NextToken", "NextToken"),
+    "elb": ("Marker", "NextMarker"),
+    "elbv2": ("Marker", "NextMarker"),
+    "efs": ("Marker", "NextMarker"),
+    "rds": ("Marker", "Marker"),
+    "cloudwatch": ("NextToken", "NextToken"),
+    "s3": ("ContinuationToken", "ContinuationToken"),
+    "savingsplans": ("nextToken", "nextToken"),
 }
 
 MAX_COST_REQUESTS = 50
@@ -81,7 +91,14 @@ LIMITS = {
     "databases": 2_000,
     "buckets": 10_000,
     "commitments": 2_000,
+    "load_balancers": 5_000,
+    "nat_gateways": 5_000,
+    "addresses": 5_000,
+    "snapshots": 60,  # one entry for each Region
+    "file_systems": 5_000,
 }
+MAX_UNUSED_SNAPSHOTS = 200  # named for each Region, the oldest. All are counted.
+UNUSED_SNAPSHOT_DAYS = 90
 COST_LIMITS = {"lines": 20_000, "adjustments": 50, "servers_by_payment": 5_000}
 MAX_ATTACHMENTS = 16
 MAX_STORAGE_CLASSES = 50
@@ -178,13 +195,13 @@ class Aws:
             raise
 
     def pages(self, service, operation, region, **params):
-        token_name = PAGE_TOKENS[service]
+        token_name, next_name = PAGE_TOKENS[service]
         while True:
             page = self.call(service, operation, region, **params)
             yield page
-            if not page.get(token_name):
+            if not page.get(next_name):
                 return
-            params[token_name] = page[token_name]
+            params[token_name] = page[next_name]
 
     def count_metrics(self, number):
         with self._lock:
@@ -219,7 +236,7 @@ def visible(text):
 
 # Numbers written as text. A usage of 123456789012 is not an account ID.
 NUMBER_FIELDS = {"amortized", "net_amortized", "usage", "amount", "hourly_commitment"}
-RESOURCE_ID = re.compile(r"(i|vol)-[0-9a-f]{8,17}")
+RESOURCE_ID = re.compile(r"(i|vol|snap|nat|eipalloc|fs)-[0-9a-f]{8,17}")
 ACCOUNT_NUMBER = re.compile(r"(?<![0-9A-Za-z])[0-9]{12}(?![0-9A-Za-z])")
 
 
@@ -368,6 +385,29 @@ def aurora_job(clusters, now):
     return MetricJob("databases", wanted, end, 24, 3600, store)
 
 
+def traffic_job(metrics, now):
+    """Sets item["traffic"] to the bytes of the last 14 days. `metrics` is [(item, metrics)]."""
+    found = {}
+
+    def store(key, values, _times):
+        found[key] = values
+        number = key[0]
+        parts = [found.get((number, part)) for part in range(len(metrics[number][1]))]
+        if None not in parts:
+            metrics[number][0]["traffic"] = {
+                "hours": min(len(part) for part in parts),
+                "bytes": round(sum(sum(part) for part in parts)),
+            }
+
+    wanted = [
+        ((number, part), one, "Sum")
+        for number, (_, several) in enumerate(metrics)
+        for part, one in enumerate(several)
+    ]
+    end = now.replace(minute=0, second=0, microsecond=0)
+    return MetricJob("traffic", wanted, end, 14 * 24, 3600, store)
+
+
 def bucket_job(aws, region, buckets, now):
     by_name = {one["name"]: one for one in buckets}
     metrics = {
@@ -510,6 +550,167 @@ def read_database_clusters(aws, region):
     ]
 
 
+# The types of load balancer, and where CloudWatch keeps their metrics.
+BALANCERS = {
+    "application": "AWS/ApplicationELB",
+    "network": "AWS/NetworkELB",
+    "gateway": "AWS/GatewayELB",
+}
+
+
+def read_load_balancers(aws, region):
+    """[(load balancer, its traffic metrics)]"""
+    found = []
+    for page in aws.pages("elbv2", "DescribeLoadBalancers", region):
+        for one in page["LoadBalancers"]:
+            if one["Type"] not in BALANCERS:
+                continue
+            item = balancer(one, region, one["Type"], one["State"]["Code"])
+            # CloudWatch names it by the end of its ARN, which is not kept.
+            name = one["LoadBalancerArn"].split(":loadbalancer/", 1)[1]
+            found.append(
+                (item, [metric(BALANCERS[one["Type"]], "ProcessedBytes", LoadBalancer=name)])
+            )
+    return found
+
+
+def read_classic_load_balancers(aws, region):
+    return [
+        (
+            balancer(one, region, "classic", "active"),
+            [
+                metric(
+                    "AWS/ELB", "EstimatedProcessedBytes", LoadBalancerName=one["LoadBalancerName"]
+                )
+            ],
+        )
+        for page in aws.pages("elb", "DescribeLoadBalancers", region)
+        for one in page["LoadBalancerDescriptions"]
+    ]
+
+
+def balancer(one, region, kind, state):
+    return {
+        "name": one["LoadBalancerName"],
+        "type": kind,
+        "region": region,
+        "internet_facing": one.get("Scheme") == "internet-facing",
+        "state": state,
+        "created_at": time_text(one["CreatedTime"]),
+        "traffic": None,
+    }
+
+
+def read_nat_gateways(aws, region):
+    """[(NAT gateway, its traffic metrics)]"""
+    found = []
+    for page in aws.pages("ec2", "DescribeNatGateways", region, MaxResults=1000):
+        for one in page["NatGateways"]:
+            if one["State"] in ("deleted", "failed"):
+                continue
+            item = {
+                "id": one["NatGatewayId"],
+                "region": region,
+                "public": one.get("ConnectivityType", "public") == "public",
+                # One gateway for all zones. An older boto3 does not name these.
+                "regional": one.get("AvailabilityMode") == "regional",
+                "state": one["State"],
+                "created_at": time_text(one["CreateTime"]),
+                "traffic": None,
+            }
+            names = ("BytesOutToDestination", "BytesOutToSource")
+            metrics = [metric("AWS/NATGateway", name, NatGatewayId=item["id"]) for name in names]
+            found.append((item, metrics))
+    return found
+
+
+def read_addresses(aws, region):
+    """The Elastic IP addresses that AWS charges for. The addresses themselves are not kept."""
+    return [
+        {
+            "id": one["AllocationId"],
+            "region": region,
+            "attached": bool(one.get("AssociationId")),
+            "server": one.get("InstanceId") or None,
+        }
+        for one in aws.call("ec2", "DescribeAddresses", region)["Addresses"]
+        # Others are the customer's own, which cost nothing.
+        if one.get("AllocationId") and one.get("PublicIpv4Pool", "amazon") == "amazon"
+    ]
+
+
+# A copy has a made-up disk ID. A snapshot of a machine image is needed as long as the image.
+NOT_UNUSED = ("[Copied ", "Copied for ", "Created by CreateImage")
+
+
+def read_snapshots(aws, region, disks, now):
+    """How many there are, and the old ones whose disk is gone."""
+    if disks is None:
+        raise RuntimeError("cannot tell which disks are gone")
+    known = {one["id"] for one in disks}
+    before = now - timedelta(days=UNUSED_SNAPSHOT_DAYS)
+    count = 0
+    unused = []
+    for page in aws.pages("ec2", "DescribeSnapshots", region, OwnerIds=["self"], MaxResults=1000):
+        for one in page["Snapshots"]:
+            count += 1
+            disk = one.get("VolumeId") or "vol-ffffffff"
+            if (
+                one["State"] == "completed"
+                and one["StartTime"] < before
+                and disk not in known
+                and disk != "vol-ffffffff"
+                and not one.get("Description", "").startswith(NOT_UNUSED)
+            ):
+                unused.append(
+                    {
+                        "id": one["SnapshotId"],
+                        "disk_gib": one["VolumeSize"],
+                        # Everything in it, not only what it added. An older boto3 lacks it.
+                        "full_bytes": one.get("FullSnapshotSizeInBytes"),
+                        "archived": one.get("StorageTier") == "archive",
+                        "started_at": time_text(one["StartTime"]),
+                    }
+                )
+    unused.sort(key=lambda one: (one["started_at"], one["id"]))
+    return [
+        {
+            "region": region,
+            "count": count,
+            "unused_count": len(unused),
+            "unused_disk_gib": sum(one["disk_gib"] for one in unused),
+            "unused": unused[:MAX_UNUSED_SNAPSHOTS],
+        }
+    ]
+
+
+def read_file_systems(aws, region):
+    found = []
+    for page in aws.pages("efs", "DescribeFileSystems", region):
+        for one in page["FileSystems"]:
+            if one["LifeCycleState"] in ("deleting", "deleted"):
+                continue
+            size = one["SizeInBytes"]
+            colder = {
+                "infrequent_bytes": size.get("ValueInIA") or 0,
+                "archive_bytes": size.get("ValueInArchive") or 0,
+            }
+            found.append(
+                {
+                    "id": one["FileSystemId"],
+                    "name": visible(one.get("Name") or "").strip() or None,
+                    "region": region,
+                    "one_zone": bool(one.get("AvailabilityZoneName")),
+                    "standard_bytes": max(size["Value"] - sum(colder.values()), 0),
+                    **colder,
+                    "throughput_mode": one.get("ThroughputMode", "bursting"),
+                    "provisioned_mibps": one.get("ProvisionedThroughputInMibps"),
+                    "created_at": time_text(one["CreationTime"]),
+                }
+            )
+    return found
+
+
 def read_reserved_servers(aws, region):
     answer = aws.call(
         "ec2",
@@ -599,6 +800,12 @@ def list_region(aws, region, bucket_names, now):
     clusters = part("databases", read_database_clusters)
     commitments = part("commitments", read_reserved_servers)
     commitments += part("commitments", read_reserved_databases)
+    balancers = part("load_balancers", read_load_balancers)
+    balancers += part("load_balancers", read_classic_load_balancers)
+    gateways = part("nat_gateways", read_nat_gateways)
+    addresses = part("addresses", read_addresses)
+    snapshots = part("snapshots", read_snapshots, None if "disks" in unread else disks, now)
+    file_systems = part("file_systems", read_file_systems)
     buckets = [
         {"name": name, "region": region, "storage": [], "objects": None} for name in bucket_names
     ]
@@ -614,6 +821,8 @@ def list_region(aws, region, bucket_names, now):
     jobs = [
         usage_job("cpu", cpu, now),
         aurora_job([one for one in clusters if is_aurora(one["engine"])], now),
+        # The metrics of a regional gateway are kept for each zone, whose names are not known here.
+        traffic_job(balancers + [one for one in gateways if not one[0]["regional"]], now),
     ]
     if running:
         jobs.append(usage_job("memory", part("memory", memory_metrics, running), now))
@@ -627,6 +836,11 @@ def list_region(aws, region, bucket_names, now):
         "databases": instances + clusters,
         "buckets": buckets,
         "commitments": commitments,
+        "load_balancers": [one for one, _ in balancers],
+        "nat_gateways": [one for one, _ in gateways],
+        "addresses": addresses,
+        "snapshots": snapshots,
+        "file_systems": file_systems,
     }
     return data, unread, jobs
 
@@ -745,8 +959,10 @@ def read_inventory(aws, account, cache, now):
     for one in result["regions"]:
         one["unread"] = sorted(everywhere.union(one["unread"]))
     result["regions"].sort(key=lambda one: one["region"])
-    for name in ("servers", "disks", "databases"):
+    for name in ("servers", "disks", "databases", "nat_gateways", "addresses", "file_systems"):
         result[name].sort(key=lambda one: (one["region"], one["id"]))
+    result["load_balancers"].sort(key=lambda one: (one["region"], one["name"], one["type"]))
+    result["snapshots"].sort(key=lambda one: one["region"])
     result["buckets"].sort(key=lambda one: one["name"])
     result["commitments"].sort(key=lambda one: (one["kind"], one["region"] or ""))
     return result
@@ -1109,9 +1325,12 @@ def summary(inventory):
     say(f"Servers:     {len(inventory['servers'])}, {running} running")
     for name in ("disks", "databases", "buckets", "commitments"):
         say(f"{name.capitalize() + ':':<13}{len(inventory[name])}")
+    others = ("load_balancers", "nat_gateways", "addresses", "file_systems")
+    say(f"Others:      {sum(len(inventory[name]) for name in others)} network and file services")
+    say(f"Snapshots:   {sum(one['count'] for one in inventory['snapshots'])}")
     say(f"Costs:       {cost['status'].replace('_', ' ')} {cost['month'] or ''}".rstrip())
     for one in unread:
-        say(f"Not read in {one['region']}: {', '.join(one['unread'])}")
+        say(f"Not read in {one['region']}: {', '.join(one['unread']).replace('_', ' ')}")
     if all("servers" in one["unread"] for one in inventory["regions"]):
         say("EC2 could not be read in any Region, so the file has no servers.")
         say("Check that you may use ec2:DescribeInstances, then run the collector again.")
@@ -1142,7 +1361,7 @@ def run(label, ask):
     inventory = clean(
         {
             "format": "migrateiq-aws-inventory",
-            "version": 2,
+            "version": 3,
             "collector_version": VERSION,
             "label": label,
             "collected_at": time_text(now),

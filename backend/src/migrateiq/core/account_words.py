@@ -387,6 +387,12 @@ PART_TEXT = {
     "databases": "databases",
     "buckets": "buckets",
     "commitments": "Savings Plans and Reserved Instances",
+    "load_balancers": "load balancers",
+    "nat_gateways": "NAT gateways",
+    "addresses": "Elastic IP addresses",
+    "snapshots": "snapshots",
+    "file_systems": "file systems (EFS)",
+    "traffic": "traffic of load balancers and NAT gateways",
 }
 
 NO_COST = {

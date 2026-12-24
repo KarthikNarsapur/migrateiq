@@ -60,7 +60,7 @@ flowchart LR
   end
 
   subgraph TB8["TB8 Customer's own AWS account"]
-    CR["Role MigrateIQReadOnly<br/>13 read calls, our external ID required"]
+    CR["Role MigrateIQReadOnly<br/>18 read calls, our external ID required"]
   end
 
   subgraph TB4["TB4 AWS managed security services"]
