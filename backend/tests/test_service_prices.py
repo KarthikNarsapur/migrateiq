@@ -646,7 +646,7 @@ def test_prices_of_load_balancers_gateways_addresses_and_files(builder: Any) -> 
     prices = built(builder)
     expected = {
         "load_balancer": {
-            "application_hour": "0.0239",  # not the trust store, not an Outpost
+            "application_hour": "0.0239",  # not the trust store
             "network_hour": "0.0238",
             "gateway_hour": "0.0133",
             "classic_hour": "0.0266",

@@ -28,10 +28,22 @@ compressed). The files are sealed, carry the source `aws-price-list`, and are re
 | EBS volumes and snapshots | Item, such as `gp3_gb_month` | As above. AWS lists throughput per GiBps; we divide by 1,024 |
 | S3 storage | CloudWatch `StorageType` | GB-month, with tiers |
 | Data transfer to the internet and to each other Region | Target | GB, with tiers |
+| Data transfer between zones of the Region | `transfer`, `zones` | GB, as billed for each direction |
+| Load balancers: application, network, gateway and classic | `load_balancer`, such as `application_hour` | Hour; capacity unit hour (`_lcu_hour`); classic also GB |
+| NAT gateways, for one zone and regional | `nat_gateway`, such as `hour` or `regional_gb` | Hour, GB processed |
+| Public IPv4 addresses | `public_address`: `in_use_hour`, `idle_hour` | Hour |
+| EFS storage, throughput and data access | `file_system`, such as `ia_gb_month` | GB-month, MiBps-month, GB |
 
 An EBS `gp3` volume includes 3,000 IOPS and 125 MiBps. The price is for what is above that.
 This is for EBS only. RDS `gp3` has its own, larger baseline, which is not confirmed here. Do not use the EBS
 baseline to compute a cost for extra RDS `gp3` IOPS or throughput.
+
+The last five are read with `unit_price(group, item)`. `BILLED_ITEMS` leads from Cost Explorer's service and usage
+type (without the Region's prefix, `USAGE_PREFIX`) to the group and item. **These names are not yet confirmed on a real bill.**
+
+EFS lists Infrequent Access twice: `ia_gb_month` for file systems with Bursting or Provisioned throughput, and the cheaper
+`ia_elastic_gb_month` for Elastic throughput. Rounding small files up to 128 KB is billed as a usage type of its own, at the
+price of its class in every Region that lists it. Where a Region does not list it, we use the price of the class.
 
 ## Rules for callers
 
@@ -42,6 +54,9 @@ baseline to compute a cost for extra RDS `gp3` IOPS or throughput.
 - **"Current generation" is AWS's own label, and it is generous:** EC2 `t2`, `m4` and `c4` are marked current. Do not
   use it alone to decide what to upgrade.
 - The first 100 GB a month to the internet are free for the whole account. They are not taken off.
+- **A usage type can stand for several items.** `LoadBalancerUsage` and `LCUUsage` do not tell the kind of load balancer, and
+  `ETDataAccess-Bytes` does not tell reads from writes, which cost about twice as much. `BILLED_ITEMS` then names
+  every item. Never take the first one.
 - S3 tiers count the account's total in the Region. The `io2` tiers count each volume.
 
 ## Gaps
@@ -57,4 +72,10 @@ lists two prices for one thing, neither is used. The ones to know:
 - EC2 images with SQL Server, RHEL with HA, Ubuntu Pro or a customer's own Windows licence; dedicated servers.
 - RDS Custom, Db2 through AWS Marketplace, SQL Server with the customer's own media, RDS Extended Support.
 - RDS storage in a few Regions where the price differs by engine, such as Multi-AZ magnetic storage in London.
+- **NAT gateways in `sa-west-1`:** not in the price list.
+- **EFS One Zone and One Zone Infrequent Access** in 12 Regions: not in the price list.
+- **Load balancer operation `LoadBalancing:Envoy`** (14 Regions): a kind that we do not cover. On a bill it has the same usage
+  types as the others, so each file of these Regions names it.
+- Load balancer trust stores and reserved capacity units, NAT gateways with provisioned bandwidth, contiguous IPv4 blocks, early
+  deletion from EFS Archive, load balancers on Outposts.
 - Convertible Reserved Instances, Database Savings Plans, S3 requests and retrieval, EBS Multi-AZ volumes.

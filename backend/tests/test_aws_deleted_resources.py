@@ -30,6 +30,7 @@ def prices(region: str) -> Any:
             "ec2": {"t3.large": ec2("2 8 x86_64 yes", server)},
             "databases": DOCUMENT["databases"],
             "units": {
+                **DOCUMENT["units"],
                 "disk": {
                     "gp3_gb_month": flat(disk),
                     "gp3_iops_month": flat("0.0055"),
