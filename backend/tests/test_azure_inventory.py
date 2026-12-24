@@ -110,6 +110,7 @@ def database(**changes: Any) -> dict[str, Any]:
         "iops": None,
         "high_availability": False,
         "replicas": 0,
+        "nodes": 1,
         "licence": "LicenseIncluded",
         "created_at": "2025-02-02T08:30:00Z",
     } | changes
@@ -353,8 +354,8 @@ def raw(old: str, new: str) -> bytes:
         (b"[" * 5_000_000, "too_complex"),
         (b'{"a":' * 1_000_000, "too_complex"),
         (b"]" * 5_000_000, "too_complex"),
-        (b"[" + b"[]," * 400_000 + b"0]", "too_complex"),
-        (b"[" + b"0," * 700_000 + b"0]", "too_complex"),
+        (b"[" + b"[]," * 700_000 + b"0]", "too_complex"),
+        (b"[" + b"0," * 1_300_000 + b"0]", "too_complex"),
         (b"[]", "not_an_inventory"),
         (b"null", "not_an_inventory"),
         (b"{}", "not_an_inventory"),
@@ -1073,7 +1074,7 @@ def compact(document: Any) -> bytes:
 
 
 def large_estate() -> bytes:
-    """Realistic names, over ten subscriptions, filled up to 10 MiB with the cost of resources."""
+    """Realistic names, over ten subscriptions, filled up with the cost of resources."""
     document = valid()
     keys = [f"s{n}" for n in range(1, 11)]
 
@@ -1089,7 +1090,7 @@ def large_estate() -> bytes:
     document["storage_accounts"] = [storage_account(id=i) for i in ids("st", 1_000)]
     billed = [
         (name, item["id"], category)
-        for category in ("Virtual Machines", "Storage", "Bandwidth", "Virtual Network")
+        for category in (f"Meter category {n}" for n in range(12))
         for name in ("servers", "disks", "databases", "storage_accounts")
         for item in document[name]
     ]
@@ -1135,11 +1136,11 @@ def test_the_largest_realistic_file_stays_within_time_and_memory() -> None:
 @pytest.mark.parametrize(
     "data",
     [
-        pytest.param(lambda: b"[" + b'{"a":{}},' * 149_000 + b"0]", id="objects"),
+        pytest.param(lambda: b"[" + b'{"a":{}},' * 299_000 + b"0]", id="objects"),
         pytest.param(
-            lambda: b"{" + b",".join(b'"%d":""' % n for n in range(590_000)) + b"}", id="fields"
+            lambda: b"{" + b",".join(b'"%d":""' % n for n in range(1_190_000)) + b"}", id="fields"
         ),
-        pytest.param(lambda: b'"' + "😀".encode() + b"a" * 10_000_000 + b'"', id="wide text"),
+        pytest.param(lambda: b'"' + "😀".encode() + b"a" * 20_000_000 + b'"', id="wide text"),
     ],
 )
 def test_memory_is_bounded_for_a_hostile_file(data: Any) -> None:
@@ -1222,3 +1223,41 @@ def test_equal_ids_of_different_kinds_need_a_number() -> None:
     accept(document)
     document["databases"][-1]["id"] = first
     assert refuse(encode(document)).code == "duplicate_item"
+
+
+def test_only_a_postgresql_cluster_has_several_nodes() -> None:
+    document = valid()
+    document["databases"].append(database(id="s1/rg/db", kind="postgresql", nodes=100))
+    accept(document)
+    document["databases"][-1]["nodes"] = 101
+    refuse(encode(document))
+    document["databases"][-1] |= {"nodes": 2, "kind": "mysql"}
+    assert refuse(encode(document)).code == "inconsistent"
+
+
+@pytest.mark.parametrize(("day", "warns"), [("01", True), ("05", True), ("06", False)])
+def test_a_month_can_still_change_in_the_first_days_of_the_next(day: str, warns: bool) -> None:
+    document = changed("collected_at", to=f"2026-12-{day}T23:59:59Z")
+    found = summarise(accept(document)).warnings
+    assert ("month_not_final" in found.get("s1", ())) is warns
+
+
+@pytest.mark.parametrize(
+    ("pricing", "amount", "warns"),
+    [
+        ("Reservation", "0", True),
+        ("SavingsPlan", "0.99", True),
+        ("Reservation", "1", False),
+        ("OnDemand", "0", False),
+    ],
+)
+def test_commitments_without_a_cost_are_a_warning(pricing: str, amount: str, warns: bool) -> None:
+    document = valid()
+    charge = {"charge": "Usage", "pricing": pricing, "amount": amount, "usd": None}
+    entry = {"usd": None}
+    found = document["subscriptions"][0]["cost"]
+    found["lines"] = [one | entry for one in found["lines"]]
+    found["resources"] = [one | entry for one in found["resources"]]
+    found["charges"] = [charge]
+    warnings = accept(document).subscriptions[0].cost.warnings
+    assert ("commitments_without_cost" in warnings) is warns
