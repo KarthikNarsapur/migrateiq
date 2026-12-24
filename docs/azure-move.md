@@ -43,7 +43,7 @@ Nothing calls it yet. Why it exists: `docs/phase-2-plan.md`, stage 3.
   | gp3 | 80,000 | 2,000 | 65,536 | 500, and always 3,000 |
   | io2 | 256,000 | 4,000 | 65,536 | 1,000 |
 
-  The first three columns are in AWS's public price list (`maxIopsvolume` and similar, read 2026-12-24). The last column, and that 1 MiB/s
+  The first three columns are in AWS's public price list (`Max IOPS/volume` and similar, read 2026-12-24). The last column, and that 1 MiB/s
   needs 4 IOPS, are not, and still have to be checked. Where the throughput needs more IOPS than Azure provisioned, they are added.
 - A Premium or Ultra disk without its IOPS or throughput in the file has a reason. A Standard disk that was faster than what gp3 includes has a note,
   and so has a disk with copies in several zones (`_ZRS`), because an EBS volume is in one.

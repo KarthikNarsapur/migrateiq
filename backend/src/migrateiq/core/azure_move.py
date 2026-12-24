@@ -463,7 +463,8 @@ def _servers(
     found = []
     x86: list[tuple[_Raw, Server, Decimal]] = []
     arm: list[tuple[_Raw, Server, Decimal]] = []
-    for machine in (*inventory.servers, *inventory.scale_sets):
+    machines: list[AzureServer | ScaleSet] = [*inventory.servers, *inventory.scale_sets]
+    for machine in machines:
         raw, server = _machine(machine)
         found.append(raw)
         if server:
