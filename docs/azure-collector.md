@@ -34,10 +34,18 @@ Cloud Shell closes after 20 minutes without a key press, also while the script i
 storage (**ephemeral**) then loses its files, the result included. For many subscriptions, choose a session with a storage account.
 For 100 subscriptions and 5,000 servers, expect about half an hour.
 
-If the run is cut off, or something could not be read, run the same command again within 24 hours and in the same month. It reads only
-what is missing. Until everything is read, the answers of Azure are kept in `.migrateiq-azure-collector-cache`, which only you can open.
-They hold Azure's IDs of your resources, but no token. Do not upload this folder; you can delete it at any time. In a folder that cannot
-be private, such as `~/clouddrive`, nothing is kept, and the script says so.
+If the run is cut off, or something could not be read, run the same command again. It reads only what is missing. The script shows until
+when this works: for 24 hours, but not beyond the end of the month (UTC). Costs that were read before day 6 are read again from day 6 on.
+
+Until everything is read, the answers of Azure are kept in `.migrateiq-azure-collector-cache`, which only you can open. They hold
+Azure's IDs of your resources, but no token. A run that could read everything deletes what it used. Data that is too old is deleted
+by the next run in the same folder. Do not upload this folder; you can delete it at any time. In a folder that cannot be private, such as
+`~/clouddrive`, nothing is kept, and the script says so.
+
+**If you get more rights to see resources, delete this folder first**: `rm -r .migrateiq-azure-collector-cache`. Azure does not say that a list
+is short, so the short lists from before would be used again. Only for costs that were refused this is not needed: they are always
+asked for again. Another account does not use what yours has read: the data is kept under a hash of your account's ID, which the script
+takes from the sign-in.
 
 Azure answers only a limited number of cost requests in an hour for a whole tenant. If they are used up, the script stops and
 says so. Run the same command again an hour later: it continues.

@@ -15,6 +15,7 @@ Run it in Azure Cloud Shell:  python3 -I migrateiq_collect_azure.py --label Prod
 from __future__ import annotations
 
 import argparse
+import base64
 import configparser
 import contextlib
 import hashlib
@@ -92,13 +93,15 @@ OTHER_PACE = ((20, 1),)
 
 TIMEOUT = 60  # seconds without any data
 MAX_ANSWER_BYTES = 50 * 1024 * 1024
+CHUNK_BYTES = 64 * 1024
 MAX_PAGES = 1_000
 MAX_TRIES = 6
 NO_CONTENT = 204  # the HTTP answer for "there is nothing"
+NOT_FOUND = 404
 BUSY = {408, 429, 500, 502, 503, 504, 529}  # HTTP answers after which it tries again
 MAX_WAIT = 300  # seconds that one request may wait in all, when Azure is busy
 THREADS = 16
-MAX_FAILURES = 20  # after so many servers or accounts without metrics, the rest are not tried
+MAX_FAILURES = 20  # after so many failures in a row, the other servers or accounts are not tried
 
 # What the file can hold (docs/azure-inventory-format.md).
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -233,6 +236,19 @@ class Pace:
             return moment - now
 
 
+def account_of(token):
+    """The ID of the signed-in account, which is in its token, or nothing.
+
+    Only a hash of it is used, so that nobody continues the run of someone else.
+    """
+    try:
+        claims = token.split(".")[1]
+        account = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["oid"]
+    except (IndexError, KeyError, TypeError, ValueError):
+        return ""
+    return account if isinstance(account, str) else ""
+
+
 class Azure:
     """The only way out of this program: to Azure, and to the Azure CLI for the sign-in."""
 
@@ -242,7 +258,7 @@ class Azure:
         self._token = None
         self._renew_at = 0
         self.stopped = threading.Event()  # ends the waiting of all threads
-        self.tenant = ""
+        self.account = ""  # whose data this is, or nothing if that is not known
         other = Pace(OTHER_PACE)
         self._paces = dict.fromkeys(ALLOWED_CALLS, other)
         self._paces[QUERY_RESOURCES] = Pace(RESOURCE_PACE)
@@ -282,7 +298,8 @@ class Azure:
         self._token = token
         # Five minutes early, but not before each request when little time is left.
         self._renew_at = max(float(expires) - 300, now + 60)
-        self.tenant = str(answer.get("tenant"))
+        account = account_of(token)
+        self.account = account and f"{answer.get('tenant')} {account}"
 
     def _current_token(self, refused=None):
         """The token. `refused` is one that Azure did not accept, so it is replaced."""
@@ -307,7 +324,13 @@ class Azure:
         try:
             connection.request(method, target, body=data, headers=headers)
             answer = connection.getresponse()
-            content = answer.read(MAX_ANSWER_BYTES + 1)
+            content = bytearray()
+            # In pieces, because Python 3.9 takes the memory for the whole limit at once.
+            while len(content) <= MAX_ANSWER_BYTES:
+                piece = answer.read(CHUNK_BYTES)
+                if not piece:
+                    break
+                content += piece
             return answer.status, answer.headers, content
         finally:
             connection.close()
@@ -1064,21 +1087,30 @@ def read_blobs(azure, azure_id, now):
 def for_each(azure, saved, what, azure_ids, read, now):
     """Runs read(azure, azure_id, now) for each that was not read yet, a few at a time."""
     waiting = [one for one in azure_ids if one not in saved.steps]
+    # From the end. Those that failed in an earlier run are the last.
+    waiting.sort(key=lambda one: one not in saved.missed)
     total = len(waiting)
-    failed, stops = [], []
+    failed, in_a_row, stops = [], [], []
 
     def work():
-        while len(failed) < MAX_FAILURES and not stops:
+        while len(in_a_row) < MAX_FAILURES and not stops:
             try:
                 azure_id = waiting.pop()
             except IndexError:
                 return
             try:
                 saved.read(azure_id, read, azure, azure_id, now)
+                in_a_row.clear()
             except Stop as stop:
                 stops.append(stop)
             except Exception as error:
+                if isinstance(error, Problem) and error.status == NOT_FOUND:
+                    saved.steps[azure_id] = {}  # deleted since the list was read: no figures
+                    in_a_row.clear()
+                    continue
                 failed.append(error)
+                in_a_row.append(error)
+                saved.missed.add(azure_id)
 
     # As daemons, they do not keep the program running when it is stopped.
     threads = [threading.Thread(target=work, daemon=True) for _ in range(min(THREADS, total))]
@@ -1142,11 +1174,12 @@ def cost_rows(azure, subscription, month, groups, sums):
             "grouping": [{"type": "Dimension", "name": one} for one in groups],
         },
     }
-    rows = []
+    rows, pages = [], []
     try:
-        pages = list(azure.pages(QUERY_COSTS, {"subscription": subscription}, body=body))
+        for page in azure.pages(QUERY_COSTS, {"subscription": subscription}, body=body):
+            pages.append(page)
     except Problem as problem:
-        if problem.status == NO_CONTENT:
+        if problem.status == NO_CONTENT and not pages:
             return []
         raise
     for page in pages:
@@ -1325,11 +1358,15 @@ def fold(entries, keep):
 
 
 def commitments_without_cost(cost):
-    """Pay-as-you-go accounts get neither the purchase of a commitment nor its share of a cost."""
-    return any(
-        one["pricing"] in ("Reservation", "SavingsPlan") and abs(Decimal(one["amount"])) < 1
-        for one in cost["charges"]
-    )
+    """Pay-as-you-go accounts get neither the purchase of a commitment nor its share of a cost.
+
+    A single charge near zero is normal: the unused part of a fully used reservation.
+    """
+    sums = {}
+    for one in cost["charges"]:
+        if one["pricing"] in ("Reservation", "SavingsPlan"):
+            sums[one["pricing"]] = sums.get(one["pricing"], 0) + Decimal(one["amount"])
+    return any(abs(amount) < 1 for amount in sums.values())
 
 
 # --- One subscription -------------------------------------------------------------------------
@@ -1434,7 +1471,9 @@ def read_subscription(azure, saved, saved_sizes, key, name, subscription, now):
     check_limits(data, LIMITS)
 
     # The costs first. They take little time and matter most.
-    found = part("cost", saved.read, "cost", read_cost, azure, subscription, now)
+    # Those of the first days of a month are not used later, when they are final.
+    step = "cost, not final" if now.day <= LAST_DAY_OF_CHANGES else "cost"
+    found = part("cost", saved.read, step, read_cost, azure, subscription, now)
     status = found["status"] if found else "error"
     if status == "available":
         cost = part("cost", cost_lists, found, ids, now) or without_cost("error")
@@ -1442,6 +1481,8 @@ def read_subscription(azure, saved, saved_sizes, key, name, subscription, now):
         cost = without_cost(status)
     if status == "denied":
         unread.add("cost")
+        saved.failed = True
+        del saved.steps[step]  # the next run asks again
         say(f"  You may not see the costs ({found['reason']})")
     elif status == "no_data":
         say("  Azure has no costs for last month")
@@ -1544,36 +1585,124 @@ def fingerprint(*texts):
     return hashlib.sha256(":".join(["migrateiq", *texts]).lower().encode()).hexdigest()
 
 
+def expiry(started):
+    """How long saved data can be used: a day, but the costs are those of the month before."""
+    next_month = (started.replace(day=1) + timedelta(days=32)).replace(day=1)
+    return min(
+        started + timedelta(hours=CACHE_HOURS),
+        next_month.replace(hour=0, minute=0, second=0),
+    )
+
+
+class Cache:
+    """The private folder for what was read, so that a run that was cut off can continue."""
+
+    def __init__(self, folder, account, now):
+        self._folder = folder
+        self._account = account
+        self._started = now  # of the first run that saved something here
+        self._used = set()
+        self._usable = False  # this folder, for this account
+        self._full = False  # no more is saved after a failure
+        try:
+            new = self._make()
+            found = os.lstat(folder)
+            private = stat.S_ISDIR(found.st_mode) and not found.st_mode & 0o077
+            if not account or not private or found.st_uid != os.getuid():
+                if new:
+                    os.rmdir(folder)
+                why = "cannot be private here" if account else "cannot be tied to your account"
+                say(f"The folder {os.path.basename(folder)} {why}, so nothing is kept in")
+                say("between. If the run is cut off, it starts from the beginning.")
+                return
+            self._usable = True
+            started = self._read_start(now)
+            if started:
+                self._started = started
+                return
+            shutil.rmtree(folder)  # too old, or of another version
+            self._make()
+        except OSError:
+            raise Stop(
+                "The collector cannot write in this folder. Run it in your own folder: cd ~"
+            ) from None
+        self._write("start.json", {"version": VERSION, "started_at": time_text(now)})
+
+    def _make(self):
+        try:
+            os.mkdir(self._folder, 0o700)
+        except FileExistsError:
+            return False
+        return True
+
+    def _read(self, name):
+        try:
+            with open(os.path.join(self._folder, name), encoding="utf-8") as file:
+                found = json.load(file)
+        except (OSError, ValueError):
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def _read_start(self, now):
+        found = self._read("start.json")
+        started = read_time(found.get("started_at"))
+        usable = started and found.get("version") == VERSION and started <= now < expiry(started)
+        return started if usable else None
+
+    def _write(self, name, value):
+        try:
+            write_private(os.path.join(self._folder, name), encoded(value))
+        except OSError:
+            self._full = True
+            say("  What was read cannot be kept for a later run. Is the disk full?")
+
+    def open(self, what):
+        """The steps that were saved for one subscription, by this account."""
+        name = fingerprint(self._account, what)[:32] + ".json"
+        self._used.add(name)
+        return Saved(self, name, self._read(name) if self._usable else {})
+
+    def save(self, name, value):
+        if self._usable and not self._full:
+            self._write(name, value)
+
+    def advice(self):
+        if not self._usable:
+            return "What was read is not kept. The same command starts from the beginning."
+        if self._full:
+            return "Not everything that was read is kept. The same command reads the rest again."
+        until = expiry(self._started).strftime("%Y-%m-%d %H:%M UTC")
+        return (
+            f"What was read is kept until {until}. The same command does not read it again.\n"
+            "If you get more rights to see resources, first delete the folder\n"
+            f"{os.path.basename(self._folder)}, because the lists from before are kept in it."
+        )
+
+    def remove(self):
+        """Deletes what this run used, and the folder if nothing of another run is left."""
+        if not self._usable:
+            return
+        with contextlib.suppress(OSError):
+            for name in self._used & set(os.listdir(self._folder)):
+                os.unlink(os.path.join(self._folder, name))
+            others = [name for name in os.listdir(self._folder) if name.endswith(".json")]
+            if others in ([], ["start.json"]):
+                shutil.rmtree(self._folder)
+
+
 class Saved:
-    """The finished steps of one subscription, so that a run that was cut off can continue.
+    """The finished steps of one subscription.
 
     A step is one list, the costs, or the metrics of one server. They are kept as Azure gave them,
     IDs included, in a file that only this user can open.
     """
 
-    def __init__(self, path, owner, now):
-        self._path = path  # None: keep nothing
-        self._owner = owner
-        self._at = now
-        self.steps = {}
+    def __init__(self, cache, name, found):
+        self._cache = cache
+        self._name = name
+        self.steps = dict(found.get("steps") or {})
+        self.missed = set(found.get("missed") or [])  # IDs of servers without an answer
         self.failed = False
-        if path:
-            self._load(now)
-
-    def _load(self, now):
-        try:
-            with open(self._path, encoding="utf-8") as file:
-                saved = json.load(file)
-            at = read_time(saved["saved_at"])
-            same = (saved["owner"], saved["version"]) == (self._owner, VERSION)
-            # The costs are those of the month before the one in which they were read.
-            same_month = (at.year, at.month) == (now.year, now.month)
-            fresh = timedelta(0) <= now - at < timedelta(hours=CACHE_HOURS)
-            if same and same_month and fresh:
-                self.steps = dict(saved["steps"])
-                self._at = at
-        except (AttributeError, OSError, ValueError, KeyError, TypeError):
-            return
 
     def read(self, step, read, *args):
         """What `read` gives, or what it gave in an earlier run."""
@@ -1582,60 +1711,10 @@ class Saved:
         return self.steps[step]
 
     def save(self):
-        if not self._path:
-            return
-        value = {
-            "owner": self._owner,
-            "version": VERSION,
-            "saved_at": time_text(self._at),
-            "steps": dict(self.steps),  # a copy, because other threads can still add to it
-        }
-        try:
-            write_private(self._path, encoded(value))
-        except OSError:
-            self._path = None
-            say("  What was read cannot be kept for a later run. Is the disk full?")
-
-
-class Cache:
-    """The private folder for what was read."""
-
-    def __init__(self, folder, tenant, now):
-        self._folder = None
-        self._tenant = tenant
-        self._now = now
-        new = True
-        try:
-            os.mkdir(folder, 0o700)
-        except FileExistsError:
-            new = False
-        except OSError:
-            raise Stop(
-                "The collector cannot write in this folder. Run it in your own folder: cd ~"
-            ) from None
-        found = os.lstat(folder)
-        private = stat.S_ISDIR(found.st_mode) and not found.st_mode & 0o077
-        if private and found.st_uid == os.getuid():
-            self._folder = folder
-            return
-        say(f"The folder {os.path.basename(folder)} cannot be private here, so nothing is kept in")
-        say("between. If the run is cut off, it starts from the beginning.")
-        if new:
-            os.rmdir(folder)
-
-    def open(self, what):
-        path = self._folder and os.path.join(self._folder, fingerprint(what)[:32] + ".json")
-        return Saved(path, fingerprint(self._tenant, what), self._now)
-
-    def advice(self):
-        if self._folder:
-            return "What was read is kept for 24 hours. The same command does not read it again."
-        return "What was read is not kept. The same command starts from the beginning."
-
-    def remove(self):
-        if self._folder:
-            shutil.rmtree(self._folder, ignore_errors=True)
-            self._folder = None
+        # Copies, because other threads can still add to them.
+        self._cache.save(
+            self._name, {"steps": self.steps.copy(), "missed": sorted(self.missed.copy())}
+        )
 
 
 # --- Main -------------------------------------------------------------------------------------
@@ -1740,6 +1819,12 @@ def summary(inventory):
         [one for one in machines if one["vcpus"] is None],
         f"{len(machines)} servers and scale sets",
     )
+    sized = [one for one in inventory["databases"] if one["kind"] in ("postgresql", "mysql")]
+    missing(
+        "Without vCPU of their size",
+        [one for one in sized if one["capacity"] is None],
+        f"{len(sized)} PostgreSQL and MySQL servers",
+    )
     missing(
         "Without the size of their blobs",
         [one for one in accounts if one["blobs"] is None],
@@ -1804,7 +1889,7 @@ def collect(azure, cache, named, label, path, now):
     if complete:
         cache.remove()
     else:
-        say("Something could not be read. To try only that again, run the same command.")
+        say("Something could not be read. To try again, run the same command.")
         say(cache.advice())
     say()
     say(f"Written: {path}")
@@ -1831,7 +1916,7 @@ def main(argv=None):
         check_cloud()
         azure = Azure()
         named = prepare(azure, arguments.subscription, not arguments.yes, now)
-        cache = Cache(os.path.join(folder, CACHE_FOLDER), azure.tenant, now)
+        cache = Cache(os.path.join(folder, CACHE_FOLDER), azure.account, now)
         collect(azure, cache, named, arguments.label, os.path.join(folder, OUTPUT), now)
         return 0
     except Stop as stop:

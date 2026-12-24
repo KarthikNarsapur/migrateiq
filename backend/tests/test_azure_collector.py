@@ -8,7 +8,9 @@ collector's queries on full resources, secrets included, so a wrong or too wide 
 from __future__ import annotations
 
 import ast
+import base64
 import importlib.util
+import io
 import json
 import re
 import ssl
@@ -37,6 +39,7 @@ PROD = "5b000000-0000-4000-8000-000000000001"
 TEST = "5b000000-0000-4000-8000-000000000002"
 OTHER_GUID = "0ddba110-1111-4222-8333-444455556666"
 TOKEN = "fake.token-SECRET_"
+ACCOUNT = "acc00000-0000-4000-8000-00000000000b"
 IP = "203.0.113.7"
 SECRET_TEXT = f"The client 'alice@example.com' has no access to {PROD}. {TOKEN}0"
 NOW = datetime(2026, 3, 15, 10, 7, 30, tzinfo=UTC)
@@ -353,6 +356,8 @@ class World:
         self.requests: list[SimpleNamespace] = []
         self.programs: list[list[str]] = []
         self.token_life = 3600.0
+        self.claims: Any = {"oid": ACCOUNT, "tid": TENANT}
+        self.tenant = TENANT
         self.rules: list[Rule] = []  # the first that gives an answer wins
         self.subscriptions = [
             {"subscriptionId": TEST, "displayName": "Test", "state": "Enabled"},
@@ -377,11 +382,12 @@ class World:
     def program(self, command: list[str], **options: Any) -> Any:
         assert not options.get("shell")
         assert options["timeout"] == 120
+        claims = base64.urlsafe_b64encode(json.dumps(self.claims).encode()).decode().rstrip("=")
         answer = {
-            "accessToken": f"{TOKEN}{len(self.programs)}",
+            "accessToken": f"fake.{claims}.SECRET_{len(self.programs)}",
             "expires_on": int(self.time() + self.token_life),
             "subscription": PROD,
-            "tenant": TENANT,
+            "tenant": self.tenant,
             "tokenType": "Bearer",
         }
         self.programs.append(command)
@@ -393,8 +399,8 @@ class World:
         with self.lock:
             parts = urlsplit(target)
             assert target.startswith("/")
-            assert headers["Authorization"].startswith(f"Bearer {TOKEN}")
-            assert TOKEN not in target + str(body)
+            assert headers["Authorization"].startswith("Bearer fake.")
+            assert "SECRET" not in target + str(body)
             seen = SimpleNamespace(
                 method=method,
                 path=unquote(parts.path),
@@ -555,9 +561,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
             status, headers, content = answer if isinstance(answer, tuple) else (200, {}, answer)
             if not isinstance(content, bytes):
                 content = json.dumps(content, default=plain).encode()
-            return SimpleNamespace(
-                status=status, headers=headers, read=lambda limit: content[:limit]
-            )
+            return SimpleNamespace(status=status, headers=headers, read=io.BytesIO(content).read)
 
         def close(self) -> None:
             pass
@@ -1175,7 +1179,7 @@ def test_there_is_no_other_way_out() -> None:
         elif isinstance(node, ast.ImportFrom):
             imports.add(node.module)
     assert imports == {
-        "__future__", "argparse", "configparser", "contextlib", "datetime",
+        "__future__", "argparse", "base64", "configparser", "contextlib", "datetime",
         "decimal", "hashlib", "http.client", "json", "os", "re", "shutil", "ssl", "stat",
         "subprocess", "sys", "tempfile", "threading", "time", "unicodedata", "urllib.parse",
     }  # fmt: skip
@@ -1210,7 +1214,7 @@ def test_there_is_no_other_way_out() -> None:
 
 
 def test_files_are_written_only_by_the_helper() -> None:
-    for name in ("os.fdopen", "tempfile.mkstemp", "os.replace", "os.unlink"):
+    for name in ("os.fdopen", "tempfile.mkstemp", "os.replace"):
         (writer,) = [node for node in ast.walk(TREE) if ast.unparse(node) == name]
         assert writer in inside("write_private")
     opened = [
@@ -1221,7 +1225,7 @@ def test_files_are_written_only_by_the_helper() -> None:
     assert opened == [
         "cache.open('sizes')",
         "cache.open(subscription)",
-        "open(self._path, encoding='utf-8')",
+        "open(os.path.join(self._folder, name), encoding='utf-8')",
     ]
 
 
@@ -1262,11 +1266,11 @@ def test_nothing_private_reaches_the_file_the_cache_or_the_screen(
     monkeypatch.setattr(collect, "write_private", write)
     assert world.run() == 0
     file = written.pop(str(world.output))
-    assert len(written) == 3  # two subscriptions and the sizes
+    assert len(written) == 4  # two subscriptions, the sizes and the time of the start
     shown = capsys.readouterr()
     assert "SECRET" in str(ESTATE)  # it was there to be read
     for text in (file, shown.out, shown.err, *written.values()):
-        for secret in ("SECRET", TOKEN, TENANT, IP, "alice", "password"):
+        for secret in ("SECRET", TOKEN, "fake.", ACCOUNT, TENANT, IP, "alice", "password"):
             assert secret.lower() not in text.lower(), secret
     # Only the private cache, which is never uploaded, has Azure's IDs.
     for text in (file, shown.out, shown.err):
@@ -1442,6 +1446,7 @@ def busy(kind: str, times: int, *answer: Any) -> Rule:
     [
         (429, {"Retry-After": "17"}, 17),
         (429, {"x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "40"}, 40),
+        (429, {"Retry-After": "3", "x-ms-a-retry-after": "40", "x-ms-b-retry-after": "9"}, 40),
         (429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, 2),
         *((status, {}, 2) for status in (408, 500, 502, 503, 504, 529)),
     ],
@@ -1486,6 +1491,13 @@ def test_when_the_cost_requests_are_used_up_it_continues_later(world: World, cap
     assert world.run() == 0
     assert world.sent("query", subscription=PROD) == []
     assert [one["unread"] for one in world.data["subscriptions"]] == [[], []]
+
+
+def test_costs_with_another_error_do_not_end_the_run(world: World) -> None:
+    world.rules.append(busy("query", -1, 503, {"Retry-After": "3000"}, b""))
+    assert world.run("--subscription", "Production") == 0
+    assert world.about()["unread"] == ["cost"]
+    assert world.about()["cost"]["status"] == "error"
 
 
 def test_a_service_that_stays_busy_is_given_up(world: World) -> None:
@@ -1540,6 +1552,24 @@ def test_an_answer_that_is_too_large_is_not_used(world: World, monkeypatch) -> N
     assert len(world.sent("skus")) == 1
 
 
+def test_an_answer_is_read_in_pieces(monkeypatch) -> None:
+    """On Python 3.9, read(limit) takes the memory for the whole limit, in each thread."""
+    asked: list[int] = []
+    content = io.BytesIO(b"x" * 200_000)
+
+    def read(limit: int) -> bytes:
+        asked.append(limit)
+        return content.read(limit)
+
+    answer = SimpleNamespace(status=200, headers={}, read=read)
+    connection = SimpleNamespace(
+        request=lambda *_, **__: None, getresponse=lambda: answer, close=lambda: None
+    )
+    monkeypatch.setattr(collect.http.client, "HTTPSConnection", lambda *_, **__: connection)
+    assert collect.Azure()._exchange("GET", "/x", None, {})[2] == b"x" * 200_000
+    assert set(asked) == {64 * 1024}
+
+
 def most_in(requests: list[SimpleNamespace], seconds: float) -> int:
     times = sorted(one.at for one in requests)
     return max(sum(start <= at < start + seconds for at in times) for start in times)
@@ -1570,9 +1600,45 @@ def test_the_pace_holds_with_many_threads(world: World) -> None:
     assert moments[-1] <= 5
 
 
+def in_threads(count: int, work: Callable[[], Any]) -> list[Any]:
+    """What `work` gives in each of `count` threads that start together."""
+    start = threading.Barrier(count, timeout=10)
+    found: list[Any] = []
+
+    def run() -> None:
+        start.wait()
+        found.append(work())
+
+    threads = [threading.Thread(target=run) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert len(found) == count
+    return found
+
+
+def test_two_threads_never_get_the_same_place(world: World) -> None:
+    class Limits:
+        def __iter__(self) -> Any:
+            yield 1, 1
+            # Time for the other threads, which would show if there were no lock.
+            threading.Event().wait(0.002)
+            yield 1000, 1
+
+    assert sorted(in_threads(16, collect.Pace(Limits()).reserve)) == list(range(16))
+
+
+def test_the_pace_of_the_costs() -> None:
+    """Under Microsoft's limits: 12 in 10 seconds, 60 a minute, 600 an hour."""
+    assert collect.COST_PACE == ((10, 10), (50, 60), (500, 3600))
+    assert collect.RESOURCE_PACE == ((12, 5),)
+    assert collect.OTHER_PACE == ((20, 1),)
+
+
 def test_sixteen_servers_are_read_at_a_time(world: World) -> None:
     together = threading.Barrier(16, timeout=10)
-    saved = collect.Saved(None, "", NOW)
+    saved = collect.Saved(None, "", {})
     ids = [str(place) for place in range(16)]
     collect.for_each(collect.Azure(), saved, "servers", ids, lambda *_: together.wait(), NOW)
     assert saved.steps.keys() == set(ids)
@@ -1598,7 +1664,7 @@ def test_ctrl_c_does_not_wait_for_a_busy_azure(world: World, monkeypatch) -> Non
         raise KeyboardInterrupt
 
     monkeypatch.setattr(threading.Thread, "join", interrupted)
-    saved = collect.Saved(None, "", NOW)
+    saved = collect.Saved(None, "", {})
     with pytest.raises(KeyboardInterrupt):
         collect.for_each(azure, saved, "servers", ["a", "b"], read, NOW)
     monkeypatch.undo()
@@ -1641,6 +1707,23 @@ def test_a_refused_token_is_replaced_once(world: World) -> None:
     world.rules.append(lambda seen: refusal(401, "ExpiredToken") if seen.token[-1] == "0" else None)
     assert world.run() == 0
     assert [one["unread"] for one in world.data["subscriptions"]] == [[], []]
+    assert len(world.programs) == 2
+
+
+def test_many_threads_sign_in_once(world: World, monkeypatch) -> None:
+    azure = collect.Azure()
+    original = world.program
+
+    def slow(command: list[str], **options: Any) -> Any:
+        threading.Event().wait(0.02)
+        return original(command, **options)
+
+    monkeypatch.setattr(collect.subprocess, "run", slow)
+    (token,) = set(in_threads(16, azure._current_token))
+    assert len(world.programs) == 1
+    # All of them got a 401 for this token. The first replaces it, for all.
+    (new,) = set(in_threads(16, lambda: azure._current_token(token)))
+    assert new != token
     assert len(world.programs) == 2
 
 
@@ -1878,6 +1961,93 @@ def test_one_server_without_metrics_keeps_the_others(world: World) -> None:
     assert world.one("servers", "bad")["cpu"] is None
 
 
+def test_failures_count_only_in_a_row(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "THREADS", 1)
+    world.estates[TEST] = [vm(f"v{n:03}", subscription=TEST) for n in range(200)]
+    world.rules.append(lambda seen: refusal(400) if re.search("/v..[0-8]/", seen.path) else None)
+    assert world.run("--subscription", "Test") == 0
+    assert world.about("Test")["unread"] == ["usage"]
+    assert sum(one["cpu"] is not None for one in world.data["servers"]) == 20
+
+
+def test_a_repeat_starts_with_those_that_did_not_fail(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "THREADS", 1)
+    world.estates[TEST] = [vm(f"v{n:03}", subscription=TEST) for n in range(100)]
+    world.rules.append(lambda seen: refusal(400) if re.search("/v0[4-9]./", seen.path) else None)
+    assert world.run("--subscription", "Test") == 0
+    assert all(one["cpu"] is None for one in world.data["servers"])
+    assert world.run("--subscription", "Test") == 0
+    assert world.run("--subscription", "Test") == 0
+    assert world.run("--subscription", "Test") == 0
+    assert sum(one["cpu"] is not None for one in world.data["servers"]) == 40
+
+
+def test_deleted_servers_and_accounts_have_no_figures(world: World, capsys) -> None:
+    """More than MAX_FAILURES of them, as with autoscaling."""
+    world.estates[TEST] = [vm(f"v{n}", subscription=TEST) for n in range(60)]
+    storage = resource(STORAGE, "gone", {}, subscription=TEST, sku={"name": "Standard_LRS"})
+    world.estates[TEST].append(storage | {"kind": "StorageV2"})
+    world.rules.append(
+        lambda seen: (
+            refusal(404, "ResourceNotFound") if re.search("/(v[1-4].|gone)/", seen.path) else None
+        )
+    )
+    assert world.run("--subscription", "Test") == 0
+    assert world.about("Test")["unread"] == []
+    shown = capsys.readouterr().out
+    assert "Without CPU figures: 40 of 60 running servers" in shown
+    assert "Without the size of their blobs: 1 of 1 storage accounts" in shown
+    assert "without an answer" not in shown
+    assert not world.cache.exists()
+
+
+@pytest.mark.parametrize("threads", [1, 16])
+def test_no_thread_continues_after_a_stop(world: World, monkeypatch, threads: int) -> None:
+    monkeypatch.setattr(collect, "THREADS", threads)
+    tried: list[str] = []
+    stopped = threading.Event()
+
+    def read(_azure: Any, azure_id: str, _now: Any) -> dict[str, Any]:
+        tried.append(azure_id)
+        if azure_id == "499":  # the first
+            stopped.set()
+            raise collect.Stop("x")
+        assert stopped.wait(10)
+        threading.Event().wait(0.01)
+        return {}
+
+    ids = [str(place) for place in range(500)]
+    with pytest.raises(collect.Stop):
+        collect.for_each(collect.Azure(), collect.Saved(None, "", {}), "servers", ids, read, NOW)
+    for thread in threading.enumerate():
+        if "(work)" in thread.name:
+            thread.join(10)
+    assert len(tried) < 100
+
+
+def test_a_stop_does_not_wait_for_the_other_threads(world: World) -> None:
+    azure = collect.Azure()
+    begun, released = threading.Event(), threading.Event()
+    finished: list[str] = []
+
+    def read(_azure: Any, azure_id: str, _now: Any) -> dict[str, Any]:
+        if azure_id == "b":  # the first
+            assert begun.wait(10)
+            raise collect.Stop("x")
+        begun.set()
+        released.wait(5)
+        finished.append(azure_id)
+        return {}
+
+    try:
+        with pytest.raises(collect.Stop):
+            collect.for_each(azure, collect.Saved(None, "", {}), "x", ["a", "b"], read, NOW)
+        assert finished == []
+        assert azure.stopped.is_set()  # so that a thread that waits for a busy Azure ends
+    finally:
+        released.set()
+
+
 # --- Metrics ----------------------------------------------------------------------------------
 
 
@@ -2021,11 +2191,12 @@ def test_an_image_has_three_parts_or_is_not_named() -> None:
     assert name("a" * 100, "b" * 100, "c" * 100) is None
 
 
-def test_fewer_vcpus_set_by_the_customer_count(world: World) -> None:
-    profile = {"vmSize": "standard_d4S_v5", "vmSizeProperties": {"vCPUsAvailable": 2}}
+@pytest.mark.parametrize(("available", "vcpus"), [(2, 2), (4, 4), (64, 4)])
+def test_fewer_vcpus_set_by_the_customer_count(world: World, available: int, vcpus: int) -> None:
+    profile = {"vmSize": "standard_d4S_v5", "vmSizeProperties": {"vCPUsAvailable": available}}
     world.estates[TEST] = [vm("web", subscription=TEST, hardwareProfile=profile)]
     assert world.run("--subscription", "Test") == 0
-    assert world.one("servers", "web")["vcpus"] == 2
+    assert world.one("servers", "web")["vcpus"] == vcpus
 
 
 @pytest.mark.parametrize(
@@ -2121,6 +2292,7 @@ def test_what_has_no_figures_is_counted(world: World, capsys) -> None:
     shown = capsys.readouterr().out
     assert "Without CPU figures" not in shown
     assert "Without vCPU and memory of their size: 1 of 5 servers and scale sets" in shown
+    assert "Without vCPU of their size: 1 of 4 PostgreSQL and MySQL servers" in shown
     assert "Without the size of their blobs: 1 of 3 storage accounts" in shown
     world.rules.append(lambda seen: {"value": []} if seen.kind == "metrics" else None)
     world.estates[TEST] = [vm("a", subscription=TEST), vm("b", "stopped", subscription=TEST)]
@@ -2293,18 +2465,28 @@ def test_the_usd_must_add_up_as_well(world: World, usd: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("pricing", "amount", "low"),
+    ("charges", "low"),
     [
-        ("Reservation", "0", True),
-        ("SavingsPlan", "0.99", True),
-        ("Reservation", "1", False),
-        ("OnDemand", "0", False),
+        ([("Reservation", "Usage", "0")], True),
+        ([("SavingsPlan", "Usage", "0.99")], True),
+        ([("Reservation", "Usage", "1")], False),
+        ([("OnDemand", "Usage", "0")], False),
+        # A reservation that is fully used.
+        ([("Reservation", "Usage", "900"), ("Reservation", "UnusedReservation", "0.0001")], False),
+        ([("Reservation", "Usage", "0.6"), ("Reservation", "UnusedReservation", "0.6")], False),
+        ([("Reservation", "Usage", "0.4"), ("Reservation", "UnusedReservation", "0.4")], True),
+        ([("Reservation", "Usage", "900"), ("SavingsPlan", "Usage", "0")], True),
+        ([("Reservation", "Refund", "-500")], False),
+        ([("Reservation", "Usage", "5"), ("Reservation", "Refund", "-5")], True),
     ],
 )
 def test_commitments_without_cost_are_named(
-    world: World, capsys, pricing: str, amount: str, low: bool
+    world: World, capsys, charges: list[tuple[str, str, str]], low: bool
 ) -> None:
-    world.costs[PROD] = [cost("", "30"), cost("", amount, PricingModel=pricing)]
+    world.costs[PROD] = [cost("", "30")] + [
+        cost("", amount, PricingModel=pricing, ChargeType=charge)
+        for pricing, charge, amount in charges
+    ]
     assert world.run() == 0
     assert ("costs of Production are too low" in capsys.readouterr().out) is low
     found = azure_inventory.parse_azure_inventory(world.output.read_bytes())
@@ -2402,6 +2584,19 @@ def test_cost_problems(world: World, capsys, answer: Any, status: str) -> None:
     assert "alice" not in capsys.readouterr().out
 
 
+def test_nothing_on_a_later_page_of_the_costs_is_an_error(world: World) -> None:
+    def edit(seen: Any, found: dict[str, Any]) -> Any:
+        if seen.query.get("$skiptoken"):
+            return 204, {}, b""
+        found["nextLink"] = f"{HOST}{seen.path}?api-version=2026-06-01&$skiptoken=x"
+        return None
+
+    change_costs(world, edit)
+    assert world.run() == 0
+    assert world.about()["cost"]["status"] == "error"
+    assert world.about()["unread"] == ["cost"]
+
+
 @pytest.mark.parametrize("amount", [None, "x", True, 10**13])
 def test_an_amount_that_is_no_amount_is_an_error(world: World, amount: Any) -> None:
     def edit(_: Any, found: dict[str, Any]) -> None:
@@ -2450,12 +2645,13 @@ def interrupt(world: World) -> None:
 
 def cached(world: World) -> Path:
     """The file for Production."""
-    return world.cache / f"{collect.fingerprint(PROD)[:32]}.json"
+    name = collect.fingerprint(f"{TENANT} {ACCOUNT}", PROD)[:32]
+    return world.cache / f"{name}.json"
 
 
 def test_a_run_that_was_cut_off_continues(world: World, capsys) -> None:
     interrupt(world)
-    assert "Stopped.\nWhat was read is kept for 24 hours." in capsys.readouterr().out
+    assert "Stopped.\nWhat was read is kept until 2026-03-16 10:07 UTC." in capsys.readouterr().out
     assert not world.output.exists()
     assert stat.S_IMODE(world.cache.stat().st_mode) == 0o700
     assert stat.S_IMODE(cached(world).stat().st_mode) == 0o600
@@ -2495,7 +2691,7 @@ def test_only_what_is_missing_is_read_again(
     world.rules.append(rule)
     assert world.run() == 0
     assert world.about()["unread"] == [part]
-    assert "To try only that again, run the same command" in capsys.readouterr().out
+    assert "To try again, run the same command" in capsys.readouterr().out
     assert world.cache.exists()
 
     world.rules.remove(rule)
@@ -2519,13 +2715,34 @@ def test_costs_that_failed_are_read_again_and_nothing_else(world: World) -> None
     assert {one.kind for one in world.requests} == {"subscriptions", "query"}
 
 
-def test_denied_costs_are_not_asked_for_again(world: World) -> None:
-    world.rules.append(denied("query", PROD))
-    interrupt(world)
+def test_denied_costs_are_asked_for_again_and_nothing_else(world: World, capsys) -> None:
+    rule = denied("query", PROD)
+    world.rules.append(rule)
     assert world.run() == 0
-    assert world.sent("query", subscription=PROD) == []
     assert world.about()["cost"]["status"] == "denied"
+    shown = capsys.readouterr().out
+    assert "To try again, run the same command.\nWhat was read is kept until" in shown
+    assert "If you get more rights to see resources, first delete the folder" in shown
+
+    world.rules.remove(rule)
+    world.requests.clear()
+    assert world.run() == 0
+    assert world.about()["cost"]["status"] == "available"
+    assert {one.kind for one in world.requests} == {"subscriptions", "query"}
     assert not world.cache.exists()
+
+
+@pytest.mark.parametrize(("first", "second", "again"), [(1, 2, 0), (4, 5, 0), (5, 6, 3), (6, 7, 0)])
+def test_costs_that_were_not_final_are_read_again(
+    world: World, first: int, second: int, again: int
+) -> None:
+    world.now = NOW.replace(day=first)
+    interrupt(world)
+    world.now = NOW.replace(day=second) - timedelta(hours=1)
+    assert world.run() == 0
+    assert len(world.sent("query", subscription=PROD)) == again
+    assert world.sent("resources", subscription=PROD) == []
+    assert world.sent("metrics", subscription=PROD) == []
 
 
 def test_metrics_that_were_read_are_kept(world: World) -> None:
@@ -2552,37 +2769,84 @@ def test_costs_are_read_before_metrics(world: World) -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"owner": "someone else"},
         {"version": "0.9.0"},
-        {"saved_at": collect.time_text(NOW - timedelta(hours=25))},
-        {"saved_at": collect.time_text(NOW + timedelta(hours=1))},
-        {"saved_at": None},
-        {"steps": 5},
-        {"steps": None},
+        {"started_at": collect.time_text(NOW - timedelta(hours=25))},
+        {"started_at": collect.time_text(NOW + timedelta(hours=1))},
+        {"started_at": None},
         None,
     ],
 )
-def test_other_cached_subscriptions_are_read_again(world: World, change: Any) -> None:
+def test_data_that_is_too_old_or_not_known_is_deleted(world: World, change: Any) -> None:
     interrupt(world)
-    saved = json.loads(cached(world).read_text())
-    cached(world).write_text("{broken" if change is None else json.dumps(saved | change))
+    start = world.cache / "start.json"
+    saved = json.loads(start.read_text())
+    start.write_text("{broken" if change is None else json.dumps(saved | change))
+    kept = cached(world)
+    assert kept.exists()
+    # Even when the new run reads another subscription, and is cut off.
+    world.rules.append(denied("query", TEST))
+    assert world.run("--subscription", "Test") == 0
+    assert world.cache.exists()
+    assert not kept.exists()
+
+
+def test_a_damaged_file_is_read_again(world: World) -> None:
+    interrupt(world)
+    cached(world).write_text("{broken")
     assert world.run() == 0
     assert world.sent("query", subscription=PROD)
     assert world.data
 
 
-def test_the_cache_of_another_tenant_is_not_used(world: World, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("tenant", "claims"), [(OTHER_GUID, {"oid": ACCOUNT}), (TENANT, {"oid": OTHER_GUID})]
+)
+def test_the_data_of_another_account_is_neither_used_nor_deleted(
+    world: World, tenant: str, claims: dict[str, str]
+) -> None:
     interrupt(world)
-    original = world.program
-
-    def program(command: list[str], **options: Any) -> Any:
-        done = original(command, **options)
-        done.stdout = done.stdout.replace(TENANT.encode(), OTHER_GUID.encode())
-        return done
-
-    monkeypatch.setattr(collect.subprocess, "run", program)
+    kept = cached(world).read_bytes()
+    world.tenant, world.claims = tenant, claims
     assert world.run() == 0
     assert world.sent("query", subscription=PROD)
+    assert cached(world).read_bytes() == kept
+
+    world.tenant, world.claims = TENANT, {"oid": ACCOUNT}
+    world.requests.clear()
+    assert world.run() == 0
+    assert world.sent("query", subscription=PROD) == []
+    assert not world.cache.exists()
+
+
+@pytest.mark.parametrize("claims", [{}, [], "x", {"oid": 5}, {"oid": ""}, {"oid": None}])
+def test_without_a_known_account_nothing_is_kept(world: World, capsys, claims: Any) -> None:
+    world.claims = claims
+    interrupt(world)
+    shown = capsys.readouterr().out
+    assert "cannot be tied to your account" in shown
+    assert "The same command starts from the beginning" in shown
+    assert not world.cache.exists()
+    assert world.run() == 0
+
+
+@pytest.mark.parametrize("token", ["", "opaque", "a.b", "a.%%%.c", "a.\u00e9.c", "a.gICA.c"])
+def test_a_token_that_cannot_be_read_names_no_account(token: str) -> None:
+    assert collect.account_of(token) == ""
+
+
+def test_a_finished_run_deletes_only_what_it_used(world: World) -> None:
+    rule = denied("metrics", PROD)
+    world.rules.append(rule)
+    assert world.run("--subscription", "Production") == 0
+    assert world.run("--subscription", "Test") == 0
+    assert cached(world).exists()
+    # Left by a run that was killed while it was writing.
+    (world.cache / "tmpabc").write_text("x")
+    world.rules.remove(rule)
+    world.requests.clear()
+    assert world.run("--subscription", "Production") == 0
+    assert world.sent("query") == []
+    assert not world.cache.exists()
 
 
 def test_a_cached_subscription_can_get_another_key(world: World) -> None:
@@ -2604,15 +2868,18 @@ def test_a_cached_subscription_can_get_another_key(world: World) -> None:
 def test_how_long_the_cache_is_used(
     world: World, first: datetime, still_used: timedelta, too_late: timedelta
 ) -> None:
-    path = str(world.folder / "saved")
-    saved = collect.Saved(path, "me", first)
+    folder = str(world.folder / "kept")
+    saved = collect.Cache(folder, "me", first).open("x")
     saved.steps["cost"] = 1
     saved.save()
     # The age is counted from the first run, also when a later one added to it.
-    later = collect.Saved(path, "me", first + still_used)
+    cache = collect.Cache(folder, "me", first + still_used)
+    later = cache.open("x")
     assert later.steps == {"cost": 1}
     later.save()
-    assert collect.Saved(path, "me", first + too_late).steps == {}
+    assert f"kept until {first + too_late:%Y-%m-%d %H:%M} UTC" in cache.advice()
+    assert collect.Cache(folder, "me", first + too_late).open("x").steps == {}
+    assert [one.name for one in Path(folder).iterdir()] == ["start.json"]
 
 
 def test_it_saves_on_the_way(world: World, monkeypatch) -> None:
@@ -2654,7 +2921,7 @@ def without_cache(world: World, capsys) -> None:
     assert world.run() == 0
     shown = capsys.readouterr().out
     assert "cannot be private here" in shown
-    assert "is kept for 24 hours" not in shown
+    assert "is kept until" not in shown
     assert world.data
 
 
@@ -2707,18 +2974,30 @@ def test_a_folder_that_cannot_be_written_is_said_at_the_start(
     assert [one.kind for one in world.requests] == ["subscriptions"]
 
 
-def test_a_full_disk_does_not_stop_the_run(world: World, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("works", [0, 2])
+def test_a_full_disk_does_not_stop_the_run(world: World, monkeypatch, capsys, works: int) -> None:
     original = collect.write_private
+    tried: list[str] = []
 
     def write(path: str, data: bytes) -> None:
         if collect.CACHE_FOLDER in path:
-            raise OSError(28, SECRET_TEXT)
+            tried.append(path)
+            if len(tried) > works:
+                raise OSError(28, SECRET_TEXT)
         original(path, data)
 
     monkeypatch.setattr(collect, "write_private", write)
     assert world.run() == 0
-    assert "cannot be kept" in capsys.readouterr().out
+    assert capsys.readouterr().out.count("cannot be kept") == 1
+    assert len(tried) == works + 1
     assert world.data
+    assert not world.cache.exists()
+
+    tried.clear()
+    interrupt(world)
+    shown = capsys.readouterr().out
+    assert "Not everything that was read is kept" in shown
+    assert "is kept until" not in shown
 
 
 # --- Limits of the file -----------------------------------------------------------------------
