@@ -23,7 +23,7 @@ const NO_PRICES = "We have no current AWS prices for these Regions, so we show n
 
 export const SAVINGS_UNAVAILABLE: Words = {
   prices_unavailable: `${NO_PRICES} ${NEW_UPLOAD}`,
-  no_resources: "The file has no server, disk, database or bucket in a known Region.",
+  no_resources: "The file has none of the resources that we analyse in a known Region.",
   calculation_failed: `Something went wrong on our side. ${NEW_UPLOAD}`,
   result_too_large: "This account has more suggestions than the result can hold.",
   older_result: "This assessment was made before MigrateIQ could suggest savings. Run the script and upload its new file to get them.",
@@ -31,7 +31,7 @@ export const SAVINGS_UNAVAILABLE: Words = {
 
 export const MOVE_UNAVAILABLE: Words = {
   prices_unavailable: `${NO_PRICES} ${NEW_UPLOAD}`,
-  nothing_to_move: "The Regions that move have no server, disk, database or bucket to move.",
+  nothing_to_move: "The Regions that move have none of the resources that we compare.",
   calculation_failed: `Something went wrong on our side. ${NEW_UPLOAD}`,
   result_too_large: "This account has more to compare than the result can hold.",
   stored_move_not_valid: `We can no longer use the move you chose, for example because its Region is not offered any more. ${NEW_UPLOAD}`,
@@ -47,6 +47,12 @@ export const KIND: Words = {
   s3_infrequent_access: "Cheaper S3 storage class",
   savings_plan: "Savings Plan",
   reserved_database: "Reserved database",
+  load_balancer_without_traffic: "Load balancer without traffic",
+  nat_gateway_without_traffic: "NAT gateway without traffic",
+  unattached_address: "Elastic IP address that nothing uses",
+  address_of_a_stopped_server: "Elastic IP address of a stopped server",
+  snapshots_of_deleted_disks: "Old snapshots of deleted disks",
+  efs_infrequent_access: "Cheaper EFS storage class",
 };
 export const OTHER_KIND = "Other change";
 
@@ -66,6 +72,12 @@ export const KIND_REASON: Words = {
     "Only for data that is read less than once a month. We do not know how often yours is read. Reading it and moving it cost extra.",
   savings_plan: `Servers cost less when you commit to an amount per hour. ${COVERS} ${WHOLE_TERM}`,
   reserved_database: `Databases that always run cost less when you reserve them. ${COVERS} ${WHOLE_TERM}`,
+  load_balancer_without_traffic: "It had no traffic for 14 days. Check that nobody needs it, then delete it. The saving is its hourly price only.",
+  nat_gateway_without_traffic: "It had no traffic for 14 days. Check that nobody needs it, then delete it. The saving is its hourly price only.",
+  unattached_address: "It is attached to nothing, but it costs money every hour. Release it if nobody needs it. You cannot count on getting the same address back.",
+  address_of_a_stopped_server: "The server is stopped, but its address still costs money. Release it if nobody needs it. You cannot count on getting the same address back.",
+  snapshots_of_deleted_disks: "They are older than 90 days and their disks are gone. They can be the only copy of that data, so check each one before you delete it.",
+  efs_infrequent_access: "Only for files that are rarely read. We do not know how often yours are read. Reading and moving them costs extra.",
 };
 /** Added for a database that gets another class. */
 export const CHECK_ENGINE = "Check that your database version supports the new class.";
@@ -86,6 +98,10 @@ export const SUGGESTION_NOTE: Words = {
     "Another commitment may pay for only a part of a server. The rest may use this plan first, and we do not know what it costs.",
   at_list_price_because_the_bill_has_no_full_month:
     "The bill does not have a full month of this, so today and after are AWS list prices.",
+  its_public_addresses_are_freed_too: "Its public IP addresses are freed too. That saving is not in this figure.",
+  at_most: "This is the most that it can save. The real saving can be much smaller.",
+  aws_only_estimates_its_traffic: "AWS only estimates the traffic of this kind, so it can still be in use.",
+  at_list_price_because_the_bill_has_an_unexpected_price: "The price in your bill is not what we expect, so today and after are AWS list prices.",
 };
 
 export const CONFIDENCE: Words = { high: "High", medium: "Medium", low: "Low" };
@@ -109,6 +125,18 @@ export const RESOURCE: Readonly<Record<string, readonly [string, string]>> = {
   disk: ["disk", "disks"],
   database: ["database", "databases"],
   bucket: ["bucket", "buckets"],
+  load_balancer: ["load balancer", "load balancers"],
+  nat_gateway: ["NAT gateway", "NAT gateways"],
+  address: ["Elastic IP address", "Elastic IP addresses"],
+  snapshots_of_a_region: ["Region with snapshots", "Regions with snapshots"],
+  // The bill has these by kind of cost, not one by one.
+  load_balancers: ["kind of load balancer cost", "kinds of load balancer cost"],
+  nat_gateways: ["kind of NAT gateway cost", "kinds of NAT gateway cost"],
+  addresses: ["kind of IP address cost", "kinds of IP address cost"],
+  snapshots: ["kind of snapshot cost", "kinds of snapshot cost"],
+  file_systems: ["kind of file system cost", "kinds of file system cost"],
+  data_transfer: ["kind of data transfer cost", "kinds of data transfer cost"],
+  file_system: ["file system", "file systems"],
   database_class: ["group of databases of one class", "groups of databases of one class"],
   servers: ["server", "servers"],
   disks: ["disk", "disks"],
@@ -124,6 +152,7 @@ export const SKIPPED: Words = {
   scheduled_or_capacity_block: "It runs in reserved time slots, which we do not compare.",
   dedicated_hardware: "It runs on dedicated hardware, which we do not compare.",
   special_hardware: "It has special hardware, such as local disks or a GPU, which we do not compare.",
+  not_enough_traffic_history: "It is too new, or there is too little traffic data, to say whether it is used.",
   not_enough_cpu_history: "There is less than one week of CPU data. A newer type can still be suggested.",
   hours_it_ran_last_month_not_known:
     "We do not know how long it ran in the month. Its changes are only under the options, not in the total.",
@@ -134,7 +163,11 @@ export const SKIPPED: Words = {
 
 export const UNMATCHED: Words = {
   other_service: "Services that we do not analyse",
-  unknown_usage: "Usage that we do not analyse, such as snapshots and requests",
+  unknown_usage: "Usage that we do not analyse, such as requests",
+  checked_only_for_what_is_not_used: "Load balancers, NAT gateways, public IP addresses, snapshots and EFS: we only look for a few savings, such as what seems unused",
+  data_transfer_to_the_internet: "Data transfer to the internet",
+  data_transfer_to_other_regions: "Data transfer to other Regions",
+  data_transfer_between_zones: "Data transfer between zones",
   commitment_fee: "The unused part of your commitments",
   no_resource: "Things that were deleted, stopped or restarted, or that could not be read",
   cannot_split: "Costs that we cannot divide between your resources",
@@ -165,6 +198,12 @@ export const SERVICE: Words = {
   disks: "Disks (EBS)",
   databases: "Databases (RDS and Aurora)",
   buckets: "Buckets (S3)",
+  load_balancers: "Load balancers",
+  nat_gateways: "NAT gateways",
+  addresses: "Public IPv4 addresses",
+  snapshots: "Snapshots (EBS)",
+  file_systems: "File systems (EFS)",
+  data_transfer: "Data transfer",
 };
 export const OTHER_SERVICE = "Other service";
 
@@ -215,6 +254,7 @@ export const ITEM_NOTE: Words = {
   requests_not_included: "The price does not include the charge for each read and write.",
   performance_not_included: "The price does not include the extra speed that you pay for.",
   cluster_not_in_file: "The price does not include its storage, because its cluster is not in the file.",
+  dearest_kind: "The bill does not say which kind it is, so we use the highest price of the kinds that it can be.",
 };
 export const OTHER_NOTE = "There is something to check about its price, which this page cannot name yet.";
 
@@ -294,6 +334,9 @@ export const NOT_INCLUDED: Words = {
   changes_during_the_move: "Data that changes during the move and is sent again",
   tools_and_downtime: "Tools, tests, downtime and the time of your people",
   licences: "Software licences and AWS Marketplace subscriptions, which can belong to one account",
+  backups_and_temporary_copies: "Backups, and the temporary copies that a move makes",
+  other_network_components: "VPN, Direct Connect and other network services",
+  transfer_to_other_regions: "Data transfer after the move to other Regions",
   transfer_between_zones: "Data transfer between zones, when the copy goes to another zone",
   object_copy_requests: "The requests that copy each S3 object",
   shared_snapshots: "Snapshots that you share with the other account",

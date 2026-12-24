@@ -240,7 +240,7 @@ describe("the savings", () => {
 
   it.each([
     ["prices_unavailable", "no current AWS prices"],
-    ["no_resources", "no server, disk, database or bucket"],
+    ["no_resources", "none of the resources that we analyse"],
     ["calculation_failed", "went wrong on our side"],
     ["result_too_large", "more suggestions than the result can hold"],
     ["older_result", "before MigrateIQ could suggest savings"],
@@ -342,8 +342,8 @@ describe("the move", () => {
     const view = show(aws());
     expect(tile(view, "Data transfer between Regions")).toContain("USD 853.16For one full copy, at list priceWithout 1 Region");
     expect(tile(view, "Both sides for 30 days")).toContain("USD 4,220.33");
-    expect(rows(view, "Data to move")[0]?.[4]).toBe("9,920.50Without 2 items of unknown size");
-    expect(rows(view, "Data to move")[1]?.[5]).toBe("Not priced");
+    expect(rows(view, "Data to move")[0]?.slice(4, 6)).toEqual(["0.00", "9,920.50Without 2 items of unknown size"]);
+    expect(rows(view, "Data to move")[1]?.slice(4)).toEqual(["Not known", "500.00", "Not priced"]);
     expect(rows(view, "Commitments that may not move")[1]).toEqual([
       "EC2 Instance Savings PlanSavings Plan",
       "ap-south-1",
@@ -384,12 +384,12 @@ describe("the move", () => {
     const data = [{ ...first(MOVE, "data"), transfer_cost: null, transfer_status: "same_region" }];
     const view = show(move({ data, transfer_total: null, account: "other" }));
     expect(tile(view, "Data transfer between Regions")).toContain("No charge");
-    expect(rows(view, "Data to move")[0]?.[5]).toBe("No charge");
+    expect(rows(view, "Data to move")[0]?.[6]).toBe("No charge");
   });
 
   it.each([
     ["prices_unavailable", "no current AWS prices"],
-    ["nothing_to_move", "The Regions that move have no server"],
+    ["nothing_to_move", "The Regions that move have none of the resources"],
     ["stored_move_not_valid", "We can no longer use the move you chose"],
     ["calculation_failed", "went wrong on our side"],
     ["result_too_large", "more to compare than the result can hold"],
@@ -458,7 +458,7 @@ describe("sentences that depend on the rest of the result", () => {
 
   it("claim that everything was analysed only when all was read and priced", () => {
     const empty = { skipped: [], unmatched: null, regions_not_priced: [] };
-    const all = "every server, disk, database and bucket was analysed";
+    const all = "everything in the file was analysed";
     expect(show(savings(empty)).textContent).toContain(all);
     for (const partly of [
       savings({ ...empty, regions_not_priced: ["me-south-1"] }),

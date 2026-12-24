@@ -126,6 +126,8 @@ export interface Move {
     readonly disksGb: string;
     readonly databasesGb: string;
     readonly bucketsGb: string;
+    /** Null for a file or a result from before they were read. */
+    readonly fileSystemsGb: string | null;
     readonly totalGb: string;
     readonly unknownSizes: number;
     readonly transferCost: Money;
@@ -346,6 +348,7 @@ function parseMove(value: unknown): Move {
       disksGb: money(one.disks_gb),
       databasesGb: money(one.databases_gb),
       bucketsGb: money(one.buckets_gb),
+      fileSystemsGb: orNull(one.file_systems_gb ?? null, money),
       totalGb: money(one.total_gb),
       unknownSizes: count(one.unknown_sizes),
       transferCost: cost(one.transfer_cost),

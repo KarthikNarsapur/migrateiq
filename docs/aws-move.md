@@ -35,7 +35,14 @@ calls it, and `docs/aws-assessment-api.md` has the result. Why it exists: `docs/
 - **The estimate for the whole move** adds up the services that have one. It is given only if these carry at least
   `MIN_PRICED_SHARE` of the real cost of all services compared. Otherwise there is a reason (`no_estimate`), because the
   sum of a few small services would look like the cost of the move.
-- Only usage that we price is carried over: server hours, disk size and performance, database hours and storage, and
+- **Load balancers, NAT gateways, addresses, snapshots, EFS and data transfer** are priced from the bill, not from the list of
+  resources: the billed usage at the list prices of both Regions, for each usage type. They need a file of version 3.
+  - A usage type that can be several kinds, such as the hours of a load balancer, gets the highest price of the kinds that are in the
+    file, and a note (`DEAREST_KIND`). It is not a limit: AWS can sell a dearer kind that we do not know (`docs/aws-service-prices.md`).
+  - If the bill is not between 0.2 and 1.25 of our list price, the usage has no price, and its service gets no estimate. What was free
+    is left out: it has no part in the ratio.
+  - Data transfer to other Regions has no price. It is not analysed.
+- Of the rest, only usage that we price is carried over: server hours, disk size and performance, database hours and storage, and
   S3 storage. All other cost, also inside EC2, RDS and S3, is listed as not analysed.
 - Real cost + not analysed + Regions that stay = the total of the bill. Nothing is dropped.
 - Net cost (after discounts) is used if every line has it. Credits, refunds and taxes are apart.
@@ -57,12 +64,13 @@ calls it, and `docs/aws-assessment-api.md` has the result. Why it exists: `docs/
 
 **Data and one-time cost**
 
-- Every disk in full, each database once, and all S3 data. It is an upper estimate for one copy, except for the items in
+- Every disk in full, each database once, all S3 data and all EFS files. Snapshots are not counted. It is an upper estimate for one copy, except for the items in
   `unknown_sizes`. Read replicas are counted again, because the file does not show them.
 - The transfer is priced from each source Region with its own tiers, as if all of it moves in one month.
 - In the same Region there is no charge for transfer between Regions. Other costs of the copy are named and not priced.
 - What a move can also need and has no price here is in `gaps`, as codes (`NotIncluded`).
 - Running both sides is the target's list price for those days. `not_priced` counts what is left out.
+  Data transfer is not in it, because the traffic goes to one of the two sides.
 
 **Commitments**
 

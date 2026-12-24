@@ -643,6 +643,10 @@ def test_the_codes_that_the_api_shows() -> None:
         "a_new_server_may_use_the_plan",
         "a_server_with_a_commitment_may_use_the_plan",
         "at_list_price_because_the_bill_has_no_full_month",
+        "its_public_addresses_are_freed_too",
+        "at_most",
+        "aws_only_estimates_its_traffic",
+        "at_list_price_because_the_bill_has_an_unexpected_price",
     ]
 
 

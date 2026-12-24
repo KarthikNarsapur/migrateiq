@@ -10,7 +10,6 @@ Amounts here are exact. Round once, where they are shown.
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -25,11 +24,15 @@ from migrateiq.core.aws_inventory import (
     Cost,
     Database,
     Disk,
+    LoadBalancer,
+    NatGateway,
     Usage,
     summarise,
 )
+from migrateiq.core.aws_usage import LOAD_BALANCING, TRANSFER, transfer_kind, usage_group
 from migrateiq.core.service_prices import (
     S3_USAGE,
+    USAGE_PREFIX,
     Deployment,
     ServicePrices,
     TieredPrice,
@@ -66,9 +69,6 @@ EC2_PLANS = frozenset({"Compute", "EC2Instance"})
 # Cost Explorer's names. NOT YET SEEN IN A REAL FILE: this is the one place to correct them.
 # A name that is not here is counted as unmatched, never guessed.
 # ---------------------------------------------------------------------------
-
-# "APS3-", "EU-"; us-east-1 has none. Local Zones have two prefixes, so they match nothing.
-_PREFIX = re.compile(r"^[A-Z0-9]+-(?=[A-Z])", re.ASCII)
 
 _EC2_SERVICES = ("Amazon Elastic Compute Cloud - Compute", "EC2 - Other")
 _RDS_SERVICES = ("Amazon Relational Database Service",)
@@ -158,6 +158,11 @@ class Reason(StrEnum):
 
     OTHER_SERVICE = "other_service"  # cost shown, savings not analysed
     UNKNOWN_USAGE = "unknown_usage"  # not in the tables above, such as snapshots or requests
+    # Load balancers, NAT gateways, addresses, snapshots and EFS: only what looks unused is judged.
+    ONLY_UNUSED = "checked_only_for_what_is_not_used"
+    TO_INTERNET = "data_transfer_to_the_internet"
+    TO_REGIONS = "data_transfer_to_other_regions"
+    BETWEEN_ZONES = "data_transfer_between_zones"
     COMMITMENT_FEE = "commitment_fee"  # the unused part of a commitment
     NO_RESOURCE = "no_resource"  # deleted, stopped or restarted since, or in an unread Region
     CANNOT_SPLIT = "cannot_split"  # the resources differ and the file cannot tell them apart
@@ -337,7 +342,7 @@ def deployments(inventory: AwsInventory) -> tuple[Deployment | None, ...]:
     return tuple(found)
 
 
-def _billed_share(one: Disk | Database, cost: Cost) -> Decimal:
+def billed_share(one: Disk | Database | LoadBalancer | NatGateway, cost: Cost) -> Decimal:
     """The largest part of the billed month in which it can have existed. All of it when there is no
     bill, or when the file does not say when it was created."""
     if one.created_at is None or cost.month is None or not cost.lines:
@@ -355,7 +360,7 @@ def _new_servers(inventory: AwsInventory) -> set[tuple[str, str]]:
     disks: dict[tuple[str, str], list[Decimal]] = defaultdict(list)
     for disk in inventory.disks:
         for server in disk.attached_to:
-            disks[disk.region, server].append(_billed_share(disk, cost))
+            disks[disk.region, server].append(billed_share(disk, cost))
     return {
         (one.region, one.id)
         for one in inventory.servers
@@ -369,7 +374,7 @@ def _add_disks(
     claims: _Claims, disks: Iterable[Disk], prices: Mapping[str, ServicePrices], cost: Cost
 ) -> None:
     for index, disk in enumerate(disks):
-        share = _billed_share(disk, cost)
+        share = billed_share(disk, cost)
         if not share:
             continue
         items = disk_items(disk.type, disk.size_gib, disk.iops, disk.throughput_mibps)
@@ -412,7 +417,7 @@ def _add_databases(
     for index, (one, deployment) in enumerate(
         zip(inventory.databases, deployments(inventory), strict=True)
     ):
-        share = _billed_share(one, inventory.cost)
+        share = billed_share(one, inventory.cost)
         if deployment is None or not share:
             continue
         region = prices.get(one.region)
@@ -515,7 +520,7 @@ def _down(amount: Decimal) -> Decimal:
 def _look_up(region: str, service: str, usage_type: str) -> tuple[_Key, int] | None:
     """The pool of a cost line and its factor. None when the tables above do not know it."""
     short = _SERVICES.get(service, "")
-    usage = _PREFIX.sub("", usage_type, count=1)
+    usage = USAGE_PREFIX.sub("", usage_type, count=1)
     if (short, usage) in _UNITS:
         item, factor = _UNITS[short, usage]
         return (short, region, item), factor
@@ -704,6 +709,13 @@ def _server_costs(
     return costs, min(ONE, proof / committed) if committed else ZERO
 
 
+_TRANSFER: Final[Mapping[str, Reason]] = {
+    "internet": Reason.TO_INTERNET,
+    "regions": Reason.TO_REGIONS,
+    "zones": Reason.BETWEEN_ZONES,
+}
+
+
 class _Bill:
     def __init__(self, inventory: AwsInventory) -> None:
         cost = inventory.cost
@@ -724,6 +736,10 @@ class _Bill:
             if known is None or known[0] == (_FEE,):
                 if known or line.service.startswith(_PLAN_FEE_SERVICE):
                     reason = Reason.COMMITMENT_FEE
+                elif line.service in (*_SERVICES, LOAD_BALANCING) and (to := transfer_kind(line)):
+                    reason = _TRANSFER[to]
+                elif inventory.has_network and usage_group(line) not in (None, TRANSFER):
+                    reason = Reason.ONLY_UNUSED
                 elif line.service in _SERVICES:
                     reason = Reason.UNKNOWN_USAGE
                 else:
@@ -769,7 +785,7 @@ class _Bill:
             < sum((claim.quantity or ZERO for claim in found), ZERO) * MIN_BILLED_SHARE
         }
         return [
-            _billed_share(disk, self.inventory.cost) < MIN_BILLED_SHARE
+            billed_share(disk, self.inventory.cost) < MIN_BILLED_SHARE
             or ("ec2", disk.region, f"{disk.type}_gb_month") in few
             for disk in self.inventory.disks
         ]
@@ -1109,7 +1125,7 @@ def compute_costs(inventory: AwsInventory, prices: Mapping[str, ServicePrices]) 
         ):
             limits.append(Limit.UNBILLED_SERVERS)
         if any(disks_new) or any(
-            _billed_share(one, cost) < MIN_BILLED_SHARE for one in inventory.databases
+            billed_share(one, cost) < MIN_BILLED_SHARE for one in inventory.databases
         ):
             limits.append(Limit.NEW_STORAGE)
         if bill.by_usage and not cost.servers_by_payment:

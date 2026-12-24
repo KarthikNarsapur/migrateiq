@@ -100,7 +100,7 @@ instead.** Sums are made on exact values and rounded once.
 | Code | Meaning |
 |---|---|
 | `prices_unavailable` | AWS prices are too old, unreadable, or missing for every Region in use |
-| `no_resources` | The file has no server, disk, database or bucket with a Region |
+| `no_resources` | The file has no resource with a Region |
 | `calculation_failed` | An error on our side. It is logged |
 | `result_too_large` | The result would be above the storage limit |
 | `older_result` | Made before savings existed |
@@ -154,15 +154,17 @@ In every one of these cases the rest of the result is complete.
 - `saving` is the sum of all `suggestions`, also of those above the cap, and never more than `today`.
 - **`options` are never in a total, and must not be added up**: many replace a suggestion or each other.
 - Both lists are sorted by saving, largest first, and hold at most 500. The `_count` fields are the full numbers.
-- `resource.kind`: `server`, `disk`, `database`, `bucket`, `account` (a Savings Plan; no Region or id) or
-  `database_class` (a reservation; its id is class, engine, licence and deployment). `name` is for servers only.
+- `resource.kind`: `server`, `disk`, `database`, `bucket`, `load_balancer` (its id is its name), `nat_gateway`, `address`,
+  `snapshots_of_a_region` (no id), `file_system`, `account` (a Savings Plan; no Region or id) or
+  `database_class` (a reservation; its id is class, engine, licence and deployment). `name` is for servers and file systems only.
 - `current` and `proposed` are short names to show as they are, such as `gp3, 3000 IOPS, 128 MiB/s`.
 - `upfront` is what is due at the start for all reservations of the row, or null.
 - The CPU and memory fields are percentages. They are null for other kinds, and when not measured.
 - `no_plan` says why no Savings Plan is in the total. It is null when there is one.
 - `skipped` counts what is not judged, or only in part, by kind and reason. One resource can be there for two reasons. Its
-  `resource_kind` is `server`, `disk`, `database`, `bucket` or `database_class`.
-- `unmatched` is the part of the bill that belongs to no resource. `rows` has the 50 largest, and `count` all. It is null with
+  `resource_kind` is one of those kinds, but not `account`.
+- `unmatched` is the part of the bill that we do not give to a resource. Load balancers, NAT gateways, addresses, snapshots and
+  EFS stay in it, also when one of them has a suggestion, because the bill has only their sum. `rows` has the 50 largest, and `count` all. It is null with
   `list`.
 - `regions_not_priced` are Regions with resources for which there is no price file.
 - **Each entry of `limits`, and each of `notes`, has to be shown with the figures.** All codes are under "Codes".
@@ -172,7 +174,9 @@ These follow from the kind, and have no note:
 - `smaller_size`, `newer_generation`, `graviton`: disk and network limits can be lower. For a database, check that the
   engine version supports the class. For `graviton`, test the software on ARM.
 - `unattached_volume`, `disks_of_a_stopped_server`: a snapshot kept first has its own cost.
-- `s3_infrequent_access`: only for data read less than once a month. Reading and moving it cost extra.
+- `s3_infrequent_access`, `efs_infrequent_access`: only for data that is rarely read. Reading and moving it cost extra.
+- `load_balancer_without_traffic`, `nat_gateway_without_traffic`: the saving is the hourly price only.
+- `snapshots_of_deleted_disks`: they can be the only copy of that data, so each one has to be checked first.
 - `savings_plan`, `reserved_database`: paid for the whole term, also when nothing uses it. They cover about 80 % of what
   runs all the time, after the other changes and existing commitments.
 
@@ -217,7 +221,7 @@ source Regions) or `stored_move_not_valid` (the stored choices are no longer acc
                 "resources": ["i-…"], "resources_count": 1, "alternative": "m6i.large", "notes": []}],
   "blockers_count": 1,
   "data": [{"region": "ap-south-1", "disks_gb": "300.00", "databases_gb": "0.00", "buckets_gb": "12.50",
-            "total_gb": "312.50", "unknown_sizes": 0, "transfer_cost": "26.88", "transfer_status": "priced"}],
+            "file_systems_gb": "0.00", "total_gb": "312.50", "unknown_sizes": 0, "transfer_cost": "26.88", "transfer_status": "priced"}],
   "transfer_total": "26.88",
   "both_sides": {"days": 30, "cost": "227.84", "not_priced": 1},
   "commitments": [{"kind": "reserved_server", "region": "ap-south-1", "description": "m5.large", "product": null,
@@ -328,7 +332,11 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | Code | Meaning |
 |---|---|
 | `other_service` | Cost shown, savings not analysed |
-| `unknown_usage` | A kind of usage that is not analysed, such as snapshots or requests |
+| `unknown_usage` | A kind of usage that is not analysed, such as requests |
+| `checked_only_for_what_is_not_used` | Load balancers, NAT gateways, addresses, snapshots and EFS. Not for a file before version 3 |
+| `data_transfer_to_the_internet` | |
+| `data_transfer_to_other_regions` | |
+| `data_transfer_between_zones` | |
 | `commitment_fee` | The unused part of a commitment |
 | `no_resource` | Deleted, stopped or restarted since, or in a Region that was not read |
 | `cannot_split` | The resources differ, and the file cannot tell them apart |
@@ -344,6 +352,12 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `unattached_volume` | A disk attached to nothing |
 | `disks_of_a_stopped_server` | The server is stopped and its disks still cost |
 | `s3_infrequent_access` | S3 Standard to Standard-IA |
+| `load_balancer_without_traffic` | Zero bytes in 14 days |
+| `nat_gateway_without_traffic` | Zero bytes in 14 days, with at least 168 hours of data |
+| `unattached_address` | An Elastic IP address attached to nothing |
+| `address_of_a_stopped_server` | An Elastic IP address on a stopped server. Always an option |
+| `snapshots_of_deleted_disks` | Older than 90 days, and the disk is gone. Always an option |
+| `efs_infrequent_access` | EFS Standard to Infrequent Access. Always an option |
 | `savings_plan` | A Compute Savings Plan for servers |
 | `reserved_database` | Reserved Instances for databases |
 
@@ -366,6 +380,7 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `scheduled_or_capacity_block` | Bought for a fixed time |
 | `dedicated_hardware` | Dedicated tenancy or host |
 | `special_hardware` | Such as GPUs or local disks. No other type is suggested |
+| `not_enough_traffic_history` | A load balancer or NAT gateway younger than 14 days, or with too little data |
 | `not_enough_cpu_history` | Less than a week. A newer type of the same size can still be suggested |
 | `hours_it_ran_last_month_not_known` | Changes are options outside the total |
 | `not_shown_to_run_all_the_time_so_no_reservation` | A database, or a class of databases |
@@ -387,7 +402,11 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `instead_of_1_year` | Replaces the 1-year commitment. Never add the two |
 | `a_new_server_may_use_the_plan` | A server without a cost in the bill may use the plan first, and what it costs is not known |
 | `a_server_with_a_commitment_may_use_the_plan` | The commitment may cover it only in part, and what the rest costs is not known |
-| `at_list_price_because_the_bill_has_no_full_month` | Disks. All or a part of the amounts is AWS's list price for a month, not from the bill, and is not in `savings.today` |
+| `at_list_price_because_the_bill_has_no_full_month` | Disks, load balancers, NAT gateways and addresses. All or a part of the amounts is AWS's list price for a month, not from the bill, and is not in `savings.today` |
+| `its_public_addresses_are_freed_too` | Their saving is not in the figure |
+| `at_most` | The saving is a limit, not an estimate |
+| `aws_only_estimates_its_traffic` | Classic load balancers |
+| `at_list_price_because_the_bill_has_an_unexpected_price` | The bill is too far from the list price to use. Not in `savings.today` |
 
 ### `savings.no_plan` (`aws_optimise.NoPlan`)
 
@@ -410,6 +429,12 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `disks` | EBS |
 | `databases` | RDS and Aurora |
 | `buckets` | S3 |
+| `load_balancers` | From the bill, by usage type. So are all below |
+| `nat_gateways` | |
+| `addresses` | Public IPv4 |
+| `snapshots` | EBS |
+| `file_systems` | EFS |
+| `data_transfer` | To the internet and between zones |
 
 ### `move.not_priced`: `reason` (`aws_move.Reason`)
 
@@ -437,6 +462,7 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `requests_not_included` | The price has no disk requests |
 | `performance_not_included` | The price has no extra IOPS or throughput |
 | `cluster_not_in_file` | Aurora: the storage is in no price |
+| `dearest_kind` | The bill does not say which kind it is. The highest price of those it can be is taken |
 
 ### `move.blockers`: `kind` (`aws_move.BlockerKind`)
 
@@ -510,6 +536,9 @@ Each list is complete, in the order of its enum in `backend/src/migrateiq/core`.
 | `changes_during_the_move` | They are transferred again |
 | `tools_and_downtime` | Also testing and people's time |
 | `licences` | And AWS Marketplace subscriptions, which can be tied to an account |
+| `backups_and_temporary_copies` | Instead of `snapshots_and_images` when the bill has a cost for snapshots |
+| `other_network_components` | Instead of `network_components` when the bill has a cost for one of the first three |
+| `transfer_to_other_regions` | Instead of `data_transfer_at_the_target` when the bill has a cost for the other two |
 | `transfer_between_zones` | Same Region only: when servers or databases copy data directly |
 | `object_copy_requests` | Same Region only: S3 requests for the new account |
 | `shared_snapshots` | Same Region only: and their storage while both exist |

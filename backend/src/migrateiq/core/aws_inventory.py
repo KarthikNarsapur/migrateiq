@@ -985,6 +985,26 @@ def parse_aws_inventory(data: bytes) -> AwsInventory | AwsInventoryError:
 # ---------------------------------------------------------------------------
 
 
+def resource_regions(inventory: AwsInventory) -> set[str]:
+    """The Regions with resources."""
+    found = {
+        one.region
+        for resources in (
+            inventory.servers,
+            inventory.disks,
+            inventory.databases,
+            inventory.buckets,
+            inventory.load_balancers,
+            inventory.nat_gateways,
+            inventory.addresses,
+            inventory.file_systems,
+        )
+        for one in resources
+        if one.region is not None
+    }
+    return found | {one.region for one in inventory.snapshots if one.count}
+
+
 @dataclass(frozen=True, slots=True)
 class AwsSummary:
     servers: int

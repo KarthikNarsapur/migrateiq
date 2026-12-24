@@ -219,6 +219,7 @@ function OneTimeCost({ move }: { readonly move: Move }) {
             { title: "Disks (GB)", num: true },
             { title: "Databases (GB)", num: true },
             { title: "Buckets (GB)", num: true },
+            { title: "EFS (GB)", num: true },
             { title: "Total (GB)", num: true },
             { title: "Transfer cost", num: true },
           ]}
@@ -227,6 +228,7 @@ function OneTimeCost({ move }: { readonly move: Move }) {
             grouped(one.disksGb),
             grouped(one.databasesGb),
             grouped(one.bucketsGb),
+            one.fileSystemsGb === null ? "Not known" : grouped(one.fileSystemsGb),
             <>
               <strong>{grouped(one.totalGb)}</strong>
               {one.unknownSizes > 0 && <Warning>Without {things(one.unknownSizes)} of unknown size</Warning>}

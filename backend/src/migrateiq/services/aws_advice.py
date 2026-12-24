@@ -16,7 +16,7 @@ from typing import Any
 
 from migrateiq.common.errors import ServiceUnavailableError
 from migrateiq.core.aws_costs import AwsCosts, Basis, Unmatched, compute_costs
-from migrateiq.core.aws_inventory import AwsInventory, Usage
+from migrateiq.core.aws_inventory import AwsInventory, Usage, resource_regions
 from migrateiq.core.aws_move import (
     AffectedCommitment,
     Bill,
@@ -93,12 +93,6 @@ def _attempt(name: str, build: Callable[[], dict[str, Any]], logger: Any) -> dic
     return {name: None, f"{name}_unavailable": code}
 
 
-def _regions(inventory: AwsInventory) -> set[str]:
-    """The Regions with resources."""
-    lists = (inventory.servers, inventory.disks, inventory.databases, inventory.buckets)
-    return {one.region for resources in lists for one in resources if one.region is not None}
-
-
 def _as_of(prices: Mapping[str, ServicePrices]) -> str:
     return min(one.generated_at for one in prices.values()).date().isoformat()
 
@@ -113,7 +107,7 @@ def _time(value: datetime | None) -> str | None:
 
 
 def _savings(inventory: AwsInventory, load: _Load) -> dict[str, Any]:
-    used = _regions(inventory)
+    used = resource_regions(inventory)
     if not used:
         raise _UnavailableError(NO_RESOURCES)
     priced = used & service_price_regions()
@@ -158,7 +152,9 @@ def _cents(amount: Decimal) -> Decimal:
 
 
 def _describer(inventory: AwsInventory) -> Callable[[Suggestion], dict[str, Any]]:
-    names = {(one.region, one.id): one.name for one in inventory.servers}
+    names: dict[tuple[str, str], str | None] = {
+        (one.region, one.id): one.name for one in (*inventory.servers, *inventory.file_systems)
+    }
     # A cluster has no CPU data of its own, and can have the id of an instance.
     clusters = {(one.region, one.id) for one in inventory.databases if one.kind == "cluster"}
     use: dict[tuple[str, str | None, str | None], tuple[Usage | None, Usage | None]] = {
@@ -182,7 +178,7 @@ def _describer(inventory: AwsInventory) -> Callable[[Suggestion], dict[str, Any]
                 "kind": resource.kind,
                 "region": resource.region,
                 "id": resource.id,
-                "name": name if resource.kind == "server" else None,
+                "name": name if resource.kind in ("server", "file_system") else None,
             },
             "current": one.current,
             "proposed": one.proposed,
@@ -236,7 +232,7 @@ def _unmatched(costs: AwsCosts) -> dict[str, Any] | None:
 
 def _move(inventory: AwsInventory, move: MoveRequest, load: _Load) -> dict[str, Any]:
     target = move.target_region
-    used = _regions(inventory)
+    used = resource_regions(inventory)
     in_file = used | {status.region for status in inventory.regions}
     wanted = move.source_regions
     if wanted is None:
@@ -286,6 +282,7 @@ def _move(inventory: AwsInventory, move: MoveRequest, load: _Load) -> dict[str, 
                 "disks_gb": money(one.disks_gb),
                 "databases_gb": money(one.databases_gb),
                 "buckets_gb": money(one.buckets_gb),
+                "file_systems_gb": money(one.file_systems_gb),
                 "total_gb": money(one.total_gb),
                 "unknown_sizes": one.unknown_sizes,
                 "transfer_cost": money(one.transfer_cost),
