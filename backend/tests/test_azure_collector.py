@@ -330,6 +330,14 @@ def refusal(status: int = 403, code: str = "AuthorizationFailed", **headers: str
     return status, headers, {"error": {"code": code, "message": SECRET_TEXT}}
 
 
+API_VERSIONS = {
+    "subscriptions": "2022-12-01",
+    "resources": "2024-04-01",
+    "skus": "2021-07-01",
+    "metrics": "2023-10-01",
+    "query": "2026-06-01",
+}
+
 Answer = Any
 Rule = Callable[[SimpleNamespace], Answer]
 
@@ -368,6 +376,7 @@ class World:
 
     def program(self, command: list[str], **options: Any) -> Any:
         assert not options.get("shell")
+        assert options["timeout"] == 120
         answer = {
             "accessToken": f"{TOKEN}{len(self.programs)}",
             "expires_on": int(self.time() + self.token_life),
@@ -400,6 +409,8 @@ class World:
             if seen.kind == "resources":
                 (seen.subscription,) = seen.body["subscriptions"]
                 seen.type = re.search("type =~ '([^']+)'", seen.body["query"])[1]
+            if "$skiptoken" not in seen.query:  # Azure may choose another one for its links
+                assert seen.query["api-version"] == API_VERSIONS[seen.kind]
             self.requests.append(seen)
             for rule in self.rules:
                 answer = rule(seen)
@@ -440,6 +451,10 @@ class World:
         if "/blobServices/" in seen.path:
             assert seen.query["metricnames"] == "BlobCapacity"
             assert seen.query["$filter"] == "Tier eq '*'"
+            assert seen.query["interval"] == "PT1H"
+            assert seen.query["top"] == "50"
+            assert end - start == timedelta(days=3)
+            assert (end.minute, end.second) == (0, 0)
             series = []
             if "/logs/" in seen.path:
                 series = [blob_series("Hot", [5, 2048]), blob_series("Archive", [9, 1, None])]
@@ -558,7 +573,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(collect.http.client, "HTTPSConnection", Connection)
     monkeypatch.setattr(collect.subprocess, "run", made.program)
     monkeypatch.setattr(collect, "datetime", FixedDatetime)
-    clock = SimpleNamespace(sleep=made.sleep, monotonic=lambda: made.clock, time=made.time)
+    clock = SimpleNamespace(monotonic=lambda: made.clock, time=made.time)
+    monkeypatch.setattr(collect.Azure, "wait", lambda azure, seconds: made.sleep(seconds))
     monkeypatch.setattr(collect, "time", clock)
     return made
 
@@ -664,6 +680,7 @@ FORMAT = {
             "iops": (int, None),
             "high_availability": bool,
             "replicas": int,
+            "nodes": int,
             "licence": ("LicenseIncluded|BasePrice", None),
             "created_at": (TIME, None),
         }
@@ -776,6 +793,7 @@ def check_format(data: dict[str, Any]) -> None:
             assert one["capacity"] is None
             assert one["pool_id"].split("/")[0] == one["id"].split("/")[0]
         assert 0 <= one["replicas"] <= 100
+        assert one["nodes"] == 1 or (one["kind"] == "postgresql" and 1 < one["nodes"] <= 100)
         assert one["storage_gib"] is None or 0 <= one["storage_gib"] <= 1_000_000
     for one in data["storage_accounts"]:
         assert unique(blob["tier"] for blob in one["blobs"] or [])
@@ -877,21 +895,22 @@ def test_disks_databases_and_storage(world: World) -> None:
         "iops": None,
         "high_availability": True,
         "replicas": 0,
+        "nodes": 1,
         "licence": "LicenseIncluded",
         "created_at": "2025-01-02T03:04:05Z",
     }
     assert about("small", "capacity", "capacity_unit", "storage_gib") == (10.0, "dtus", 250.0)
     assert about("pooled", "capacity", "pool_id") == (None, "s1/shop/sql1/pool1")
     assert about("pool1", "kind", "capacity", "id") == ("sql_pool", 50.0, "s1/shop/sql1/pool1")
-    assert about("big", "storage_gib", "high_availability", "replicas", "licence") == (
-        None, True, 2, "BasePrice",
-    )  # fmt: skip
+    assert about("big", "high_availability", "replicas", "licence") == (True, 3, "BasePrice")
+    assert about("big", "storage_gib") == (None,)
+    assert about("mi", "created_at") == ("2025-01-02T03:04:05Z",)
     assert about("mi", "kind", "capacity", "storage_gib", "iops", "memory_gib") == (
         "sql_managed_instance", 8.0, 256.0, 3000, None,
     )  # fmt: skip
-    assert about("pg", "capacity", "memory_gib", "high_availability", "replicas") == (
-        4.0, 16.0, True, 1,
-    )  # fmt: skip
+    assert about("pg", "capacity", "memory_gib", "high_availability") == (4.0, 16.0, True)
+    # Its replica is an entry of its own.
+    assert about("pg", "replicas", "nodes") == (0, 1)
     assert about("pg-copy", "capacity", "capacity_unit", "high_availability", "replicas") == (
         None, None, False, 0,
     )  # fmt: skip
@@ -1156,7 +1175,7 @@ def test_there_is_no_other_way_out() -> None:
         elif isinstance(node, ast.ImportFrom):
             imports.add(node.module)
     assert imports == {
-        "__future__", "argparse", "concurrent.futures", "configparser", "contextlib", "datetime",
+        "__future__", "argparse", "configparser", "contextlib", "datetime",
         "decimal", "hashlib", "http.client", "json", "os", "re", "shutil", "ssl", "stat",
         "subprocess", "sys", "tempfile", "threading", "time", "unicodedata", "urllib.parse",
     }  # fmt: skip
@@ -1199,7 +1218,11 @@ def test_files_are_written_only_by_the_helper() -> None:
         for node in ast.walk(TREE)
         if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "open"
     ]
-    assert opened == ["open(self._path(subscription), encoding='utf-8')"]
+    assert opened == [
+        "cache.open('sizes')",
+        "cache.open(subscription)",
+        "open(self._path, encoding='utf-8')",
+    ]
 
 
 def test_no_other_host_is_named() -> None:
@@ -1226,26 +1249,27 @@ def test_queries_ask_for_single_fields_and_nothing_private() -> None:
             assert private not in one.lower()
 
 
-def test_nothing_secret_reaches_the_file_the_cache_or_the_screen(
+def test_nothing_private_reaches_the_file_the_cache_or_the_screen(
     world: World, monkeypatch, capsys
 ) -> None:
-    original = collect.Cache.save
-    texts: list[str] = []
+    original = collect.write_private
+    written: dict[str, str] = {}
 
-    def save(cache: Any, subscription: str, data: Any) -> None:
-        original(cache, subscription, data)
-        saved = Path(cache._path(subscription))
-        texts.append(saved.name + saved.read_text())
+    def write(path: str, data: bytes) -> None:
+        original(path, data)
+        written[path] = Path(path).name + data.decode()
 
-    monkeypatch.setattr(collect.Cache, "save", save)
+    monkeypatch.setattr(collect, "write_private", write)
     assert world.run() == 0
-    assert len(texts) == 2
+    file = written.pop(str(world.output))
+    assert len(written) == 3  # two subscriptions and the sizes
     shown = capsys.readouterr()
-    texts += [world.output.read_text(), shown.out, shown.err]
     assert "SECRET" in str(ESTATE)  # it was there to be read
-    for text in texts:
-        for secret in ("SECRET", TOKEN, TENANT, PROD, TEST, OTHER_GUID, IP, "alice", "password"):
+    for text in (file, shown.out, shown.err, *written.values()):
+        for secret in ("SECRET", TOKEN, TENANT, IP, "alice", "password"):
             assert secret.lower() not in text.lower(), secret
+    # Only the private cache, which is never uploaded, has Azure's IDs.
+    for text in (file, shown.out, shown.err):
         assert not re.search(collect.GUID_PATTERN, text)
 
 
@@ -1257,6 +1281,8 @@ PATH = f"/subscriptions/{PROD}/providers/Microsoft.CostManagement/query"
 def test_a_link_to_the_same_place_is_followed() -> None:
     link = f"{HOST}{PATH.replace('query', 'Query')}?api-version=1&$skiptoken=AQ%3D%3D"
     assert collect.next_target(link, PATH) == link.removeprefix(HOST)
+    with_port = link.replace("azure.com/", "azure.com:443/")
+    assert collect.next_target(with_port, PATH) == link.removeprefix(HOST)
 
 
 BAD_LINKS = [
@@ -1266,6 +1292,8 @@ BAD_LINKS = [
     f"https://user@management.azure.com{PATH}?a=1",
     f"https://management.azure.com.evil.example{PATH}?a=1",
     f"https://management.azure.com:8443{PATH}?a=1",
+    f"https://management.azure.com:0443{PATH}?a=1",
+    f"https://management.azure.com:443@evil.example{PATH}?a=1",
     f"https://evil.example\\@management.azure.com{PATH}?a=1",
     f"https://management.azure.com\t{PATH}?a=1",
     f"{HOST}/subscriptions/{TEST}/providers/Microsoft.CostManagement/query?a=1",
@@ -1386,7 +1414,7 @@ def test_a_list_without_an_end_is_unread(world: World, monkeypatch) -> None:
 
 
 def test_a_link_to_itself_ends_the_list(world: World) -> None:
-    link = f"{HOST}/subscriptions?x=1"
+    link = f"{HOST}/subscriptions?$skiptoken=1"
     world.rules.append(
         lambda seen: {"value": [], "nextLink": link} if seen.kind == "subscriptions" else None
     )
@@ -1415,8 +1443,7 @@ def busy(kind: str, times: int, *answer: Any) -> Rule:
         (429, {"Retry-After": "17"}, 17),
         (429, {"x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after": "40"}, 40),
         (429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, 2),
-        (503, {}, 2),
-        (502, {}, 2),
+        *((status, {}, 2) for status in (408, 500, 502, 503, 504, 529)),
     ],
 )
 def test_it_waits_as_long_as_azure_asks(
@@ -1464,6 +1491,9 @@ def test_when_the_cost_requests_are_used_up_it_continues_later(world: World, cap
 def test_a_service_that_stays_busy_is_given_up(world: World) -> None:
     world.rules.append(busy("query", -1, *refusal(503, "ServerBusy")))
     assert world.run("--subscription", "Production") == 0
+    times = [one.at for one in world.sent("query")]
+    waits = [later - times[place] for place, later in enumerate(times[1:])]
+    assert waits == [2, 4, 8, 16, 32]
     assert world.about()["unread"] == ["cost"]
     assert len(world.sent("query")) == collect.MAX_TRIES
 
@@ -1534,10 +1564,50 @@ def test_the_pace_holds_with_many_threads(world: World) -> None:
     """The moments that are given out, because the fake clock moves for all threads at once."""
     pace = collect.Pace(collect.OTHER_PACE)
     moments = [pace.reserve() for _ in range(100)]
-    for place, moment in enumerate(moments[9:]):
+    for place, moment in enumerate(moments[20:]):
         assert moment - moments[place] >= 1
-    # At most eleven seconds for a hundred requests: the pace is used, not wasted.
-    assert moments[-1] <= 11
+    # The pace is used, not wasted.
+    assert moments[-1] <= 5
+
+
+def test_sixteen_servers_are_read_at_a_time(world: World) -> None:
+    together = threading.Barrier(16, timeout=10)
+    saved = collect.Saved(None, "", NOW)
+    ids = [str(place) for place in range(16)]
+    collect.for_each(collect.Azure(), saved, "servers", ids, lambda *_: together.wait(), NOW)
+    assert saved.steps.keys() == set(ids)
+    assert collect.THREADS == 16
+
+
+def test_ctrl_c_does_not_wait_for_a_busy_azure(world: World, monkeypatch) -> None:
+    """With the real way of waiting: 300 seconds that end at once."""
+    monkeypatch.undo()
+    azure = collect.Azure()
+    waiting = threading.Event()
+    ended = threading.Event()
+
+    def read(*_: Any) -> None:
+        waiting.set()
+        try:
+            azure.wait(300)
+        finally:
+            ended.set()
+
+    def interrupted(*_: Any) -> None:
+        assert waiting.wait(10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "join", interrupted)
+    saved = collect.Saved(None, "", NOW)
+    with pytest.raises(KeyboardInterrupt):
+        collect.for_each(azure, saved, "servers", ["a", "b"], read, NOW)
+    monkeypatch.undo()
+    assert ended.wait(2)
+    # A thread that waits for an answer of Azure cannot keep the program running.
+    (threads,) = [
+        n for n in inside("for_each") if isinstance(n, ast.Assign) and "Thread(" in ast.unparse(n)
+    ]
+    assert "daemon=True" in ast.unparse(threads)
 
 
 def test_the_hourly_limit_ends_the_run(world: World) -> None:
@@ -1646,7 +1716,11 @@ def test_without_a_yes_only_the_names_are_read(
     assert [one.kind for one in world.requests] == ["subscriptions"]
     assert list(world.folder.iterdir()) == []
     assert "  Production\n  Test\n" in shown[0]
-    assert "not enabled: Closed" in shown[0]
+    assert "not enabled: Closed (Disabled)" in shown[0]
+    assert "They can still have costs" in shown[0]
+    assert "after 20 minutes" in shown[0]
+    assert "other tenants" in shown[0]
+    assert "0.01 USD for 1,000" in shown[0]
 
 
 def test_yes_starts_the_run(world: World, monkeypatch, capsys) -> None:
@@ -1655,6 +1729,7 @@ def test_yes_starts_the_run(world: World, monkeypatch, capsys) -> None:
     shown = capsys.readouterr().out
     assert "Download the file now" in shown
     assert "Servers:          5, 2 running" in shown
+    assert f"Written: {world.output}\n" in shown
 
 
 @pytest.mark.parametrize("label", ["", "  ", "x" * 65, "a\nb", "a\u200bb", PROD])
@@ -1783,12 +1858,15 @@ def test_an_unexpected_error_shows_no_traceback(world: World, monkeypatch, capsy
     assert "alice" not in shown.out + shown.err
 
 
-def test_metrics_are_given_up_after_many_failures(world: World) -> None:
+def test_metrics_are_given_up_after_many_failures(world: World, capsys) -> None:
     world.estates[TEST] = [vm(f"v{n}", subscription=TEST) for n in range(200)]
     world.rules.append(denied("metrics", TEST))
     assert world.run("--subscription", "Test") == 0
     assert world.about("Test")["unread"] == ["usage"]
-    assert len(world.sent("metrics")) < collect.MAX_FAILURES + collect.THREADS
+    tried = len(world.sent("metrics"))
+    assert 20 <= tried < 20 + 16
+    assert f"{200 - tried} were not tried" in capsys.readouterr().out
+    assert collect.MAX_FAILURES == 20
 
 
 def test_one_server_without_metrics_keeps_the_others(world: World) -> None:
@@ -1974,6 +2052,89 @@ def test_sql_server_on_a_server(world: World, edition: Any, licence: Any, expect
     assert (found["sql_edition"], found["sql_licence"]) == expected
 
 
+def test_copies_of_databases(world: World) -> None:
+    def sql(name: str, tier: str, **more: Any) -> dict[str, Any]:
+        return database(SQL_DB, f"sql1/{name}", {"name": "X", "tier": tier, "capacity": 4}, **more)
+
+    gib = 1024**3
+    world.estates[PROD] = [
+        sql("critical", "BusinessCritical", highAvailabilityReplicaCount=3, maxSizeBytes=gib),
+        sql("premium", "Premium", highAvailabilityReplicaCount=3, maxSizeBytes=gib),
+        sql("one", "Hyperscale", highAvailabilityReplicaCount=1, maxSizeBytes=gib),
+        sql("none", "Hyperscale", highAvailabilityReplicaCount=0, maxSizeBytes=gib),
+        sql("named", "Hyperscale", secondaryType="Named", maxSizeBytes=gib),
+        sql("geo", "Hyperscale", secondaryType="Geo", maxSizeBytes=gib),
+        sql(
+            "in-pool", "Hyperscale", highAvailabilityReplicaCount=1, maxSizeBytes=gib,
+            elasticPoolId=azure_id(SQL_POOL, "sql1/pool"),
+        ),
+    ]  # fmt: skip
+    assert world.run("--subscription", "Production") == 0
+    found = {
+        one["name"]: (one["high_availability"], one["replicas"], one["storage_gib"])
+        for one in world.data["databases"]
+    }
+    assert found == {
+        "critical": (False, 0, 1.0),
+        "premium": (False, 0, 1.0),
+        "one": (True, 1, 1.0),
+        "none": (False, 0, 1.0),
+        "named": (False, 0, None),
+        "geo": (False, 0, 1.0),
+        "in-pool": (False, 0, 1.0),
+    }
+
+
+def test_a_postgresql_cluster_has_nodes(world: World) -> None:
+    sku = {"name": "Standard_D4s_v5", "tier": "GeneralPurpose"}
+    world.estates[PROD] = [
+        database(
+            POSTGRESQL, "cluster", sku, cluster={"clusterSize": 8}, storage={"storageSizeGB": 512}
+        ),
+        database(POSTGRESQL, "single", sku, cluster=None),
+        database(POSTGRESQL, "strange", sku, cluster={"clusterSize": 101}),
+        database(MYSQL, "mysql", sku, cluster={"clusterSize": 8}),
+    ]
+    assert world.run("--subscription", "Production") == 0
+    found = {one["name"]: one["nodes"] for one in world.data["databases"]}
+    assert found == {"cluster": 8, "single": 1, "mysql": 1}
+    assert world.about()["unread"] == ["databases"]
+    cluster = world.one("databases", "cluster")
+    assert (cluster["capacity"], cluster["memory_gib"], cluster["storage_gib"]) == (
+        4.0,
+        16.0,
+        512.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("priority", "spot"), [("Spot", True), ("Low", True), ("Regular", False), (None, False)]
+)
+def test_spot_servers(world: World, priority: str | None, spot: bool) -> None:
+    world.estates[TEST] = [vm("web", subscription=TEST, priority=priority)]
+    assert world.run("--subscription", "Test") == 0
+    assert world.one("servers", "web")["spot"] is spot
+
+
+def test_what_has_no_figures_is_counted(world: World, capsys) -> None:
+    assert world.run("--subscription", "Production") == 0
+    shown = capsys.readouterr().out
+    assert "Without CPU figures" not in shown
+    assert "Without vCPU and memory of their size: 1 of 5 servers and scale sets" in shown
+    assert "Without the size of their blobs: 1 of 3 storage accounts" in shown
+    world.rules.append(lambda seen: {"value": []} if seen.kind == "metrics" else None)
+    world.estates[TEST] = [vm("a", subscription=TEST), vm("b", "stopped", subscription=TEST)]
+    assert world.run("--subscription", "Test") == 0
+    shown = capsys.readouterr().out
+    assert "Without CPU figures: 1 of 1 running servers" in shown
+    assert "Without memory figures: 1 of 1 running servers" in shown
+
+
+def test_each_list_of_sizes_is_read_once(world: World) -> None:
+    assert world.run() == 0
+    assert len(world.sent("skus")) == 1
+
+
 def test_a_data_warehouse_has_no_capacity(world: World) -> None:
     sku = {"name": "DataWarehouse", "tier": "DataWarehouse", "capacity": 900}
     world.estates[PROD] = [database(SQL_DB, "sql1/dw", sku, maxSizeBytes=-1)]
@@ -2119,6 +2280,53 @@ def test_a_small_difference_is_allowed(world: World, lost: str, total: str, stat
     assert world.about()["cost"]["status"] == status
 
 
+@pytest.mark.parametrize("usd", ["2.01", "2"])
+def test_the_usd_must_add_up_as_well(world: World, usd: str) -> None:
+    def edit(seen: Any, found: dict[str, Any]) -> None:
+        if "ChargeType" in groups(seen):
+            found["rows"][0][-1] = Decimal(usd)
+
+    world.costs[PROD] = [cost("", "5", "1")]
+    change_costs(world, edit)
+    assert world.run() == 0
+    assert world.about()["cost"]["status"] == ("available" if usd == "2" else "error")
+
+
+@pytest.mark.parametrize(
+    ("pricing", "amount", "low"),
+    [
+        ("Reservation", "0", True),
+        ("SavingsPlan", "0.99", True),
+        ("Reservation", "1", False),
+        ("OnDemand", "0", False),
+    ],
+)
+def test_commitments_without_cost_are_named(
+    world: World, capsys, pricing: str, amount: str, low: bool
+) -> None:
+    world.costs[PROD] = [cost("", "30"), cost("", amount, PricingModel=pricing)]
+    assert world.run() == 0
+    assert ("costs of Production are too low" in capsys.readouterr().out) is low
+    found = azure_inventory.parse_azure_inventory(world.output.read_bytes())
+    warned = "commitments_without_cost" in azure_inventory.summarise(found).warnings.get("s1", ())
+    assert warned is low
+
+
+@pytest.mark.parametrize(("day", "early"), [(1, True), (5, True), (6, False)])
+def test_in_the_first_days_the_costs_are_not_final(
+    world: World, monkeypatch, capsys, day: int, early: bool
+) -> None:
+    world.now = NOW.replace(day=day)
+    before: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda _: before.append(capsys.readouterr().out) or "y")
+    assert collect.main(["--label", "Contoso"]) == 0
+    for shown in (before[0], capsys.readouterr().out):
+        assert ("can still change" in shown) is early
+    found = azure_inventory.parse_azure_inventory(world.output.read_bytes())
+    warned = "month_not_final" in azure_inventory.summarise(found).warnings.get("s1", ())
+    assert warned is early
+
+
 def test_two_currencies_in_one_subscription_are_an_error(world: World, capsys) -> None:
     world.costs[PROD] = [cost("", "5"), cost("", "5", Currency="EUR")]
     assert world.run() == 0
@@ -2180,6 +2388,11 @@ def test_a_sum_may_have_the_name_that_we_gave_it(world: World) -> None:
         ({"properties": {"columns": [], "rows": []}}, "no_data"),
         ({"properties": {"columns": [{"name": "Cost"}], "rows": [[1]]}}, "error"),
         ({"properties": {"rows": [[1]]}}, "error"),
+        ({"properties": {"columns": []}}, "error"),
+        ({"properties": {"columns": [], "rows": None}}, "error"),
+        ({"properties": {"columns": [{"name": "Cost"}], "Rows": [[1]]}}, "error"),
+        ({"properties": None}, "error"),
+        ({}, "error"),
     ],
 )
 def test_cost_problems(world: World, capsys, answer: Any, status: str) -> None:
@@ -2235,20 +2448,105 @@ def interrupt(world: World) -> None:
     world.requests.clear()
 
 
+def cached(world: World) -> Path:
+    """The file for Production."""
+    return world.cache / f"{collect.fingerprint(PROD)[:32]}.json"
+
+
 def test_a_run_that_was_cut_off_continues(world: World, capsys) -> None:
     interrupt(world)
-    assert "to continue" in capsys.readouterr().out
+    assert "Stopped.\nWhat was read is kept for 24 hours." in capsys.readouterr().out
     assert not world.output.exists()
     assert stat.S_IMODE(world.cache.stat().st_mode) == 0o700
-    (file,) = world.cache.iterdir()
-    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(cached(world).stat().st_mode) == 0o600
 
     world.now += timedelta(hours=23)
     assert world.run() == 0
     assert {one.subscription for one in world.requests} == {None, TEST}
-    assert "Production: already read" in capsys.readouterr().out
+    assert "Production: reading what an earlier run did not" in capsys.readouterr().out
     assert len(world.data["servers"]) == 5
     assert [one.name for one in world.folder.iterdir()] == [collect.OUTPUT]
+
+
+def test_a_continued_run_gives_the_same_file(world: World) -> None:
+    assert world.run() == 0
+    expected = world.output.read_bytes()
+    interrupt(world)
+    assert world.run() == 0
+    assert world.output.read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "about", "part"),
+    [
+        ("resources", DISK, "disks"),
+        ("resources", POSTGRESQL, "databases"),
+        ("skus", "", "sizes"),
+        ("metrics", "virtualMachines", "usage"),
+        ("metrics", "blobServices", "storage_accounts"),
+    ],
+)
+def test_only_what_is_missing_is_read_again(
+    world: World, capsys, kind: str, about: str, part: str
+) -> None:
+    assert world.run() == 0
+    expected = world.data
+    rule = denied(kind, PROD, about)
+    world.rules.append(rule)
+    assert world.run() == 0
+    assert world.about()["unread"] == [part]
+    assert "To try only that again, run the same command" in capsys.readouterr().out
+    assert world.cache.exists()
+
+    world.rules.remove(rule)
+    world.requests.clear()
+    assert world.run() == 0
+    assert world.data == expected
+    # The other subscription has read the sizes of this region.
+    assert {one.kind for one in world.requests} == {"subscriptions", kind} - {"skus"}
+    assert not world.cache.exists()
+
+
+def test_costs_that_failed_are_read_again_and_nothing_else(world: World) -> None:
+    rule = busy("query", -1, *refusal(400, "BadRequest"))
+    world.rules.append(rule)
+    assert world.run() == 0
+    assert world.about()["cost"]["status"] == "error"
+    world.rules.remove(rule)
+    world.requests.clear()
+    assert world.run() == 0
+    assert world.about()["cost"]["status"] == "available"
+    assert {one.kind for one in world.requests} == {"subscriptions", "query"}
+
+
+def test_denied_costs_are_not_asked_for_again(world: World) -> None:
+    world.rules.append(denied("query", PROD))
+    interrupt(world)
+    assert world.run() == 0
+    assert world.sent("query", subscription=PROD) == []
+    assert world.about()["cost"]["status"] == "denied"
+    assert not world.cache.exists()
+
+
+def test_metrics_that_were_read_are_kept(world: World) -> None:
+    world.estates[TEST] = [vm("good", subscription=TEST), vm("bad", subscription=TEST)]
+    rule = denied("metrics", TEST, "/bad/")
+    world.rules.append(rule)
+    assert world.run("--subscription", "Test") == 0
+    world.rules.remove(rule)
+    world.requests.clear()
+    assert world.run("--subscription", "Test") == 0
+    assert ["/bad/" in one.path for one in world.sent("metrics")] == [True]
+    assert world.one("servers", "good")["cpu"] == world.one("servers", "bad")["cpu"] is not None
+
+
+def test_costs_are_read_before_metrics(world: World) -> None:
+    assert world.run("--subscription", "Production") == 0
+    kinds = [one.kind for one in world.requests]
+    assert max(place for place, kind in enumerate(kinds) if kind == "query") < kinds.index("skus")
+    assert max(place for place, kind in enumerate(kinds) if kind == "query") < kinds.index(
+        "metrics"
+    )
 
 
 @pytest.mark.parametrize(
@@ -2259,44 +2557,53 @@ def test_a_run_that_was_cut_off_continues(world: World, capsys) -> None:
         {"saved_at": collect.time_text(NOW - timedelta(hours=25))},
         {"saved_at": collect.time_text(NOW + timedelta(hours=1))},
         {"saved_at": None},
-        {"data": {}},
-        {"data": None},
+        {"steps": 5},
+        {"steps": None},
         None,
     ],
 )
 def test_other_cached_subscriptions_are_read_again(world: World, change: Any) -> None:
     interrupt(world)
-    (file,) = world.cache.iterdir()
-    saved = json.loads(file.read_text())
-    file.write_text("{broken" if change is None else json.dumps(saved | change))
+    saved = json.loads(cached(world).read_text())
+    cached(world).write_text("{broken" if change is None else json.dumps(saved | change))
     assert world.run() == 0
     assert world.sent("query", subscription=PROD)
     assert world.data
 
 
-def test_a_cached_subscription_with_another_key_is_read_again(world: World) -> None:
+def test_the_cache_of_another_tenant_is_not_used(world: World, monkeypatch) -> None:
+    interrupt(world)
+    original = world.program
+
+    def program(command: list[str], **options: Any) -> Any:
+        done = original(command, **options)
+        done.stdout = done.stdout.replace(TENANT.encode(), OTHER_GUID.encode())
+        return done
+
+    monkeypatch.setattr(collect.subprocess, "run", program)
+    assert world.run() == 0
+    assert world.sent("query", subscription=PROD)
+
+
+def test_a_cached_subscription_can_get_another_key(world: World) -> None:
     interrupt(world)
     world.subscriptions[0]["displayName"] = "A test"  # now the first in the list
     assert world.run() == 0
-    assert world.sent("query", subscription=PROD)
+    assert world.sent("query", subscription=PROD) == []
     assert world.one("disks", "web_os")["id"] == "s2/shop/web_os"
 
 
 def test_the_costs_of_an_earlier_month_are_not_used_again(world: World) -> None:
     month_end = datetime(2026, 3, 31, 23, 0, tzinfo=UTC)
-    cache = collect.Cache(str(world.cache), TENANT, month_end)
-    about = {"key": "s1", "name": "Production"}
-    cache.save(PROD, {"subscriptions": [about], **{name: [] for name in LISTS}})
-    cache.now = month_end + timedelta(minutes=59)
-    assert cache.load(PROD, "s1", "Production")
-    cache.now = month_end + timedelta(minutes=60)
-    assert cache.load(PROD, "s1", "Production") is None
-
-
-def test_a_subscription_with_an_unread_part_is_not_cached(world: World) -> None:
-    world.rules.append(denied("skus", PROD))
-    interrupt(world)
-    assert list(world.cache.iterdir()) == []
+    path = str(world.folder / "saved")
+    saved = collect.Saved(path, "me", month_end)
+    saved.steps["cost"] = 1
+    saved.save()
+    # An age is counted from the first run, also when a later one added to it.
+    later = collect.Saved(path, "me", month_end + timedelta(minutes=59))
+    assert later.steps == {"cost": 1}
+    later.save()
+    assert collect.Saved(path, "me", month_end + timedelta(minutes=60)).steps == {}
 
 
 def test_a_sign_in_that_ends_keeps_what_is_finished(world: World, monkeypatch, capsys) -> None:
@@ -2310,24 +2617,82 @@ def test_a_sign_in_that_ends_keeps_what_is_finished(world: World, monkeypatch, c
 
     world.rules.append(cut)
     assert world.run() == 1
-    assert "sign-in has expired" in capsys.readouterr().out
-    assert len(list(world.cache.iterdir())) == 1
+    shown = capsys.readouterr().out
+    assert "sign-in has expired" in shown
+    assert "What was read is kept" in shown
+    assert cached(world).exists()
     assert not world.output.exists()
 
 
-def test_a_cache_folder_that_others_can_open_is_refused(world: World, capsys) -> None:
+def without_cache(world: World, capsys) -> None:
+    assert world.run() == 0
+    shown = capsys.readouterr().out
+    assert "cannot be private here" in shown
+    assert "is kept for 24 hours" not in shown
+    assert world.data
+
+
+def test_a_folder_that_others_can_open_is_not_used(world: World, capsys) -> None:
     world.cache.mkdir()
     world.cache.chmod(0o755)
-    assert world.run() == 1
-    assert "is not private" in capsys.readouterr().out
+    without_cache(world, capsys)
+    assert list(world.cache.iterdir()) == []
 
 
-def test_a_cache_folder_that_is_a_link_is_refused(world: World, tmp_path_factory) -> None:
+def test_a_folder_that_is_a_link_is_not_used(world: World, capsys, tmp_path_factory) -> None:
     target = tmp_path_factory.mktemp("elsewhere")
     target.chmod(0o700)
     world.cache.symlink_to(target)
+    without_cache(world, capsys)
+    assert list(target.iterdir()) == []
+
+
+def test_a_folder_of_someone_else_is_not_used(world: World, monkeypatch, capsys) -> None:
+    world.cache.mkdir(mode=0o700)
+    monkeypatch.setattr(collect.os, "getuid", lambda: -1)
+    without_cache(world, capsys)
+    assert world.cache.exists()
+
+
+def test_a_share_without_private_folders(world: World, monkeypatch, capsys) -> None:
+    """An SMB share, such as ~/clouddrive, ignores the mode."""
+    original = collect.os.mkdir
+
+    def mkdir(path: str, mode: int = 0o777) -> None:
+        original(path)
+        Path(path).chmod(0o777)
+
+    monkeypatch.setattr(collect.os, "mkdir", mkdir)
+    without_cache(world, capsys)
+    assert not world.cache.exists()
+    interrupt(world)
+    assert "The same command starts from the beginning" in capsys.readouterr().out
+
+
+def test_a_folder_that_cannot_be_written_is_said_at_the_start(
+    world: World, monkeypatch, capsys
+) -> None:
+    def mkdir(*_: Any) -> None:
+        raise PermissionError(SECRET_TEXT)
+
+    monkeypatch.setattr(collect.os, "mkdir", mkdir)
     assert world.run() == 1
-    assert target.exists()
+    assert "cannot write in this folder" in capsys.readouterr().out
+    assert [one.kind for one in world.requests] == ["subscriptions"]
+
+
+def test_a_full_disk_does_not_stop_the_run(world: World, monkeypatch, capsys) -> None:
+    original = collect.write_private
+
+    def write(path: str, data: bytes) -> None:
+        if collect.CACHE_FOLDER in path:
+            raise OSError(28, SECRET_TEXT)
+        original(path, data)
+
+    monkeypatch.setattr(collect, "write_private", write)
+    assert world.run() == 0
+    assert "cannot be kept" in capsys.readouterr().out
+    assert world.data
 
 
 # --- Limits of the file -----------------------------------------------------------------------
@@ -2347,9 +2712,9 @@ def test_a_cache_folder_that_is_a_link_is_refused(world: World, tmp_path_factory
         (None, "MAX_SUBSCRIPTIONS", "subscriptions, more than the 0"),
         (None, "MAX_ATTACHMENTS", "servers on one disk, more than the 0"),
         (None, "MAX_TIERS", "tiers in one storage account, more than the 0"),
-        (None, "MAX_FILE_BYTES", "10 MiB"),
-        (None, "MAX_CONTAINERS", "more entries than MigrateIQ accepts"),
-        (None, "MAX_COMMAS", "more entries than MigrateIQ accepts"),
+        (None, "MAX_FILE_BYTES", "larger than MigrateIQ accepts"),
+        (None, "MAX_CONTAINERS", "larger than MigrateIQ accepts"),
+        (None, "MAX_COMMAS", "larger than MigrateIQ accepts"),
     ],
 )
 def test_over_a_limit_nothing_is_written(
@@ -2363,6 +2728,53 @@ def test_over_a_limit_nothing_is_written(
     assert world.run() == 1
     assert text in capsys.readouterr().out
     assert world.output.read_text() == "earlier file"
+    assert name == "MAX_SUBSCRIPTIONS" or cached(world).exists()
+
+
+def many_costs(world: World) -> None:
+    disks = [disk(f"disk{place:03}") for place in range(200)]
+    world.estates[PROD] = disks
+    world.costs[PROD] = [
+        cost(one["id"], str((-1) ** place * (place + 1)), f"0.{place + 1:03}")
+        for place, one in enumerate(disks)
+    ] + [cost("", "1000", "10")]
+
+
+def named_costs(world: World) -> dict[str | None, tuple[Decimal, Decimal]]:
+    return {
+        one["id"]: (Decimal(one["amount"]), Decimal(one["usd"]))
+        for one in world.about()["cost"]["resources"]
+    }
+
+
+def total(costs: dict[Any, tuple[Decimal, Decimal]]) -> tuple[Decimal, Decimal]:
+    return sum(one[0] for one in costs.values()), sum(one[1] for one in costs.values())
+
+
+def test_too_many_costs_of_resources_are_added_up(world: World, monkeypatch, capsys) -> None:
+    many_costs(world)
+    assert world.run("--subscription", "Production") == 0
+    everything = named_costs(world)
+    monkeypatch.setitem(collect.COST_LIMITS, "resources", 51)
+    assert world.run("--subscription", "Production") == 0
+    fewer = named_costs(world)
+    # The largest, also when they are negative, and one row for the others.
+    assert fewer.keys() == {None, *(f"s1/shop/disk{place:03}" for place in range(150, 200))}
+    assert total(fewer) == total(everything)
+    assert "The smallest are added up" in capsys.readouterr().out
+
+
+def test_a_file_that_is_too_large_names_fewer_resources(world: World, monkeypatch, capsys) -> None:
+    many_costs(world)
+    assert world.run("--subscription", "Production") == 0
+    everything = named_costs(world)
+    assert "added up" not in capsys.readouterr().out
+    monkeypatch.setattr(collect, "MAX_FILE_BYTES", len(world.output.read_bytes()) - 5_000)
+    assert world.run("--subscription", "Production") == 0
+    fewer = named_costs(world)
+    assert 100 < len(fewer) < 201
+    assert total(fewer) == total(everything)
+    assert "The smallest are added up" in capsys.readouterr().out
 
 
 def test_the_limits_are_those_of_the_reader() -> None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MigrateIQ collector for Azure: writes a list of what runs in your subscriptions, and its costs.
 
-Run it in Azure Cloud Shell:  python3 migrateiq_collect_azure.py --label Production
+Run it in Azure Cloud Shell:  python3 -I migrateiq_collect_azure.py --label Production
 
 - It only reads. Every request it can send is in ALLOWED_CALLS below, and all go to
   management.azure.com.
@@ -32,7 +32,6 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -81,8 +80,7 @@ ALLOWED_CALLS = {
 
 COSTS_USED_UP = (
     "Azure answers only a limited number of cost requests in an hour, and these are used up. "
-    "Nothing was written. Run the same command again in an hour. "
-    "Subscriptions that are finished will not be read again."
+    "No file was written. Run the same command again in an hour."
 )
 
 # How often it may ask: (requests, seconds). A little below Azure's limits, because other programs
@@ -90,21 +88,22 @@ COSTS_USED_UP = (
 RESOURCE_PACE = ((12, 5),)  # Azure: 15 in 5 seconds
 # Azure: 12, 60 and 600 for everyone in the tenant, where a request counts once for each month.
 COST_PACE = ((10, 10), (50, 60), (500, 3600))
-OTHER_PACE = ((9, 1),)
+OTHER_PACE = ((20, 1),)
 
 TIMEOUT = 60  # seconds without any data
 MAX_ANSWER_BYTES = 50 * 1024 * 1024
 MAX_PAGES = 1_000
 MAX_TRIES = 6
 NO_CONTENT = 204  # the HTTP answer for "there is nothing"
+BUSY = {408, 429, 500, 502, 503, 504, 529}  # HTTP answers after which it tries again
 MAX_WAIT = 300  # seconds that one request may wait in all, when Azure is busy
-THREADS = 8
+THREADS = 16
 MAX_FAILURES = 20  # after so many servers or accounts without metrics, the rest are not tried
 
 # What the file can hold (docs/azure-inventory-format.md).
-MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_CONTAINERS = 300_000  # objects and lists
-MAX_COMMAS = 600_000
+MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_CONTAINERS = 600_000  # objects and lists
+MAX_COMMAS = 1_200_000
 MAX_SUBSCRIPTIONS = 100
 LIMITS = {
     "servers": 5_000,
@@ -116,12 +115,14 @@ LIMITS = {
 COST_LIMITS = {"lines": 5_000, "charges": 200, "resources": 50_000}
 MAX_ATTACHMENTS = 16
 MAX_TIERS = 20
+MAX_NODES = 100
 SHORT_TEXT = 64
 LONG_TEXT = 256
 ID_TEXT = 400
 GIB = 1024**3
 
 USAGE_DAYS = 14
+LAST_DAY_OF_CHANGES = 5  # until then, Microsoft can change the costs of the month before
 DISK_TYPES = {
     "Standard_LRS",
     "StandardSSD_LRS",
@@ -176,7 +177,8 @@ def next_target(link, path):
         raise Problem("Azure's link to the next page is not usable")
     parts = urllib.parse.urlsplit(link)
     same_path = urllib.parse.unquote(parts.path).lower() == urllib.parse.unquote(path).lower()
-    if parts.scheme != "https" or parts.netloc.lower() != HOST or not same_path:
+    same_host = parts.scheme == "https" and parts.netloc.lower() in (HOST, f"{HOST}:443")
+    if not same_host or not same_path:
         raise Problem("Azure's link to the next page leads to another place")
     return f"{parts.path}?{parts.query}"
 
@@ -239,6 +241,7 @@ class Azure:
         self._lock = threading.Lock()
         self._token = None
         self._renew_at = 0
+        self.stopped = threading.Event()  # ends the waiting of all threads
         self.tenant = ""
         other = Pace(OTHER_PACE)
         self._paces = dict.fromkeys(ALLOWED_CALLS, other)
@@ -267,8 +270,7 @@ class Azure:
         if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token):
             if self._token:
                 raise Stop(
-                    "Your Azure sign-in has expired. Sign in again and run the same command. "
-                    "Subscriptions that are finished will not be read again."
+                    "Your Azure sign-in has expired. Sign in again and run the same command."
                 )
             raise Stop(
                 "No Azure sign-in found. Open Cloud Shell in the Azure portal and run it there, "
@@ -288,6 +290,10 @@ class Azure:
             if self._token is None or self._token == refused or time.time() >= self._renew_at:
                 self._sign_in()
             return self._token
+
+    def wait(self, seconds):
+        if self.stopped.wait(seconds):
+            raise Stop("Stopped.")
 
     def _exchange(self, method, target, data, token):
         """One request and its answer. http.client never follows a redirect."""
@@ -314,7 +320,7 @@ class Azure:
         data = None if body is None else json.dumps(body).encode()
         tries, waited, refused = 0, 0, None
         while True:
-            time.sleep(self._paces[call].reserve())
+            self.wait(self._paces[call].reserve())
             token = self._current_token(refused)
             try:
                 status, headers, content = self._exchange(call[0], target, data, token)
@@ -326,13 +332,14 @@ class Azure:
                 refused = token
                 continue
             if status == NO_CONTENT:
-                return {}
+                raise Problem("Azure has nothing", status)
             answer = parse_answer(content)
             if status == 200 and answer is not None:
                 return answer
             code = error_code(answer)
             text = f"HTTP {status} {code}".strip() if status else "no connection"
-            if status not in (0, 200, 429, 502, 503, 504):  # 200 is an answer that was cut off
+            # 0 is no connection, and 200 an answer that was cut off.
+            if status not in {0, 200, *BUSY}:
                 raise Problem(text, status, code)
             tries += 1
             wait = max(asked_wait(headers), 2**tries)
@@ -343,7 +350,7 @@ class Azure:
                 raise Problem(text, status, code)
             if wait >= 30:
                 say(f"  Azure is busy. Waiting {wait} seconds.")
-            time.sleep(wait)
+            self.wait(wait)
 
     def pages(self, call, places=None, query=None, body=None):
         """The answer, and the next ones as long as Azure gives a link."""
@@ -597,6 +604,7 @@ SQL_DATABASES = query(
     poolId="properties.elasticPoolId",
     dbState="properties.status",
     maxBytes="properties.maxSizeBytes",
+    copyType="properties.secondaryType",
     zoneRedundant="properties.zoneRedundant",
     standbys="properties.highAvailabilityReplicaCount",
     licenceType="properties.licenseType",
@@ -628,7 +636,7 @@ SQL_MANAGED_INSTANCES = query(
 )
 
 
-def flexible_servers(kind):
+def flexible_servers(kind, **more):
     return query(
         kind,
         skuName="sku.name",
@@ -638,12 +646,13 @@ def flexible_servers(kind):
         storageGib="properties.storage.storageSizeGB",
         storageIops="properties.storage.iops",
         standbyMode="properties.highAvailability.mode",
-        copyRole="properties.replicationRole",
-        copyOf="properties.sourceServerResourceId",
+        **more,
     )
 
 
-POSTGRESQL_SERVERS = flexible_servers("microsoft.dbforpostgresql/flexibleservers")
+POSTGRESQL_SERVERS = flexible_servers(
+    "microsoft.dbforpostgresql/flexibleservers", clusterNodes="properties.cluster.clusterSize"
+)
 MYSQL_SERVERS = flexible_servers("microsoft.dbformysql/flexibleservers")
 STORAGE_ACCOUNTS = query(
     "microsoft.storage/storageaccounts",
@@ -693,7 +702,7 @@ def machine(row):
         "gpus": 0,
         "os": os_type if os_type in ("windows", "linux") else "unknown",
         "licence": None if licence and licence.lower() == "none" else licence,
-        "spot": str(row.get("vmPriority")).lower() in ("spot", "low", "spotplus"),
+        "spot": str(row.get("vmPriority")).lower() in ("spot", "low"),
     }
 
 
@@ -793,6 +802,7 @@ def database(row, ids, kind):
         "iops": whole(row.get("storageIops"), 0, 10_000_000),
         "high_availability": yes(row.get("zoneRedundant")),
         "replicas": 0,
+        "nodes": 1,
         "licence": licence if licence in ("LicenseIncluded", "BasePrice") else None,
         "created_at": created(row.get("createdAt")),
     }
@@ -824,13 +834,15 @@ def sql(row, ids, kind):
         found.update(capacity(row.get("skuCapacity"), CAPACITY_UNITS.get(found["tier"].lower())))
     # Such as GP_S_Gen5
     found["serverless"] = "_s_" in found["sku"].lower()
-    # Azure gives -1 when there is no limit, as in Hyperscale.
+    # Azure gives -1 when there is no limit, as in Hyperscale. A named replica has no storage of
+    # its own.
     size = number(row.get("maxBytes"), 0, 10**18)
-    found["storage_gib"] = None if size is None else storage(size / GIB)
-    # The first is the standby. The others are further copies that can be read.
-    standbys = whole(row.get("standbys"), 0, 100) or 0
-    found["high_availability"] = found["high_availability"] or standbys > 0
-    found["replicas"] = max(standbys - 1, 0)
+    named = str(row.get("copyType")).lower() == "named"
+    found["storage_gib"] = None if size is None or named else storage(size / GIB)
+    # The other tiers include their standbys in the price. A pool has them for its databases.
+    if found["tier"].lower() == "hyperscale" and not row.get("poolId"):
+        found["replicas"] = whole(row.get("standbys"), 0, 100) or 0
+        found["high_availability"] = found["high_availability"] or found["replicas"] > 0
     return found
 
 
@@ -864,20 +876,14 @@ def flexible_server(row, ids, kind):
 
 
 def postgresql(row, ids):
-    return flexible_server(row, ids, "postgresql")
+    found = flexible_server(row, ids, "postgresql")
+    if row.get("clusterNodes"):
+        found["nodes"] = required(whole(row["clusterNodes"], 1, MAX_NODES))
+    return found
 
 
 def mysql(row, ids):
     return flexible_server(row, ids, "mysql")
-
-
-def count_replicas(databases, rows):
-    """A replica of PostgreSQL and MySQL names its source, so they are counted there."""
-    by_id = {azure_id.lower(): one for azure_id, one in databases}
-    for row in rows:
-        source = by_id.get(str(row.get("copyOf")).lower())
-        if source and "replica" in str(row.get("copyRole")).lower():
-            source["replicas"] = min(source["replicas"] + 1, 100)
 
 
 def storage_account(row, ids):
@@ -926,12 +932,15 @@ def read_sizes(azure, subscription, region):
     return sizes
 
 
-def fill_sizes(azure, subscription, data, part):
+def fill_sizes(azure, subscription, saved_sizes, data, part):
+    """The lists are the same for all subscriptions, so each region is read once in a run."""
     machines = data["servers"] + data["scale_sets"]
     databases = [one for one in data["databases"] if one["kind"] in ("postgresql", "mysql")]
     sizes = {}
     for region in sorted({one["region"] for one in machines + databases}):
-        sizes[region] = part("sizes", read_sizes, azure, subscription, region) or {}
+        found = part("sizes", saved_sizes.read, region, read_sizes, azure, subscription, region)
+        sizes[region] = found or {}
+    saved_sizes.save()
     for one in machines:
         fewer = one["vcpus"]
         size = sizes[one["region"]].get(one["size"].lower())
@@ -988,7 +997,7 @@ def places(azure_id):
     return {"subscription": parts[2], "group": parts[4], "name": parts[8]}
 
 
-def read_usage(azure, azure_id, one, now):
+def read_usage(azure, azure_id, now):
     """CPU and memory of a server in the last 14 days."""
     end = now.replace(minute=0, second=0, microsecond=0)
     start = end - timedelta(days=USAGE_DAYS)
@@ -1012,11 +1021,13 @@ def read_usage(azure, azure_id, one, now):
     def averages(metric):
         return [value for _, points in time_series(answer, metric) for _, value in points]
 
-    one["cpu"] = usage(averages("Percentage CPU"))
-    one["memory"] = usage([100 - value for value in averages("Available Memory Percentage")])
+    return {
+        "cpu": usage(averages("Percentage CPU")),
+        "memory": usage([100 - value for value in averages("Available Memory Percentage")]),
+    }
 
 
-def read_blobs(azure, azure_id, one, now):
+def read_blobs(azure, azure_id, now):
     """The size of the blobs of an account in each tier: the newest figure of the last days."""
     end = now.replace(minute=0, second=0, microsecond=0)
     wanted = {
@@ -1035,43 +1046,63 @@ def read_blobs(azure, azure_id, one, now):
             when, value = max(known)
             newest.append((when, short(dimensions.get("tier")) or "unknown", value))
     if not newest:
-        return  # no figure is not the same as no data, so it stays unknown
+        return {"blobs": None}  # no figure is not the same as no data
     # A tier that was emptied can stop reporting. Its last size must not count.
     oldest = max(when for when, _, _ in newest) - timedelta(days=1)
     tiers = {}
     for when, tier, value in newest:
         if when >= oldest:
             tiers[tier] = tiers.get(tier, 0) + value
-    one["blobs"] = [
-        {"tier": tier, "size_bytes": required(whole(size, 0, 10**18))}
-        for tier, size in sorted(tiers.items())
-    ]
+    return {
+        "blobs": [
+            {"tier": tier, "size_bytes": required(whole(size, 0, 10**18))}
+            for tier, size in sorted(tiers.items())
+        ]
+    }
 
 
-def for_each(what, items, read):
-    """Runs read(*item) for each, a few at a time. Raises at the end if any failed."""
-    failed = []
+def for_each(azure, saved, what, azure_ids, read, now):
+    """Runs read(azure, azure_id, now) for each that was not read yet, a few at a time."""
+    waiting = [one for one in azure_ids if one not in saved.steps]
+    total = len(waiting)
+    failed, stops = [], []
 
-    def one(item):
-        if len(failed) < MAX_FAILURES:
+    def work():
+        while len(failed) < MAX_FAILURES and not stops:
             try:
-                read(*item)
-            except Stop:
-                raise
+                azure_id = waiting.pop()
+            except IndexError:
+                return
+            try:
+                saved.read(azure_id, read, azure, azure_id, now)
+            except Stop as stop:
+                stops.append(stop)
             except Exception as error:
-                failed.append(reason(error))
+                failed.append(error)
 
-    pool = ThreadPoolExecutor(max_workers=THREADS)
+    # As daemons, they do not keep the program running when it is stopped.
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(min(THREADS, total))]
+    shown = 500
     try:
-        jobs = [pool.submit(one, item) for item in items]
-        for count, job in enumerate(as_completed(jobs), 1):
-            job.result()
-            if count % 500 == 0:
-                say(f"  {count} of {len(items)} {what}")
+        for thread in threads:
+            thread.start()
+        while not stops:
+            running = [thread for thread in threads if thread.is_alive()]
+            if not running:
+                break
+            running[0].join(0.2)
+            if total - len(waiting) >= shown:
+                say(f"  {shown} of {total} {what}")
+                saved.save()
+                shown += 500
     finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+        if stops or any(thread.is_alive() for thread in threads):
+            azure.stopped.set()
+    if stops:
+        raise stops[0]
     if failed:
-        raise Problem(f"some {what}: {failed[0]}")
+        more = f". {len(waiting)} were not tried" if waiting else ""
+        raise Problem(f"{len(failed)} {what} without an answer: {reason(failed[0])}{more}")
 
 
 # --- Costs ------------------------------------------------------------------------------------
@@ -1112,11 +1143,20 @@ def cost_rows(azure, subscription, month, groups, sums):
         },
     }
     rows = []
-    for page in azure.pages(QUERY_COSTS, {"subscription": subscription}, body=body):
+    try:
+        pages = list(azure.pages(QUERY_COSTS, {"subscription": subscription}, body=body))
+    except Problem as problem:
+        if problem.status == NO_CONTENT:
+            return []
+        raise
+    for page in pages:
         found = page.get("properties") or {}
-        if not found.get("rows"):
+        columns, values = found.get("columns"), found.get("rows")
+        if not isinstance(columns, list) or not isinstance(values, list):
+            raise Problem("Azure's answer has another form than expected")
+        if not values:
             continue
-        columns = [one["name"].lower() for one in found["columns"]]
+        columns = [one["name"].lower() for one in columns]
 
         def column(name, columns=columns):
             """Azure may name a sum as the column or as we called it."""
@@ -1129,7 +1169,7 @@ def cost_rows(azure, subscription, month, groups, sums):
         if None in wanted:
             raise Problem("Azure's answer has other columns than expected")
         usd = column("CostUSD")
-        for row in found["rows"]:
+        for row in values:
             first, second, amount, currency = (row[one] for one in wanted)
             in_usd = None if usd is None else money(row[usd])
             rows.append((first, second, required(money(amount)), in_usd, currency))
@@ -1176,23 +1216,65 @@ def short_name(value):
     return short(value) or UNASSIGNED
 
 
-def cost_lists(azure, subscription, ids, month, sums):
+def all_cost_rows(azure, subscription, month, sums):
+    """The whole month three times, each time in other groups. They must add up to the same."""
     lines = cost_rows(azure, subscription, month, LINES, sums)
     if not lines:
-        raise Problem("there are no costs for last month", NO_CONTENT)
+        return {"status": "no_data"}
     charges = cost_rows(azure, subscription, month, CHARGES, sums)
     resources = cost_rows(azure, subscription, month, RESOURCES, sums)
     check_total("kind of charge", charges, lines)
     check_total("resource", resources, lines)
-
-    rows = lines + charges + resources
-    currencies = {str(row[4]).upper() for row in rows}
+    currencies = {str(row[4]).upper() for row in lines + charges + resources}
     if len(currencies) > 1:
         raise Problem("the bill is in more than one currency")
     currency = currencies.pop()
     if not re.fullmatch(r"[A-Z]{3}", currency):
         raise Problem("the currency is not known")
-    with_usd = all(row[3] is not None for row in rows)
+    return {
+        "status": "available",
+        "currency": currency,
+        "lines": lines,
+        "charges": charges,
+        "resources": resources,
+    }
+
+
+def read_cost(azure, subscription, now):
+    """The rows of Azure, or the status that says why there are none."""
+    month = last_month(now)
+    try:
+        try:
+            return all_cost_rows(azure, subscription, month, WITH_USD)
+        except Problem as problem:
+            if problem.status != 400 or problem.code in DENIED_CODES:
+                raise
+            return all_cost_rows(azure, subscription, month, WITHOUT_USD)
+    except Problem as problem:
+        if problem.status in (401, 403) or problem.code in DENIED_CODES:
+            return {"status": "denied", "reason": str(problem)}
+        raise
+
+
+def without_cost(status):
+    return {
+        "status": status,
+        "month": None,
+        "currency": None,
+        "lines": [],
+        "charges": [],
+        "resources": [],
+    }
+
+
+def cost_lists(found, ids, now):
+    """The costs of a subscription as they go into the file."""
+    # An earlier run may have saved the amounts, which are then texts.
+    rows = {
+        name: [(*row[:2], money(row[2]), money(row[3]), None) for row in found[name]]
+        for name in COST_LIMITS
+    }
+    with_usd = all(row[3] is not None for name in rows for row in rows[name])
 
     def line(service, region):
         return long_name(service), long_name(region)
@@ -1204,50 +1286,50 @@ def cost_lists(azure, subscription, ids, month, sums):
         known = ids.listed.get(str(azure_id).lower().rstrip("/"), (None, None))
         return (*known, long_name(category))
 
+    resources = add_up(rows["resources"], RESOURCE_COST, resource, with_usd)
+    if len(resources) > COST_LIMITS["resources"]:
+        categories = {one["category"] for one in resources}
+        say(f"  More than {COST_LIMITS['resources']} costs of resources. {FOLDED}")
+        resources = fold(resources, max(COST_LIMITS["resources"] - len(categories), 0))
     return {
         "status": "available",
-        "month": month[0].strftime("%Y-%m"),
-        "currency": currency,
-        "lines": add_up(lines, ("service", "region_name"), line, with_usd),
-        "charges": add_up(charges, ("charge", "pricing"), charge, with_usd),
-        "resources": add_up(resources, ("list", "id", "category"), resource, with_usd),
+        "month": last_month(now)[0].strftime("%Y-%m"),
+        "currency": found["currency"],
+        "lines": add_up(rows["lines"], ("service", "region_name"), line, with_usd),
+        "charges": add_up(rows["charges"], ("charge", "pricing"), charge, with_usd),
+        "resources": resources,
     }
 
 
-def cost_status(error):
-    if isinstance(error, Problem):
-        if error.status == NO_CONTENT:
-            return "no_data"
-        if error.status in (401, 403) or error.code in DENIED_CODES:
-            return "denied"
-    return "error"
+RESOURCE_COST = ("list", "id", "category")
+FOLDED = "The smallest are added up without the name of the resource. The total is the same."
 
 
-def read_cost(azure, subscription, ids, now):
-    month = last_month(now)
-    try:
-        try:
-            return cost_lists(azure, subscription, ids, month, WITH_USD)
-        except Problem as problem:
-            if problem.status != 400 or problem.code in DENIED_CODES:
-                raise
-            return cost_lists(azure, subscription, ids, month, WITHOUT_USD)
-    except Stop:
-        raise
-    except Exception as error:
-        status = cost_status(error)
-        if status == "no_data":
-            say("  Azure has no costs for last month")
-        else:
-            say(f"  Could not read costs ({reason(error)})")
-        return {
-            "status": status,
-            "month": None,
-            "currency": None,
-            "lines": [],
-            "charges": [],
-            "resources": [],
-        }
+def fold(entries, keep):
+    """Costs of resources, in which only the `keep` largest still name the resource."""
+    named = [place for place, one in enumerate(entries) if one["id"]]
+    named.sort(key=lambda place: -abs(Decimal(entries[place]["amount"])))
+    kept = set(named[:keep])
+    rows = [
+        (
+            (one["list"], one["id"]) if place in kept else (None, None),
+            one["category"],
+            Decimal(one["amount"]),
+            money(one["usd"]),
+            None,
+        )
+        for place, one in enumerate(entries)
+    ]
+    with_usd = all(row[3] is not None for row in rows)
+    return add_up(rows, RESOURCE_COST, lambda known, category: (*known, category), with_usd)
+
+
+def commitments_without_cost(cost):
+    """Pay-as-you-go accounts get neither the purchase of a commitment nor its share of a cost."""
+    return any(
+        one["pricing"] in ("Reservation", "SavingsPlan") and abs(Decimal(one["amount"])) < 1
+        for one in cost["charges"]
+    )
 
 
 # --- One subscription -------------------------------------------------------------------------
@@ -1264,10 +1346,10 @@ def convert(rows, ids, make):
     return found, odd
 
 
-def add_sql_editions(azure, subscription, servers):
+def add_sql_editions(rows, servers):
     """SQL Server on servers, from Azure's own list of them."""
     by_id = {azure_id.lower(): one for azure_id, one in servers}
-    for row in read_rows(azure, subscription, SQL_ON_SERVERS):
+    for row in rows:
         one = by_id.get(str(row.get("serverId")).lower())
         edition = short(row.get("sqlEdition"))
         if edition and edition.lower() == "unknown":
@@ -1285,8 +1367,11 @@ def uniform_scale_set(row, ids):
     return None if flexible else scale_set(row, ids)
 
 
-def read_subscription(azure, key, name, subscription, now):
-    """Everything about one subscription, as it goes into the file."""
+def read_subscription(azure, saved, saved_sizes, key, name, subscription, now):
+    """Everything about one subscription, as it goes into the file.
+
+    What an earlier run read is in `saved`, and is not read again.
+    """
     unread = set()
     ids = Ids(key, subscription)
 
@@ -1298,15 +1383,17 @@ def read_subscription(azure, key, name, subscription, now):
             raise
         except Exception as error:
             unread.add(name)
+            saved.failed = True
             say(f"  Could not read {name.replace('_', ' ')} ({reason(error)})")
             return None
+
+    def rows_of(name, text):
+        return part(name, saved.read, text, read_rows, azure, subscription, text) or []
 
     def listed(name, *queries):
         """[(Azure's ID, item)] of all queries, each with the function that makes an item."""
         found = []
-        read = [
-            (part(name, read_rows, azure, subscription, text) or [], make) for text, make in queries
-        ]
+        read = [(rows_of(name, text), make) for text, make in queries]
         ids.add(name, [row["id"] for rows, _ in read for row in rows])
         # After those of the list itself, because these may not be in the file.
         ids.add(
@@ -1323,12 +1410,11 @@ def read_subscription(azure, key, name, subscription, now):
                 say(f"  Left out {odd} of the {name.replace('_', ' ')}: a value is not usable")
         for azure_id, one in found:
             ids.listed[azure_id.lower()] = (name, one["id"])
-        count_replicas(found, [row for rows, _ in read for row in rows])
         return found
 
     servers = listed("servers", (SERVERS, server))
     if servers:
-        part("servers", add_sql_editions, azure, subscription, servers)
+        part("servers", add_sql_editions, rows_of("servers", SQL_ON_SERVERS), servers)
     accounts = listed("storage_accounts", (STORAGE_ACCOUNTS, storage_account))
     found = {
         "servers": servers,
@@ -1346,23 +1432,32 @@ def read_subscription(azure, key, name, subscription, now):
     }
     data = {name: [one for _, one in items] for name, items in found.items()}
     check_limits(data, LIMITS)
-    fill_sizes(azure, subscription, data, part)
 
-    running = [item for item in servers if item[1]["state"] == "running"]
-    with_blobs = [item for item in accounts if item[1]["blobs"] is None]
-    say(f"  Metrics of {len(running)} servers and {len(with_blobs)} storage accounts")
-    part("usage", for_each, "servers", running, lambda *item: read_usage(azure, *item, now))
-    part(
-        "storage_accounts",
-        for_each,
-        "storage accounts",
-        with_blobs,
-        lambda *item: read_blobs(azure, *item, now),
-    )
-
-    cost = read_cost(azure, subscription, ids, now)
-    if cost["status"] in ("denied", "error"):
+    # The costs first. They take little time and matter most.
+    found = part("cost", saved.read, "cost", read_cost, azure, subscription, now)
+    status = found["status"] if found else "error"
+    if status == "available":
+        cost = part("cost", cost_lists, found, ids, now) or without_cost("error")
+    else:
+        cost = without_cost(status)
+    if status == "denied":
         unread.add("cost")
+        say(f"  You may not see the costs ({found['reason']})")
+    elif status == "no_data":
+        say("  Azure has no costs for last month")
+    saved.save()
+
+    fill_sizes(azure, subscription, saved_sizes, data, part)
+    running = {azure_id: one for azure_id, one in servers if one["state"] == "running"}
+    with_blobs = {azure_id: one for azure_id, one in accounts if one["blobs"] is None}
+    say(f"  Metrics of {len(running)} servers and {len(with_blobs)} storage accounts")
+    part("usage", for_each, azure, saved, "servers", running, read_usage, now)
+    part(
+        "storage_accounts", for_each, azure, saved, "storage accounts", with_blobs, read_blobs, now
+    )
+    for azure_id, one in [*running.items(), *with_blobs.items()]:
+        one.update(saved.steps.get(azure_id, {}))
+
     for items in data.values():
         items.sort(key=lambda one: one["id"])
     about = {"key": key, "name": name, "unread": sorted(unread), "cost": cost}
@@ -1376,7 +1471,7 @@ def check_limit(what, items, limit):
     if len(items) > limit:
         raise Stop(
             f"There are {len(items)} {what}, more than the {limit} the file can hold. "
-            "Nothing was written. Choose fewer subscriptions with --subscription, "
+            "No file was written. Choose fewer subscriptions with --subscription, "
             "or contact MigrateIQ."
         )
 
@@ -1408,23 +1503,33 @@ def count_parts(value):
     )
 
 
-def check_complexity(inventory):
-    containers, commas = count_parts(inventory)
-    if containers > MAX_CONTAINERS or commas > MAX_COMMAS:
-        raise Stop(
-            "The result has more entries than MigrateIQ accepts. Nothing was written. "
-            "Choose fewer subscriptions with --subscription."
-        )
+def encoded(value):
+    # Decimals become texts. Only what is kept for a later run has them.
+    return json.dumps(value, allow_nan=False, separators=(",", ":"), default=str).encode()
 
 
-def write_private(path, value):
-    """Write JSON in one step, readable only by this user."""
-    data = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
-    if len(data) > MAX_FILE_BYTES:
-        raise Stop(
-            "The result is larger than 10 MiB, the most that MigrateIQ accepts. "
-            "Choose fewer subscriptions with --subscription."
-        )
+def fitting(inventory):
+    """The content of the file. If it is too large, fewer costs name their resource."""
+    costs = [one["cost"] for one in inventory["subscriptions"]]
+    full = [cost["resources"] for cost in costs]
+    for tenths in range(10, -1, -1):
+        if tenths < 10:
+            for place, cost in enumerate(costs):
+                cost["resources"] = fold(full[place], len(full[place]) * tenths // 10)
+        data = encoded(inventory)
+        containers, commas = count_parts(inventory)
+        if len(data) <= MAX_FILE_BYTES and containers <= MAX_CONTAINERS and commas <= MAX_COMMAS:
+            if tenths < 10:
+                say(f"The file would be too large with all costs of resources. {FOLDED}")
+            return data
+    raise Stop(
+        "The result is larger than MigrateIQ accepts. No file was written. "
+        "Choose fewer subscriptions with --subscription."
+    )
+
+
+def write_private(path, data):
+    """Write a file in one step, readable only by this user."""
     handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path))  # creates it with mode 0600
     try:
         with os.fdopen(handle, "wb") as file:
@@ -1439,61 +1544,98 @@ def fingerprint(*texts):
     return hashlib.sha256(":".join(["migrateiq", *texts]).lower().encode()).hexdigest()
 
 
+class Saved:
+    """The finished steps of one subscription, so that a run that was cut off can continue.
+
+    A step is one list, the costs, or the metrics of one server. They are kept as Azure gave them,
+    IDs included, in a file that only this user can open.
+    """
+
+    def __init__(self, path, owner, now):
+        self._path = path  # None: keep nothing
+        self._owner = owner
+        self._at = now
+        self.steps = {}
+        self.failed = False
+        if path:
+            self._load(now)
+
+    def _load(self, now):
+        try:
+            with open(self._path, encoding="utf-8") as file:
+                saved = json.load(file)
+            at = read_time(saved["saved_at"])
+            same = (saved["owner"], saved["version"]) == (self._owner, VERSION)
+            # The costs are those of the month before the one in which they were read.
+            same_month = (at.year, at.month) == (now.year, now.month)
+            fresh = timedelta(0) <= now - at < timedelta(hours=CACHE_HOURS)
+            if same and same_month and fresh:
+                self.steps = dict(saved["steps"])
+                self._at = at
+        except (AttributeError, OSError, ValueError, KeyError, TypeError):
+            return
+
+    def read(self, step, read, *args):
+        """What `read` gives, or what it gave in an earlier run."""
+        if step not in self.steps:
+            self.steps[step] = read(*args)
+        return self.steps[step]
+
+    def save(self):
+        if not self._path:
+            return
+        value = {
+            "owner": self._owner,
+            "version": VERSION,
+            "saved_at": time_text(self._at),
+            "steps": dict(self.steps),  # a copy, because other threads can still add to it
+        }
+        try:
+            write_private(self._path, encoded(value))
+        except OSError:
+            self._path = None
+            say("  What was read cannot be kept for a later run. Is the disk full?")
+
+
 class Cache:
-    """Finished subscriptions, so that a run that was cut off can continue."""
+    """The private folder for what was read."""
 
     def __init__(self, folder, tenant, now):
-        self.folder = folder
-        self.tenant = tenant
-        self.now = now
+        self._folder = None
+        self._tenant = tenant
+        self._now = now
+        new = True
         try:
             os.mkdir(folder, 0o700)
         except FileExistsError:
-            found = os.lstat(folder)
-            private = stat.S_ISDIR(found.st_mode) and not found.st_mode & 0o077
-            if not private or found.st_uid != os.getuid():
-                raise Stop(
-                    f"The folder {os.path.basename(folder)} is not private. "
-                    "Delete it and run the collector again."
-                ) from None
+            new = False
+        except OSError:
+            raise Stop(
+                "The collector cannot write in this folder. Run it in your own folder: cd ~"
+            ) from None
+        found = os.lstat(folder)
+        private = stat.S_ISDIR(found.st_mode) and not found.st_mode & 0o077
+        if private and found.st_uid == os.getuid():
+            self._folder = folder
+            return
+        say(f"The folder {os.path.basename(folder)} cannot be private here, so nothing is kept in")
+        say("between. If the run is cut off, it starts from the beginning.")
+        if new:
+            os.rmdir(folder)
 
-    def _path(self, subscription):
-        return os.path.join(self.folder, fingerprint(subscription)[:32] + ".json")
+    def open(self, what):
+        path = self._folder and os.path.join(self._folder, fingerprint(what)[:32] + ".json")
+        return Saved(path, fingerprint(self._tenant, what), self._now)
 
-    def save(self, subscription, data):
-        value = {
-            "owner": fingerprint(self.tenant, subscription),
-            "version": VERSION,
-            "saved_at": time_text(self.now),
-            "data": data,
-        }
-        write_private(self._path(subscription), value)
-
-    def load(self, subscription, key, name):
-        """What an earlier run saved, or None. The key is in the IDs, so it must be the same."""
-        try:
-            with open(self._path(subscription), encoding="utf-8") as file:
-                saved = json.load(file)
-            if (saved["owner"], saved["version"]) != (
-                fingerprint(self.tenant, subscription),
-                VERSION,
-            ):
-                return None
-            at = read_time(saved["saved_at"])
-            data = {part: list(saved["data"][part]) for part in ("subscriptions", *LIMITS)}
-            (about,) = data["subscriptions"]
-            # The costs are those of the month before the one in which they were read.
-            same_month = (at.year, at.month) == (self.now.year, self.now.month)
-            if about["key"] != key or not same_month:
-                return None
-            about["name"] = name
-            fresh = timedelta(0) <= self.now - at < timedelta(hours=CACHE_HOURS)
-        except (AttributeError, OSError, ValueError, KeyError, TypeError):
-            return None
-        return data if fresh else None
+    def advice(self):
+        if self._folder:
+            return "What was read is kept for 24 hours. The same command does not read it again."
+        return "What was read is not kept. The same command starts from the beginning."
 
     def remove(self):
-        shutil.rmtree(self.folder, ignore_errors=True)
+        if self._folder:
+            shutil.rmtree(self._folder, ignore_errors=True)
+            self._folder = None
 
 
 # --- Main -------------------------------------------------------------------------------------
@@ -1526,10 +1668,11 @@ def choose(found, wanted):
     """The subscriptions to read: those named, or all that are enabled."""
     if not wanted:
         chosen = [one for one in found if one[2] == "Enabled"]
-        others = [clean(one[0]) or "no name" for one in found if one[2] != "Enabled"]
+        others = [one for one in found if one[2] != "Enabled"]
         if others:
-            say(f"Not read, because they are not enabled: {', '.join(others)}")
-            say("To read one of them, name it with --subscription.")
+            names = [f"{clean(one[0]) or 'no name'} ({short(one[2])})" for one in others]
+            say(f"Not read, because they are not enabled: {', '.join(names)}")
+            say("They can still have costs. To read one of them, name it with --subscription.")
         if not chosen:
             raise Stop("There is no enabled subscription that you can see. Nothing was read.")
         return chosen
@@ -1551,8 +1694,10 @@ def choose(found, wanted):
 
 def confirm(ask):
     say("This only reads. Nothing in your Azure subscriptions is changed.")
-    say("Microsoft can charge for requests for metrics. This sends about one for each running")
-    say("server and one for each storage account.")
+    say("It sends about one request for metrics for each running server and each storage account.")
+    say("Microsoft's price in December 2026: 1,000,000 requests a month free,")
+    say("then 0.01 USD for 1,000.")
+    say("Cloud Shell closes after 20 minutes without a key press. Press Enter now and then.")
     if not ask:
         return
     try:
@@ -1563,35 +1708,57 @@ def confirm(ask):
         raise Stop("Stopped. Nothing was read.")
 
 
+def warn_early(now):
+    if now.day <= LAST_DAY_OF_CHANGES:
+        say(f"Note: until day {LAST_DAY_OF_CHANGES} of a month, Microsoft can still change")
+        say("the costs of the month before. For final costs, run this from day 6.")
+
+
+def missing(what, items, total):
+    if items:
+        say(f"{what}: {len(items)} of {total}")
+
+
 def summary(inventory):
     subscriptions = inventory["subscriptions"]
     unread = [one for one in subscriptions if one["unread"]]
-    running = sum(one["state"] == "running" for one in inventory["servers"])
+    used = [one for one in inventory["servers"] if one["state"] == "running"]
     costs = sum(one["cost"]["status"] == "available" for one in subscriptions)
     say()
     say(f"Subscriptions:    {len(subscriptions)}, {len(unread)} not fully read")
-    say(f"Servers:          {len(inventory['servers'])}, {running} running")
+    say(f"Servers:          {len(inventory['servers'])}, {len(used)} running")
     for name in ("scale_sets", "disks", "databases", "storage_accounts"):
         say(f"{name.replace('_', ' ').capitalize() + ':':<18}{len(inventory[name])}")
     say(f"Costs:            of {costs} subscriptions")
+    machines = inventory["servers"] + inventory["scale_sets"]
+    accounts = inventory["storage_accounts"]
+    total = f"{len(used)} running servers"
+    missing("Without CPU figures", [one for one in used if not one["cpu"]], total)
+    missing("Without memory figures", [one for one in used if not one["memory"]], total)
+    missing(
+        "Without vCPU and memory of their size",
+        [one for one in machines if one["vcpus"] is None],
+        f"{len(machines)} servers and scale sets",
+    )
+    missing(
+        "Without the size of their blobs",
+        [one for one in accounts if one["blobs"] is None],
+        f"{len(accounts)} storage accounts",
+    )
     for one in unread:
         say(f"Not read in {one['name']}: {', '.join(one['unread']).replace('_', ' ')}")
     if all("servers" in one["unread"] for one in subscriptions):
         say("The servers could not be read in any subscription.")
         say("Check that you have the role Reader, then run the collector again.")
     say("Azure does not say what you may not see. Check that these numbers look right.")
-    say()
-    say(f"Written: {OUTPUT}")
-    say("Next: Download the file now (Manage files > Download) and upload it to MigrateIQ.")
-    say("Cloud Shell can delete it when it closes.")
+    for one in subscriptions:
+        if commitments_without_cost(one["cost"]):
+            say(f"The costs of {one['name']} are too low. It uses reservations or savings plans,")
+            say("and Azure gives their cost only for some kinds of contract.")
 
 
-def run(label, wanted, ask):
-    check_cloud()
-    # The only clock reading: the cost month must be the one before `collected_at`.
-    now = datetime.now(UTC).replace(microsecond=0)
-    folder = os.getcwd()
-    azure = Azure()
+def prepare(azure, wanted, ask, now):
+    """[(key, name, ID)] of the subscriptions to read, after the customer agreed."""
     chosen = choose(list_subscriptions(azure), wanted)
     check_limit("subscriptions", chosen, MAX_SUBSCRIPTIONS)
     named = [
@@ -1601,19 +1768,25 @@ def run(label, wanted, ask):
     say("Subscriptions to read:")
     for _, name, _ in named:
         say(f"  {name}")
+    say("Those of other tenants are not in this list. For another tenant, run: az login --tenant")
+    say("with its name, and then the collector again.")
+    warn_early(now)
     confirm(ask)
+    return named
 
-    cache = Cache(os.path.join(folder, CACHE_FOLDER), azure.tenant, now)
+
+def collect(azure, cache, named, label, path, now):
     result = {name: [] for name in ("subscriptions", *LIMITS)}
+    saved_sizes = cache.open("sizes")
+    complete = True
     for key, name, subscription in named:
-        data = cache.load(subscription, key, name)
-        if data:
-            say(f"{name}: already read, not read again")
-        else:
-            say(f"{name}: reading")
-            data = read_subscription(azure, key, name, subscription, now)
-            if not data["subscriptions"][0]["unread"]:
-                cache.save(subscription, data)
+        saved = cache.open(subscription)
+        say(f"{name}: reading" + (" what an earlier run did not" if saved.steps else ""))
+        try:
+            data = read_subscription(azure, saved, saved_sizes, key, name, subscription, now)
+        finally:
+            saved.save()
+        complete = complete and not saved.failed
         for part, items in data.items():
             result[part] += items
         check_all_limits(result)
@@ -1625,10 +1798,18 @@ def run(label, wanted, ask):
         "collected_at": time_text(now),
         **result,
     }
-    check_complexity(inventory)
-    write_private(os.path.join(folder, OUTPUT), inventory)
-    cache.remove()
+    write_private(path, fitting(inventory))
     summary(inventory)
+    warn_early(now)
+    if complete:
+        cache.remove()
+    else:
+        say("Something could not be read. To try only that again, run the same command.")
+        say(cache.advice())
+    say()
+    say(f"Written: {path}")
+    say("Next: Download the file now (Manage files > Download) and upload it to MigrateIQ.")
+    say("Cloud Shell can delete it when it closes.")
 
 
 def main(argv=None):
@@ -1642,18 +1823,27 @@ def main(argv=None):
     )
     parser.add_argument("--yes", action="store_true", help="do not ask before starting")
     arguments = parser.parse_args(argv)
+    # The only clock reading: the cost month must be the one before `collected_at`.
+    now = datetime.now(UTC).replace(microsecond=0)
+    folder = os.getcwd()
+    cache = None
     try:
-        run(arguments.label, arguments.subscription, ask=not arguments.yes)
+        check_cloud()
+        azure = Azure()
+        named = prepare(azure, arguments.subscription, not arguments.yes, now)
+        cache = Cache(os.path.join(folder, CACHE_FOLDER), azure.tenant, now)
+        collect(azure, cache, named, arguments.label, os.path.join(folder, OUTPUT), now)
+        return 0
     except Stop as stop:
-        say(str(stop))
-        return 1
+        code, text = 1, str(stop)
     except KeyboardInterrupt:
-        say("\nStopped. Run the same command to continue.")
-        return 130
+        code, text = 130, "\nStopped."
     except Exception as error:  # never a traceback: it could show Azure's messages
-        say(f"The collector stopped because of an unexpected problem ({reason(error)}).")
-        return 1
-    return 0
+        code, text = 1, f"The collector stopped because of an unexpected problem ({reason(error)})."
+    say(text)
+    if cache:
+        say(cache.advice())
+    return code
 
 
 if __name__ == "__main__":
