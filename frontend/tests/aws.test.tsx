@@ -637,10 +637,10 @@ describe("the page", () => {
 
   const messagesOf = (file: string): string[] => {
     const source = readFileSync(resolve(import.meta.dirname, "../../backend/src/migrateiq/core", file), "utf8");
-    return [...(/^_MESSAGES = \{([\s\S]*?)^\}/m.exec(source)?.[1] ?? "").matchAll(/^ {4}"(\w+)":/gm)].map((m) => m[1] ?? "");
+    return [...(/^_?MESSAGES[^=\n]* = \{([\s\S]*?)^\}/m.exec(source)?.[1] ?? "").matchAll(/^ {4}"(\w+)":/gm)].map((m) => m[1] ?? "");
   };
   it("never shows a code of an AWS file raw when it is not known what the assessment is", async () => {
-    const codes = [...messagesOf("aws_inventory.py"), "result_too_large"];
+    const codes = [...messagesOf("inventory_checks.py"), ...messagesOf("aws_inventory.py"), "result_too_large"];
     expect(codes.length).toBeGreaterThan(15);
     listAnswer = () => Promise.resolve(jsonResponse(500, {}));
     for (const code of codes) {

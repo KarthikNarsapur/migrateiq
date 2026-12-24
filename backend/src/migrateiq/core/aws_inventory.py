@@ -13,16 +13,43 @@ and a refusal would cost the customer the whole file. Any CSV or XLSX export mus
 
 from __future__ import annotations
 
-import json
-import math
 import re
-import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, NoReturn
+from functools import partial
+from typing import Any
+
+from migrateiq.core.inventory_checks import (
+    MESSAGES,
+    BadValueError,
+    Check,
+    Limits,
+    Usage,
+    anything,
+    boolean,
+    clean,
+    collector_version,
+    decimal,
+    integer,
+    is_last_full_month,
+    list_of,
+    number,
+    object_of,
+    one_of,
+    optional,
+    pattern,
+    read_document,
+    require_unique,
+    text,
+    totals,
+    unique,
+    usage,
+    utc_time,
+    year_month,
+)
 
 FORMAT = "migrateiq-aws-inventory"
 
@@ -34,7 +61,6 @@ MAX_BYTES = 10 * 1024 * 1024
 MAX_DEPTH = 5
 MAX_CONTAINERS = 300_000
 MAX_COMMAS = 600_000
-MAX_NUMBER_LENGTH = 32
 
 MAX_REGIONS = 60
 MAX_SERVERS = 5_000
@@ -58,8 +84,6 @@ MAX_COUNT = 10**18  # bytes and objects in a bucket
 
 # Allowed difference between `servers_by_payment` and the lines, per Region and usage type.
 ROUNDING = Decimal("0.01")
-# CloudWatch averages can differ from the maximum in the last digits.
-PERCENT_ROUNDING = 0.01
 
 WARNING_PAYMENTS_EXCEED_LINES = "servers_by_payment_exceeds_lines"
 
@@ -70,27 +94,9 @@ MORE_PARTS = frozenset(
 )
 
 _MESSAGES = {
-    "invalid_input": "The upload was not provided as bytes.",
-    "empty_file": "The file is empty.",
-    "file_too_large": "The file is larger than the maximum allowed size.",
-    "invalid_encoding": "The file is not valid UTF-8 text.",
-    "too_complex": "The file has too many values or is nested too deeply.",
-    "malformed_json": "The file could not be read as JSON.",
+    **MESSAGES,
     "not_an_inventory": "The file is not a MigrateIQ AWS inventory.",
-    "unsupported_version": "This version of the inventory file is not supported.",
-    "duplicate_field": "A field appears more than once.",
-    "unknown_field": "The file has a field that is not part of the format.",
-    "missing_field": "A required field is missing.",
-    "wrong_type": "A value has the wrong type.",
-    "invalid_number": "A value is not a valid number.",
-    "out_of_range": "A number is outside the allowed range.",
-    "invalid_value": "A value is not one of the allowed values.",
-    "text_too_long": "A text is longer than the maximum allowed.",
-    "control_characters": "A text contains control or invisible characters.",
-    "too_many_items": "A list has more entries than the maximum allowed.",
-    "duplicate_item": "An entry appears more than once in a list.",
     "unknown_region": "An entry is in a Region that the file does not list.",
-    "inconsistent": "Values in the file contradict each other.",
 }
 
 
@@ -106,14 +112,6 @@ class AwsInventoryError:
 class RegionStatus:
     region: str
     unread: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class Usage:
-    hours: int
-    average: float
-    p95: float
-    maximum: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,32 +341,13 @@ class AwsInventory:
 
 
 # ---------------------------------------------------------------------------
-# Checks. Each takes a decoded JSON value and returns the clean value or raises _BadValueError.
+# The format
 # ---------------------------------------------------------------------------
 
-type _Check = Callable[[Any], Any]
-
-
-class _BadValueError(Exception):
-    """Internal: carries a code and the place, never the value."""
-
-    def __init__(self, code: str, where: str = "") -> None:
-        super().__init__(code)
-        self.code = code
-        self.where = where
-
-
-# Unlike core/inventory.py, private-use (Co) and unassigned (Cn) characters are accepted: an icon,
-# or an emoji newer than Python's Unicode tables, must not cost the customer the whole file.
-_FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 # Letters or digits on either side mean a resource ID or a hash, not an account ID.
 _ACCOUNT_ID = re.compile(r"(?<![0-9A-Za-z])[0-9]{12}(?![0-9A-Za-z])")
 _ACCOUNT = "ACCOUNT"
 
-_DECIMAL = re.compile(r"-?[0-9]{1,12}(?:\.[0-9]{1,10})?")
-_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-_MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
-_COLLECTOR_VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}")
 _REGION = re.compile(r"[a-z]{2,8}(?:-[a-z]{2,16}){1,3}-[0-9]{1,2}")
 _SERVER_ID = re.compile(r"i-(?:[0-9a-f]{8}|[0-9a-f]{17})")
 _DISK_ID = re.compile(r"vol-(?:[0-9a-f]{8}|[0-9a-f]{17})")
@@ -377,174 +356,25 @@ _ADDRESS_ID = re.compile(r"eipalloc-(?:[0-9a-f]{8}|[0-9a-f]{17})")
 _SNAPSHOT_ID = re.compile(r"snap-(?:[0-9a-f]{8}|[0-9a-f]{17})")
 _FILE_SYSTEM_ID = re.compile(r"fs-(?:[0-9a-f]{8}|[0-9a-f]{17})")
 
-
-def _string(value: Any) -> str:
-    if type(value) is not str:
-        raise _BadValueError("wrong_type")
-    return value
-
-
-def _clean(value: Any, limit: int) -> str:
-    """NFC-normalised and trimmed, without account IDs."""
-    text = _string(value)
-    if len(text) > limit:
-        raise _BadValueError("text_too_long")
-    if not (text.isascii() and text.isprintable()):
-        if any(unicodedata.category(ch) in _FORBIDDEN_CATEGORIES for ch in text):
-            raise _BadValueError("control_characters")
-        text = unicodedata.normalize("NFC", text)
-    return _ACCOUNT_ID.sub(_ACCOUNT, text.strip())
-
-
-def _text(limit: int) -> _Check:
-    def check(value: Any) -> str:
-        text = _clean(value, limit)
-        if not text:
-            raise _BadValueError("invalid_value")
-        return text
-
-    return check
+_redact = partial(_ACCOUNT_ID.sub, _ACCOUNT)
 
 
 def _name_tag(value: Any) -> str | None:
     """AWS allows an empty `Name` tag. It means the same as no tag."""
-    return _clean(value, LONG_TEXT) or None
-
-
-def _pattern(pattern: re.Pattern[str]) -> _Check:
-    def check(value: Any) -> str:
-        if not pattern.fullmatch(_string(value)):
-            raise _BadValueError("invalid_value")
-        return value
-
-    return check
-
-
-def _one_of(*allowed: str) -> _Check:
-    def check(value: Any) -> str:
-        if _string(value) not in allowed:
-            raise _BadValueError("invalid_value")
-        return value
-
-    return check
-
-
-def _integer(low: int, high: int) -> _Check:
-    def check(value: Any) -> int:
-        if type(value) is not int:  # bool is a subclass of int
-            raise _BadValueError("wrong_type")
-        if not low <= value <= high:
-            raise _BadValueError("out_of_range")
-        return value
-
-    return check
-
-
-def _number(high: int) -> _Check:
-    def check(value: Any) -> float:
-        if type(value) not in (int, float):
-            raise _BadValueError("wrong_type")
-        if not 0 <= value <= high:
-            raise _BadValueError("out_of_range")
-        return float(value)
-
-    return check
-
-
-def _boolean(value: Any) -> bool:
-    if type(value) is not bool:
-        raise _BadValueError("wrong_type")
-    return value
-
-
-def _decimal(value: Any) -> Decimal:
-    if not _DECIMAL.fullmatch(_string(value)):
-        raise _BadValueError("invalid_number")
-    return Decimal(value)
+    return clean(value, LONG_TEXT, _redact) or None
 
 
 def _positive_decimal(value: Any) -> Decimal:
-    number = _decimal(value)
-    if number < 0:
-        raise _BadValueError("out_of_range")
-    return number
+    found = decimal(value)
+    if found < 0:
+        raise BadValueError("out_of_range")
+    return found
 
 
-def _time(value: Any) -> datetime:
-    if not _TIME.fullmatch(_string(value)):
-        raise _BadValueError("invalid_value")
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        raise _BadValueError("invalid_value") from None
-
-
-def _optional(check: _Check) -> _Check:
-    return lambda value: None if value is None else check(value)
-
-
-def _list(check: _Check, limit: int) -> _Check:
-    def read(value: Any) -> tuple[Any, ...]:
-        if type(value) is not list:
-            raise _BadValueError("wrong_type")
-        if len(value) > limit:
-            raise _BadValueError("too_many_items")
-        items = []
-        for index, item in enumerate(value):
-            try:
-                items.append(check(item))
-            except _BadValueError as bad:
-                raise _BadValueError(bad.code, f"[{index}]{bad.where}") from None
-        return tuple(items)
-
-    return read
-
-
-def _unique(check: _Check) -> _Check:
-    def read(value: Any) -> tuple[Any, ...]:
-        items = check(value)
-        if len(set(items)) != len(items):
-            raise _BadValueError("duplicate_item")
-        return items
-
-    return read
-
-
-def _object(build: Callable[..., Any], fields: Mapping[str, _Check]) -> _Check:
-    def read(value: Any) -> Any:
-        if type(value) is not dict:
-            raise _BadValueError("wrong_type")
-        if value.keys() != fields.keys():
-            unknown = value.keys() - fields.keys()
-            raise _BadValueError("unknown_field" if unknown else "missing_field")
-        clean = {}
-        for name, check in fields.items():
-            try:
-                # `class` is a Python keyword.
-                clean["class_name" if name == "class" else name] = check(value[name])
-            except _BadValueError as bad:
-                raise _BadValueError(bad.code, f".{name}{bad.where}") from None
-        return build(**clean)
-
-    return read
-
-
-# ---------------------------------------------------------------------------
-# The format
-# ---------------------------------------------------------------------------
-
-_short = _text(SHORT_TEXT)
-_long = _text(LONG_TEXT)
-_region = _pattern(_REGION)
-_percent = _number(100)
-_rate = _optional(_integer(0, MAX_RATE))
-
-
-def _build_usage(**fields: Any) -> Usage:
-    usage = Usage(**fields)
-    if max(usage.average, usage.p95) > usage.maximum + PERCENT_ROUNDING:
-        raise _BadValueError("inconsistent")
-    return usage
+_short = text(SHORT_TEXT, _redact)
+_long = text(LONG_TEXT, _redact)
+_region = pattern(_REGION)
+_rate = optional(integer(0, MAX_RATE))
 
 
 def _build_database(**fields: Any) -> Database:
@@ -554,14 +384,14 @@ def _build_database(**fields: Any) -> Database:
     else:
         wrong = database.class_name is None
     if wrong:
-        raise _BadValueError("inconsistent")
+        raise BadValueError("inconsistent")
     return database
 
 
 def _build_commitment(**fields: Any) -> Commitment:
     commitment = Commitment(**fields)
     if (commitment.kind == "savings_plan") != (commitment.hourly_commitment is not None):
-        raise _BadValueError("inconsistent")
+        raise BadValueError("inconsistent")
     return commitment
 
 
@@ -572,107 +402,99 @@ def _build_cost(**fields: Any) -> Cost:
     else:
         wrong = any(value for name, value in fields.items() if name != "status")
     if wrong:
-        raise _BadValueError("inconsistent")
+        raise BadValueError("inconsistent")
     return cost
 
 
-_usage = _optional(
-    _object(
-        _build_usage,
-        {"hours": _integer(1, 336), "average": _percent, "p95": _percent, "maximum": _percent},
-    )
-)
-
-
-def _read_region(parts: frozenset[str]) -> _Check:
-    return _object(
+def _read_region(parts: frozenset[str]) -> Check:
+    return object_of(
         RegionStatus,
-        {"region": _region, "unread": _unique(_list(_one_of(*parts), len(parts)))},
+        {"region": _region, "unread": unique(list_of(one_of(*parts), len(parts)))},
     )
 
 
-_read_server = _object(
+_read_server = object_of(
     AwsServer,
     {
-        "id": _pattern(_SERVER_ID),
-        "name": _optional(_name_tag),
+        "id": pattern(_SERVER_ID),
+        "name": optional(_name_tag),
         "region": _region,
-        "state": _one_of("pending", "running", "stopping", "stopped", "shutting-down"),
+        "state": one_of("pending", "running", "stopping", "stopped", "shutting-down"),
         "type": _short,
         "platform": _long,
         "operation": _long,
-        "tenancy": _one_of("default", "dedicated", "host"),
-        "lifecycle": _one_of("on-demand", "spot", "other"),
-        "launched_at": _time,
-        "cpu": _usage,
-        "memory": _usage,
+        "tenancy": one_of("default", "dedicated", "host"),
+        "lifecycle": one_of("on-demand", "spot", "other"),
+        "launched_at": utc_time,
+        "cpu": usage,
+        "memory": usage,
     },
 )
 
-_DISK: Mapping[str, _Check] = {
-    "id": _pattern(_DISK_ID),
+_DISK: Mapping[str, Check] = {
+    "id": pattern(_DISK_ID),
     "region": _region,
-    "type": _one_of("gp2", "gp3", "io1", "io2", "st1", "sc1", "standard"),
-    "size_gib": _integer(1, MAX_GIB),
+    "type": one_of("gp2", "gp3", "io1", "io2", "st1", "sc1", "standard"),
+    "size_gib": integer(1, MAX_GIB),
     "iops": _rate,
     "throughput_mibps": _rate,
-    "state": _one_of("creating", "available", "in-use", "deleting", "deleted", "error"),
-    "attached_to": _unique(_list(_pattern(_SERVER_ID), MAX_ATTACHMENTS)),
+    "state": one_of("creating", "available", "in-use", "deleting", "deleted", "error"),
+    "attached_to": unique(list_of(pattern(_SERVER_ID), MAX_ATTACHMENTS)),
 }
 
-_DATABASE: Mapping[str, _Check] = {
+_DATABASE: Mapping[str, Check] = {
     "id": _long,
-    "kind": _one_of("instance", "cluster"),
-    "cluster_id": _optional(_long),
+    "kind": one_of("instance", "cluster"),
+    "cluster_id": optional(_long),
     "region": _region,
     "engine": _short,
     "engine_version": _short,
     "status": _short,
-    "class": _optional(_short),
-    "multi_az": _boolean,
-    "licence": _optional(_short),
-    "storage_type": _optional(_short),
-    "storage_gib": _optional(_number(MAX_GIB)),
+    "class": optional(_short),
+    "multi_az": boolean,
+    "licence": optional(_short),
+    "storage_type": optional(_short),
+    "storage_gib": optional(number(MAX_GIB)),
     "iops": _rate,
     "throughput_mibps": _rate,
-    "cpu": _usage,
+    "cpu": usage,
 }
 
-_read_bucket = _object(
+_read_bucket = object_of(
     Bucket,
     {
         "name": _long,
-        "region": _optional(_region),
-        "storage": _list(
-            _object(BucketStorage, {"class": _short, "size_bytes": _integer(0, MAX_COUNT)}),
+        "region": optional(_region),
+        "storage": list_of(
+            object_of(BucketStorage, {"class": _short, "size_bytes": integer(0, MAX_COUNT)}),
             MAX_STORAGE_CLASSES,
         ),
-        "objects": _optional(_integer(0, MAX_COUNT)),
+        "objects": optional(integer(0, MAX_COUNT)),
     },
 )
 
-_read_commitment = _object(
+_read_commitment = object_of(
     _build_commitment,
     {
-        "kind": _one_of("savings_plan", "reserved_server", "reserved_database"),
-        "region": _optional(_region),
+        "kind": one_of("savings_plan", "reserved_server", "reserved_database"),
+        "region": optional(_region),
         "description": _long,
-        "product": _optional(_long),
-        "count": _optional(_integer(1, MAX_RATE)),
-        "hourly_commitment": _optional(_positive_decimal),
+        "product": optional(_long),
+        "count": optional(integer(1, MAX_RATE)),
+        "hourly_commitment": optional(_positive_decimal),
         "payment": _short,
-        "ends_at": _optional(_time),
+        "ends_at": optional(utc_time),
     },
 )
 
-_bytes = _integer(0, MAX_COUNT)
-_traffic = _optional(_object(Traffic, {"hours": _integer(0, 336), "bytes": _bytes}))
+_bytes = integer(0, MAX_COUNT)
+_traffic = optional(object_of(Traffic, {"hours": integer(0, 336), "bytes": _bytes}))
 
 
 def _build_address(**fields: Any) -> Address:
     address = Address(**fields)
     if address.server is not None and not address.attached:
-        raise _BadValueError("inconsistent")
+        raise BadValueError("inconsistent")
     return address
 
 
@@ -685,70 +507,70 @@ def _build_snapshots(**fields: Any) -> Snapshots:
         or sum(one.disk_gib for one in found.unused) > found.unused_disk_gib
         or len({one.id for one in found.unused}) != named
     ):
-        raise _BadValueError("inconsistent")
+        raise BadValueError("inconsistent")
     return found
 
 
-_NETWORK: Mapping[str, _Check] = {
-    "load_balancers": _list(
-        _object(
+_NETWORK: Mapping[str, Check] = {
+    "load_balancers": list_of(
+        object_of(
             LoadBalancer,
             {
                 "name": _short,
-                "type": _one_of("application", "network", "gateway", "classic"),
+                "type": one_of("application", "network", "gateway", "classic"),
                 "region": _region,
-                "internet_facing": _boolean,
+                "internet_facing": boolean,
                 "state": _short,
-                "created_at": _time,
+                "created_at": utc_time,
                 "traffic": _traffic,
             },
         ),
         MAX_NETWORK,
     ),
-    "nat_gateways": _list(
-        _object(
+    "nat_gateways": list_of(
+        object_of(
             NatGateway,
             {
-                "id": _pattern(_NAT_ID),
+                "id": pattern(_NAT_ID),
                 "region": _region,
-                "public": _boolean,
-                "regional": _boolean,
-                "state": _one_of("pending", "available", "deleting"),
-                "created_at": _time,
+                "public": boolean,
+                "regional": boolean,
+                "state": one_of("pending", "available", "deleting"),
+                "created_at": utc_time,
                 "traffic": _traffic,
             },
         ),
         MAX_NETWORK,
     ),
-    "addresses": _list(
-        _object(
+    "addresses": list_of(
+        object_of(
             _build_address,
             {
-                "id": _pattern(_ADDRESS_ID),
+                "id": pattern(_ADDRESS_ID),
                 "region": _region,
-                "attached": _boolean,
-                "server": _optional(_pattern(_SERVER_ID)),
+                "attached": boolean,
+                "server": optional(pattern(_SERVER_ID)),
             },
         ),
         MAX_NETWORK,
     ),
-    "snapshots": _list(
-        _object(
+    "snapshots": list_of(
+        object_of(
             _build_snapshots,
             {
                 "region": _region,
-                "count": _integer(0, MAX_RATE),
-                "unused_count": _integer(0, MAX_RATE),
-                "unused_disk_gib": _integer(0, MAX_COUNT),
-                "unused": _list(
-                    _object(
+                "count": integer(0, MAX_RATE),
+                "unused_count": integer(0, MAX_RATE),
+                "unused_disk_gib": integer(0, MAX_COUNT),
+                "unused": list_of(
+                    object_of(
                         UnusedSnapshot,
                         {
-                            "id": _pattern(_SNAPSHOT_ID),
-                            "disk_gib": _integer(1, MAX_GIB),
-                            "full_bytes": _optional(_bytes),
-                            "archived": _boolean,
-                            "started_at": _time,
+                            "id": pattern(_SNAPSHOT_ID),
+                            "disk_gib": integer(1, MAX_GIB),
+                            "full_bytes": optional(_bytes),
+                            "archived": boolean,
+                            "started_at": utc_time,
                         },
                     ),
                     MAX_UNUSED_SNAPSHOTS,
@@ -757,59 +579,59 @@ _NETWORK: Mapping[str, _Check] = {
         ),
         MAX_REGIONS,
     ),
-    "file_systems": _list(
-        _object(
+    "file_systems": list_of(
+        object_of(
             FileSystem,
             {
-                "id": _pattern(_FILE_SYSTEM_ID),
-                "name": _optional(_name_tag),
+                "id": pattern(_FILE_SYSTEM_ID),
+                "name": optional(_name_tag),
                 "region": _region,
-                "one_zone": _boolean,
+                "one_zone": boolean,
                 "standard_bytes": _bytes,
                 "infrequent_bytes": _bytes,
                 "archive_bytes": _bytes,
-                "throughput_mode": _one_of("bursting", "provisioned", "elastic"),
-                "provisioned_mibps": _optional(_number(MAX_RATE)),
-                "created_at": _time,
+                "throughput_mode": one_of("bursting", "provisioned", "elastic"),
+                "provisioned_mibps": optional(number(MAX_RATE)),
+                "created_at": utc_time,
             },
         ),
         MAX_NETWORK,
     ),
 }
 
-_read_cost = _object(
+_read_cost = object_of(
     _build_cost,
     {
-        "status": _one_of("available", "not_enabled", "denied", "no_data", "error"),
-        "month": _optional(_pattern(_MONTH)),
-        "currency": _optional(_one_of("USD")),
-        "lines": _list(
-            _object(
+        "status": one_of("available", "not_enabled", "denied", "no_data", "error"),
+        "month": optional(year_month),
+        "currency": optional(one_of("USD")),
+        "lines": list_of(
+            object_of(
                 CostLine,
                 {
                     "region": _short,
                     "service": _long,
                     "usage_type": _long,
-                    "amortized": _decimal,
-                    "net_amortized": _optional(_decimal),
-                    "usage": _decimal,
+                    "amortized": decimal,
+                    "net_amortized": optional(decimal),
+                    "usage": decimal,
                 },
             ),
             MAX_LINES,
         ),
-        "adjustments": _list(
-            _object(Adjustment, {"type": _short, "amount": _decimal}), MAX_ADJUSTMENTS
+        "adjustments": list_of(
+            object_of(Adjustment, {"type": _short, "amount": decimal}), MAX_ADJUSTMENTS
         ),
-        "servers_by_payment": _list(
-            _object(
+        "servers_by_payment": list_of(
+            object_of(
                 ServerPayment,
                 {
                     "region": _short,
                     "usage_type": _long,
                     "operation": _long,
                     "purchase": _long,
-                    "amortized": _decimal,
-                    "usage": _decimal,
+                    "amortized": decimal,
+                    "usage": decimal,
                 },
             ),
             MAX_SERVERS_BY_PAYMENT,
@@ -818,14 +640,13 @@ _read_cost = _object(
 )
 
 
-def _require_unique(where: str, keys: Iterable[tuple[str | None, ...]]) -> None:
+def _was_redacted(key: tuple[str | None, ...]) -> bool:
     """Two database names can become equal once their account IDs are replaced. RDS stores them in
     lower case, so upper case ACCOUNT marks such a name."""
-    seen = set()
-    for index, key in enumerate(keys):
-        if key in seen and _ACCOUNT not in (key[-1] or ""):
-            raise _BadValueError("duplicate_item", f".{where}[{index}]")
-        seen.add(key)
+    return _ACCOUNT in (key[-1] or "")
+
+
+_require_unique = partial(require_unique, may_repeat=_was_redacted)
 
 
 def _build_inventory(**fields: Any) -> AwsInventory:
@@ -833,12 +654,12 @@ def _build_inventory(**fields: Any) -> AwsInventory:
     inventory = AwsInventory(**fields)
     known = {status.region for status in inventory.regions}
     if not known:
-        raise _BadValueError("invalid_value", ".regions")
+        raise BadValueError("invalid_value", ".regions")
     for where in ("servers", "disks", "databases", "commitments", *_NETWORK):
         for index, item in enumerate(fields.get(where, ())):
             # Only a commitment can have no Region here.
             if item.region is not None and item.region not in known:
-                raise _BadValueError("unknown_region", f".{where}[{index}].region")
+                raise BadValueError("unknown_region", f".{where}[{index}].region")
     _require_unique("regions", ((r.region,) for r in inventory.regions))
     _require_unique("servers", ((s.region, s.id) for s in inventory.servers))
     _require_unique("disks", ((d.region, d.id) for d in inventory.disks))
@@ -855,128 +676,47 @@ def _build_inventory(**fields: Any) -> AwsInventory:
     # Bucket names may repeat: the contract says so, because of the replaced account IDs.
     for index, commitment in enumerate(inventory.commitments):
         if commitment.ends_at is not None and commitment.ends_at <= inventory.collected_at:
-            raise _BadValueError("inconsistent", f".commitments[{index}].ends_at")
-    if inventory.cost.month is not None:
-        # The last full month. Counted in months, because year 1 has no month before it.
-        year, month = map(int, inventory.cost.month.split("-"))
-        collected = inventory.collected_at
-        if year * 12 + month != collected.year * 12 + collected.month - 1:
-            raise _BadValueError("inconsistent", ".cost.month")
+            raise BadValueError("inconsistent", f".commitments[{index}].ends_at")
+    month = inventory.cost.month
+    if month is not None and not is_last_full_month(month, inventory.collected_at):
+        raise BadValueError("inconsistent", ".cost.month")
     return inventory
 
 
-def _any(value: Any) -> Any:
-    return value
-
-
-def _reader(added: Mapping[str, _Check], network: Mapping[str, _Check]) -> _Check:
+def _reader(added: Mapping[str, Check], network: Mapping[str, Check]) -> Check:
     """`added` are the fields of a disk and a database that version 1 does not have, `network` the
     lists that came with version 3."""
     parts = PARTS | MORE_PARTS if network else PARTS
-    return _object(
+    return object_of(
         _build_inventory,
         {
-            "format": _any,
-            "version": _any,
-            "collector_version": _pattern(_COLLECTOR_VERSION),
+            "format": anything,
+            "version": anything,
+            "collector_version": collector_version,
             "label": _short,
-            "collected_at": _time,
-            "regions": _list(_read_region(parts), MAX_REGIONS),
-            "servers": _list(_read_server, MAX_SERVERS),
-            "disks": _list(_object(Disk, {**_DISK, **added}), MAX_DISKS),
-            "databases": _list(_object(_build_database, {**_DATABASE, **added}), MAX_DATABASES),
-            "buckets": _list(_read_bucket, MAX_BUCKETS),
-            "commitments": _list(_read_commitment, MAX_COMMITMENTS),
+            "collected_at": utc_time,
+            "regions": list_of(_read_region(parts), MAX_REGIONS),
+            "servers": list_of(_read_server, MAX_SERVERS),
+            "disks": list_of(object_of(Disk, {**_DISK, **added}), MAX_DISKS),
+            "databases": list_of(object_of(_build_database, {**_DATABASE, **added}), MAX_DATABASES),
+            "buckets": list_of(_read_bucket, MAX_BUCKETS),
+            "commitments": list_of(_read_commitment, MAX_COMMITMENTS),
             "cost": _read_cost,
             **network,
         },
     )
 
 
-_DATES = {"created_at": _optional(_time)}
+_DATES = {"created_at": optional(utc_time)}
 _READERS = {1: _reader({}, {}), 2: _reader(_DATES, {}), 3: _reader(_DATES, _NETWORK)}
-
-
-# ---------------------------------------------------------------------------
-# Decoding
-# ---------------------------------------------------------------------------
-
-# Possessive, and the closing quote is optional, so hostile text cannot cause backtracking.
-_JSON_STRING = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+"?+', re.DOTALL)
-_BRACKET = re.compile(r"[\[\]{}]")
-
-
-def _check_complexity(text: str) -> None:
-    """Bound depth and memory before json.loads builds any object."""
-    skeleton = _JSON_STRING.sub("", text)
-    brackets = sum(map(skeleton.count, "[]{}"))
-    if brackets > 2 * MAX_CONTAINERS or skeleton.count(",") > MAX_COMMAS:
-        raise _BadValueError("too_complex")
-    depth = 0
-    for bracket in _BRACKET.findall(skeleton):
-        depth += 1 if bracket in "[{" else -1
-        if depth > MAX_DEPTH:
-            raise _BadValueError("too_complex")
-
-
-def _bounded(convert: Callable[[str], float]) -> Callable[[str], float]:
-    def read(digits: str) -> float:
-        if len(digits) > MAX_NUMBER_LENGTH:
-            raise _BadValueError("invalid_number")
-        number = convert(digits)
-        if not math.isfinite(number):
-            raise _BadValueError("invalid_number")
-        return number
-
-    return read
-
-
-def _refuse_constant(_: str) -> NoReturn:
-    raise _BadValueError("invalid_number")
-
-
-def _refuse_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise _BadValueError("duplicate_field")
-    return fields
-
-
-def _read(data: bytes) -> AwsInventory:
-    if not isinstance(data, bytes):
-        raise _BadValueError("invalid_input")
-    if not data:
-        raise _BadValueError("empty_file")
-    if len(data) > MAX_BYTES:
-        raise _BadValueError("file_too_large")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise _BadValueError("invalid_encoding") from None
-    _check_complexity(text)
-    try:
-        root = json.loads(
-            text,
-            parse_int=_bounded(int),
-            parse_float=_bounded(float),
-            parse_constant=_refuse_constant,
-            object_pairs_hook=_refuse_duplicates,
-        )
-    except ValueError:
-        raise _BadValueError("malformed_json") from None
-    # Before the exact field check, so that a file of a later version gets the right message.
-    if type(root) is not dict or root.get("format") != FORMAT:
-        raise _BadValueError("not_an_inventory")
-    if type(root.get("version")) is not int or root["version"] not in _READERS:
-        raise _BadValueError("unsupported_version")
-    return _READERS[root["version"]](root)
 
 
 def parse_aws_inventory(data: bytes) -> AwsInventory | AwsInventoryError:
     """Read one inventory file. Never raises on bad input."""
     try:
-        return _read(data)
-    except _BadValueError as bad:
+        limits = Limits(MAX_BYTES, MAX_DEPTH, MAX_CONTAINERS, MAX_COMMAS)
+        return read_document(data, FORMAT, _READERS, limits)
+    except BadValueError as bad:
         return AwsInventoryError(bad.code, _MESSAGES[bad.code], bad.where.removeprefix("."))
 
 
@@ -1041,17 +781,10 @@ class AwsSummary:
         return self.monthly_cost is None
 
 
-def _totals(amounts: Iterable[tuple[str, Decimal]]) -> dict[str, Decimal]:
-    totals: dict[str, Decimal] = defaultdict(Decimal)
-    for name, amount in amounts:
-        totals[name] += amount
-    return dict(sorted(totals.items(), key=lambda item: (-item[1], item[0])))
-
-
 def summarise(inventory: AwsInventory) -> AwsSummary:
     cost = inventory.cost
     net = [line.net_amortized for line in cost.lines if line.net_amortized is not None]
-    adjustments = _totals((a.type, a.amount) for a in cost.adjustments)
+    adjustments = totals((a.type, a.amount) for a in cost.adjustments)
     return AwsSummary(
         servers=len(inventory.servers),
         disks=len(inventory.disks),
@@ -1073,8 +806,8 @@ def summarise(inventory: AwsInventory) -> AwsSummary:
         net_monthly_cost=sum(net, Decimal(0)) if net and len(net) == len(cost.lines) else None,
         credits=adjustments.get("Credit"),
         adjustments=adjustments,
-        cost_by_service=_totals((c.service, c.amortized) for c in cost.lines),
-        cost_by_region=_totals((c.region, c.amortized) for c in cost.lines),
+        cost_by_service=totals((c.service, c.amortized) for c in cost.lines),
+        cost_by_region=totals((c.region, c.amortized) for c in cost.lines),
         unread={r.region: r.unread for r in inventory.regions if r.unread},
         warnings=cost.warnings,
     )
