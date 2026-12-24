@@ -12,13 +12,14 @@ import time
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import fields
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from migrateiq.core import price_snapshot
 from migrateiq.core.azure_move import (
     AzureMoveItem,
     AzureMovePlan,
@@ -195,6 +196,7 @@ def managed(name: str = "mi", **changes: Any) -> dict[str, Any]:
 
 
 def account(name: str = "images", hot: int = 100, **changes: Any) -> dict[str, Any]:
+    """100 GiB cost 3.00 on S3."""
     blobs = [{"tier": "Hot", "size_bytes": hot * GIB}]
     return storage_account(id=f"s1/rg/{name}", name=name, blobs=blobs) | changes
 
@@ -250,11 +252,14 @@ def only(plan: AzureMovePlan) -> AzureMoveItem:
 
 
 def one_server(**changes: Any) -> AzureMoveItem:
-    return only(move(paid("servers", "web", VM, "500"), servers=[vm() | changes]))
+    """With its disk, which would be missing otherwise."""
+    root = volume(attached_to=["s1/rg/web"])
+    plan = move(paid("servers", "web", VM, "500"), servers=[vm() | changes], disks=[root])
+    return plan.items[0]
 
 
 def one_disk(**changes: Any) -> AzureMoveItem:
-    return only(move(paid("disks", "data", STORAGE, "50"), disks=[volume(**changes)]))
+    return only(move(paid("disks", "data", STORAGE, "1"), disks=[volume(**changes)]))
 
 
 def one_database(*rows: dict[str, Any]) -> AzureMoveItem:
@@ -264,7 +269,8 @@ def one_database(*rows: dict[str, Any]) -> AzureMoveItem:
 def one_account(**changes: Any) -> AzureMoveItem:
     return only(
         move(
-            paid("storage_accounts", "images", STORAGE, "4"), storage_accounts=[account(**changes)]
+            paid("storage_accounts", "images", STORAGE, "0.4"),
+            storage_accounts=[account(**changes)],
         )
     )
 
@@ -311,35 +317,56 @@ def test_a_server_without_figures_keeps_its_size_and_is_unsure() -> None:
     assert item.notes == (Note.ALLOCATED,) and item.confidence is Confidence.LOW
 
 
-def test_a_server_that_ran_part_of_the_time() -> None:
-    half = usage(hours=168, average=50, p95=80, maximum=90)
-    item = one_server(cpu=half, memory=half)
-    assert item.aws_on_demand == D("73.00")  # 168 of 336 hours
-    assert item.aws_savings_plan == D("102.20")  # paid for every hour
-    assert item.notes == (Note.PART_TIME,)
-
-
 @pytest.mark.parametrize(
-    ("cpu", "memory", "price"),
+    ("cpu", "memory", "part"),
     [
-        (320, 320, "146.00"),  # 95.2%
-        (319, 319, "138.61"),  # 94.9%: 146 x 319 / 336
-        (100, 336, "146.00"),  # one of the two was read
-        (336, None, "146.00"),
+        (320, 320, False),  # 95.2% of 336 hours
+        (319, 319, True),  # 94.9%
+        (100, 336, False),  # one of the two was read
+        (319, 336, False),
+        (336, None, False),
     ],
 )
-def test_the_limit_of_95_percent(cpu: int, memory: int | None, price: str) -> None:
+def test_part_time_is_only_a_note(cpu: int, memory: int | None, part: bool) -> None:
+    """The window is not the billed month, so the price is for the full month."""
+
     def figures(hours: int | None) -> dict[str, Any] | None:
         return hours and usage(hours=hours, average=50, p95=80, maximum=90)
 
-    assert one_server(cpu=figures(cpu), memory=figures(memory)).aws_on_demand == D(price)
+    item = one_server(cpu=figures(cpu), memory=figures(memory))
+    assert (item.aws_on_demand, item.aws_savings_plan) == (D("146.00"), D("102.20"))
+    assert (Note.PART_TIME in item.notes) is part and item.reasons == ()
+    assert not part or item.confidence is Confidence.LOW
 
 
-def test_few_figures_are_unsure() -> None:
-    few = usage(hours=167, average=50, p95=80, maximum=90)
-    item = one_server(cpu=few, memory=few)
-    assert item.notes == (Note.PART_TIME, Note.SHORT_HISTORY)
-    assert item.confidence is Confidence.LOW
+@pytest.mark.parametrize(
+    ("cpu", "memory", "short"),
+    [(167, 336, True), (336, 167, True), (168, 168, False), (168, 336, False)],
+)
+def test_few_figures_are_unsure(cpu: int, memory: int, short: bool) -> None:
+    item = one_server(
+        cpu=usage(hours=cpu, average=50, p95=80, maximum=90),
+        memory=usage(hours=memory, average=50, p95=80, maximum=90),
+    )
+    assert (Note.SHORT_HISTORY in item.notes) is short
+    assert not short or item.confidence is Confidence.LOW
+
+
+def test_a_server_that_no_disk_names_has_no_price_for_its_disk() -> None:
+    item = only(move(paid("servers", "web", VM, "500"), servers=[vm()]))
+    assert item.notes == (Note.NO_DISK,) and item.confidence is Confidence.LOW
+    assert item.reasons == () and Note.NO_DISK not in one_server().notes
+
+
+@pytest.mark.parametrize("month", [None, "0000-12"])
+def test_the_first_month_of_the_calendar(month: str | None) -> None:
+    cost = costs([paid("servers", "web", VM, "5")]) | {"month": month} if month else without_cost()
+    plan = move(
+        subscriptions=[subscription("s1", cost, () if month else ("cost",))],
+        servers=[vm(created_at="0001-01-02T00:00:00Z")],
+        collected_at="0001-01-05T00:00:00Z",
+    )
+    assert (Reason.NEW in only(plan).reasons) is (month is not None)
 
 
 def test_a_stopped_server_is_billed_for_every_hour() -> None:
@@ -357,9 +384,9 @@ def test_a_server_in_another_state_counts_as_running() -> None:
 def test_a_deallocated_server_is_in_no_total_and_its_disk_is() -> None:
     plan = move(
         paid("servers", "web", VM, "10"),
-        paid("disks", "data", STORAGE, "50"),
+        paid("disks", "data", STORAGE, "30"),
         servers=[vm(state="deallocated")],
-        disks=[volume(state="reserved", attached_to=["s1/rg/web"])],
+        disks=[volume(state="reserved", type="Premium_LRS", attached_to=["s1/rg/web"])],
     )
     machine, data = plan.items
     assert machine.reasons == (Reason.DEALLOCATED,) and machine.aws_on_demand is None
@@ -397,7 +424,7 @@ def test_a_missing_savings_plan_price_is_named_and_leaves_no_total() -> None:
     plan = move(paid("servers", "web", VM, "500"), servers=[vm(architecture="arm64")])
     item = only(plan)
     assert item.target == "m7g.xlarge" and item.aws_on_demand == D("116.80")
-    assert item.aws_savings_plan is None and item.notes == (Note.NO_SAVINGS_PLAN,)
+    assert item.aws_savings_plan is None and Note.NO_SAVINGS_PLAN in item.notes
     assert plan.aws_savings_plan is plan.comparison.saving_savings_plan is None
     assert plan.comparison.saving_on_demand == D("383.20")
 
@@ -422,8 +449,9 @@ def test_windows_has_its_licence_and_a_benefit_is_a_new_cost() -> None:
     item = one_server(os="windows")
     assert (item.aws_on_demand, item.aws_savings_plan) == (D("292.00"), D("248.20"))
     assert item.notes == ()
-    own = one_server(os="windows", licence="Windows_Server")
-    assert own.aws_on_demand == D("292.00") and own.notes == (Note.NEW_LICENCE_COST,)
+    for licence in ("Windows_Server", "Windows_Client"):
+        own = one_server(os="windows", licence=licence)
+        assert own.aws_on_demand == D("292.00") and own.notes == (Note.NEW_LICENCE_COST,)
 
 
 @pytest.mark.parametrize(
@@ -438,6 +466,7 @@ def test_windows_has_its_licence_and_a_benefit_is_a_new_cost() -> None:
         ({"sql_edition": "Standard"}, (Note.DATABASE_LICENCE,)),
         ({"sql_edition": "unknown", "sql_licence": "AHUB"}, (Note.DATABASE_LICENCE,)),
         ({"sql_edition": "Developer"}, ()),
+        ({"sql_edition": "Express"}, ()),
         ({"image": "MicrosoftSQLServer/sql2022-ws2022/web"}, (Note.DATABASE_LICENCE,)),
         ({"name": "mssql01"}, (Note.DATABASE_LICENCE,)),
         ({"os": "unknown"}, (Note.OS_UNKNOWN,)),
@@ -465,14 +494,16 @@ def test_a_scale_set_is_its_size_times_its_servers() -> None:
     assert (item.kind, item.target, item.count) == (Kind.SCALE_SET, "m7g.large", 3)
     assert item.aws_on_demand == D("175.20")  # 3 x 0.08 x 730
     assert item.aws_savings_plan == D("131.40")  # 3 x 0.06 x 730
-    assert item.notes == (Note.ALLOCATED, Note.COUNT_OF_TODAY)
-    assert item.reasons == () and item.confidence is Confidence.LOW
+    # Last month it can have had more or fewer.
+    assert item.reasons == (Reason.COUNT_CAN_DIFFER,)
+    assert item.notes == (Note.ALLOCATED,) and item.confidence is Confidence.LOW
 
 
 def test_an_empty_scale_set_does_not_look_free() -> None:
     workers = scale_set(id="s1/rg/workers", count=0)
     plan = move(paid("scale_sets", "workers", VM, "300"), scale_sets=[workers])
-    assert only(plan).reasons == (Reason.NO_SERVERS,) and only(plan).aws_on_demand is None
+    assert only(plan).reasons == (Reason.NO_SERVERS, Reason.COUNT_CAN_DIFFER)
+    assert only(plan).aws_on_demand is None
     assert plan.comparison.no_saving is NoSaving.NOTHING_COMPARED
 
 
@@ -534,6 +565,8 @@ def test_the_most_of_io2() -> None:
 def test_a_standard_disk_gets_what_gp3_includes() -> None:
     item = one_disk(type="StandardSSD_LRS", iops=6000, throughput_mibps=750)
     assert item.aws_on_demand == D("8.00") and item.notes == (Note.LOWER_PERFORMANCE,)
+    for faster in ({"iops": 3001}, {"iops": 500, "throughput_mibps": 126}):
+        assert one_disk(type="StandardSSD_LRS", **faster).notes == (Note.LOWER_PERFORMANCE,)
     unknown = one_disk(type="Standard_LRS", iops=None, throughput_mibps=None)
     assert unknown.aws_on_demand == D("8.00") and unknown.notes == ()
 
@@ -542,7 +575,25 @@ def test_notes_of_disks() -> None:
     assert one_disk(state="unattached").notes == (Note.UNATTACHED,)
     assert one_disk(state="unattached").aws_on_demand == D("8.00")
     assert one_disk(state="reserved").notes == ()
-    assert one_disk(type="Premium_ZRS").notes == (Note.ZONE_COPIES,)
+
+
+@pytest.mark.parametrize("kind", ["Premium_ZRS", "StandardSSD_ZRS"])
+def test_a_disk_with_copies_in_several_zones_is_not_compared(kind: str) -> None:
+    item = one_disk(type=kind)
+    assert item.reasons == (Reason.ZONE_COPIES,) and item.aws_on_demand == D("8.00")
+
+
+SHARED = ["s1/rg/a", "s1/rg/b"]
+
+
+@pytest.mark.parametrize("kind", ["Premium_LRS", "StandardSSD_LRS"])
+def test_a_disk_of_several_servers_becomes_io2(kind: str) -> None:
+    item = one_disk(type=kind, attached_to=SHARED)
+    assert (item.target, item.notes) == ("io2", (Note.SHARED,))
+    assert item.aws_on_demand == D("42.50")  # 100 x 0.125 + 500 x 0.06
+    assert one_disk(type=kind, attached_to=SHARED[:1]).target == "gp3"
+    unknown = one_disk(type=kind, attached_to=SHARED, iops=None)
+    assert unknown.reasons == (Reason.PERFORMANCE_UNKNOWN,)
 
 
 # -- Databases --------------------------------------------------------------------------------
@@ -679,6 +730,44 @@ def test_sql_with_standbys(row: dict[str, Any]) -> None:
     assert item.aws_on_demand == D("1614.00")  # 2.2 x 730 + 32 x 0.25, the mirrored price
 
 
+def test_one_premium_database_makes_the_whole_server_multi_az() -> None:
+    premium = db("vip", tier="Premium", sku="P1", capacity=125, capacity_unit="dtus")
+    item = one_database(db(capacity=1), premium)
+    assert (item.target, item.multi_az) == ("db.r6i.large", True)
+
+
+@pytest.mark.parametrize(
+    ("row", "memory"),
+    [
+        (db(sku="GP_Gen5"), "5.1"),
+        (db(sku="GP_S_Gen5"), "5.1"),
+        (db(sku="HS_PRMS", tier="Hyperscale"), "5.1"),
+        (db(sku="HS_MOPRMS", tier="Hyperscale"), "10.2"),
+        (db(sku="BC_DC"), "4.5"),
+        (pool(sku="HS_MOPRMS_4", tier="Hyperscale"), "10.2"),
+        (managed(sku="GP_Gen5"), "5.1"),
+        (managed(sku="GP_G8IM"), "7"),
+        (managed(sku="BC_G8IH"), "13.6"),
+        (db(sku="S0", tier="Standard", capacity=200, capacity_unit="dtus"), "5.1"),
+        (db(sku="GP_Fsv2"), None),
+        (managed(sku="GP_Gen9"), None),
+    ],
+)
+def test_the_memory_of_each_vcore_depends_on_the_hardware(
+    row: dict[str, Any], memory: str | None
+) -> None:
+    """The classes have 2 vCPU, and just enough or a little too little memory for 2 vCores."""
+    need = 2 * D(memory or "5.1")
+    body = services()
+    body["databases"] = {
+        "db.m6i.large": rds(f"2 {need - D('0.1')} x86_64 yes", sql_single="1", sql_multi="1"),
+        "db.r6i.large": rds(f"2 {need} x86_64 yes", sql_single="2", sql_multi="2"),
+    }
+    item = only(move(databases=[row], prices=parsed(body)))
+    assert item.target == "db.r6i.large"
+    assert (Note.HARDWARE_UNKNOWN in item.notes) is (memory is None)
+
+
 def test_a_managed_instance_is_one_instance() -> None:
     rows = [managed("one"), managed("two", capacity=4)]
     plan = move(
@@ -700,10 +789,16 @@ def test_notes_of_databases() -> None:
     assert notes(db(serverless=True)) == {Note.SERVERLESS}
     assert notes(db(replicas=1, high_availability=True)) == set()
     assert notes(db(replicas=2, high_availability=True)) == {Note.REPLICAS}
-    assert notes(db(capacity=48)) == set()
-    assert notes(db(capacity=49)) == {Note.ABOVE_STANDARD_EDITION}
+    # 25 vCores need 127.5 GiB.
+    assert notes(db(capacity=25)) == set()
+    assert notes(db(capacity=26)) == {Note.ABOVE_STANDARD_EDITION}
+    many = [db(f"d{n}") for n in range(30)]
+    assert Note.MANY_DATABASES not in one_database(*many, pool()).notes
+    assert Note.MANY_DATABASES in one_database(*many, member("one-more"), pool()).notes
     assert notes(db(storage_gib=16_384)) == set()
     assert notes(db(storage_gib=16_385)) == {Note.STORAGE_ABOVE_LIMIT}
+    large = one_database(flexible(storage_gib=16_385))
+    assert Note.STORAGE_ABOVE_LIMIT in large.notes and large.confidence is Confidence.LOW
     assert notes(flexible(iops=3000)) == set()
     assert notes(flexible(iops=3001)) == {Note.PERFORMANCE_NOT_INCLUDED}
 
@@ -717,9 +812,35 @@ def test_a_logical_server_is_compared_only_as_a_whole() -> None:
     assert only(move(first, databases=both)).reasons == (Reason.NO_COST,)
     both[1]["created_at"] = IN_NOVEMBER
     assert only(move(first, second, databases=both)).reasons == (Reason.NEW,)
+    # A cost of zero in the bill is one that is known.
+    free = paid("databases", "sql/shop", SQL, "0")
+    both[1]["created_at"] = OLD
+    assert only(move(first, free, databases=both)).reasons == ()
     # A new database in an old pool changes no price.
     pooled = [pool(), member("a", created_at=IN_NOVEMBER)]
-    assert only(move(paid("databases", "sql/pool", SQL, "9"), databases=pooled)).reasons == ()
+    assert only(move(paid("databases", "sql/pool", SQL, "900"), databases=pooled)).reasons == ()
+
+
+@pytest.mark.parametrize(
+    ("row", "category"),
+    [
+        (flexible("x"), POSTGRESQL),
+        (flexible("x", kind="mysql"), MYSQL),
+        (managed("x"), INSTANCE),
+        (db("x"), SQL),
+        (db("x", tier="DataWarehouse"), "SQL Data Warehouse"),
+        (db("x", tier="DataWarehouse"), "Azure Synapse Analytics"),
+    ],
+)
+def test_the_categories_of_databases(row: dict[str, Any], category: str) -> None:
+    cost = {"list": "databases", "id": row["id"], "category": category}
+    plan = move(cost | {"amount": "300", "usd": "300"}, databases=[row])
+    assert only(plan).today == D("300.00") and plan.not_analysed == ()
+
+
+def test_only_a_database_server_can_be_stopped() -> None:
+    assert Reason.STOPPED not in one_database(db(state="stopped")).reasons
+    assert Reason.STOPPED in one_database(flexible(kind="mysql", state="stopped")).reasons
 
 
 def test_a_data_warehouse_does_not_stop_the_databases_beside_it() -> None:
@@ -750,8 +871,14 @@ def test_a_data_warehouse_does_not_stop_the_databases_beside_it() -> None:
 def test_each_tier_has_its_storage_class(tier: str, price: str) -> None:
     item = one_account(blobs=blobs(**{tier: 100}))
     assert item.aws_on_demand == D(price)
-    slower = (Note.SLOWER_STORAGE,) if tier == "Premium" else ()
-    assert item.notes == (Note.TODAY_HAS_REQUESTS, *slower)
+    premium = tier == "Premium"
+    assert item.reasons == ((Reason.PREMIUM_STORAGE,) if premium else ())
+    assert item.notes == (Note.TODAY_HAS_REQUESTS, *((Note.SLOWER_STORAGE,) if premium else ()))
+
+
+def test_a_premium_account_is_not_compared_and_has_its_price() -> None:
+    item = one_account(sku="Premium_ZRS", blobs=blobs(Hot=100))
+    assert item.reasons == (Reason.PREMIUM_STORAGE,) and item.aws_on_demand == D("3.00")
 
 
 def test_the_tiers_of_the_price_count_all_accounts() -> None:
@@ -778,7 +905,8 @@ def test_an_account_with_several_tiers() -> None:
 )
 def test_copies_in_a_second_region(sku: str, second: bool) -> None:
     item = one_account(sku=sku)
-    assert (Note.SECOND_REGION in item.notes) is second and item.aws_on_demand == D("3.00")
+    assert item.reasons == ((Reason.SECOND_REGION,) if second else ())
+    assert item.aws_on_demand == D("3.00")
 
 
 @pytest.mark.parametrize(
@@ -797,17 +925,54 @@ def test_accounts_without_a_price(found: list[Any] | None, reason: Reason) -> No
     assert item.reasons == (reason,) and item.aws_on_demand is None
 
 
-def test_a_cost_that_is_not_from_blobs_is_no_saving() -> None:
-    def account_that_costs(amount: str) -> AzureMovePlan:
+@pytest.mark.parametrize("sku", ["Standard_LRS", "Standard_ZRS"])
+def test_a_cost_that_is_not_only_from_blobs_is_no_saving(sku: str) -> None:
+    def costing(amount: str) -> AzureMovePlan:
         row = paid("storage_accounts", "images", STORAGE, amount)
-        return move(row, storage_accounts=[account()])  # 3.00 on S3
+        return move(row, storage_accounts=[account(sku=sku)])  # 3.00 on S3
 
-    assert only(account_that_costs("15.00")).reasons == ()
-    # More than five times the price of its blobs: file shares, or many requests.
-    plan = account_that_costs("15.01")
-    assert only(plan).reasons == (Reason.COST_NOT_FROM_BLOBS,)
+    assert only(costing("3.75")).reasons == ()  # 3.00 is 0.8 of it
+    plan = costing("3.76")  # file shares, or many requests
+    assert only(plan).reasons == (Reason.COST_NOT_ONLY_BLOBS,)
     assert only(plan).aws_on_demand == D("3.00")
-    assert plan.totals[0].not_compared == D("15.01")
+    assert plan.totals[0].not_compared == D("3.76")
+
+
+def test_the_limits_are_in_dollars() -> None:
+    """300 rupees are 3 dollars. The limit must not read them as 300 dollars, nor the reverse."""
+
+    def in_rupees(amount: str, usd: str | None) -> tuple[Reason, ...]:
+        row = paid("storage_accounts", "images", STORAGE, amount, usd or "0")
+        rows = [row] if usd else no_dollars([row])
+        return only(move(*rows, currency="INR", storage_accounts=[account()])).reasons
+
+    assert in_rupees("300", "3") == ()
+    assert in_rupees("3", "300") == (Reason.PRICE_FAR_BELOW_COST, Reason.COST_NOT_ONLY_BLOBS)
+    assert in_rupees("300", None) == ()  # not known, and then there is no saving either
+
+
+@pytest.mark.parametrize(("amount", "far"), [("730", False), ("730.01", True)])
+def test_a_price_far_below_the_cost_is_not_plausible(amount: str, far: bool) -> None:
+    plan = move(paid("servers", "web", VM, amount), servers=[vm()])  # 146.00 is 0.2 of 730
+    assert only(plan).reasons == ((Reason.PRICE_FAR_BELOW_COST,) if far else ())
+    assert only(plan).aws_on_demand == D("146.00")
+
+
+def test_the_check_is_for_every_kind_of_item() -> None:
+    plan = move(
+        paid("servers", "web", VM, "5000"),
+        paid("scale_sets", "workers", VM, "5000"),
+        paid("disks", "data", STORAGE, "5000"),
+        paid("databases", "pg", POSTGRESQL, "5000"),
+        paid("storage_accounts", "images", STORAGE, "5000"),
+        servers=[vm()],
+        scale_sets=[scale_set(id="s1/rg/workers")],
+        disks=[volume()],
+        databases=[flexible()],
+        storage_accounts=[account()],
+    )
+    assert len(plan.items) == 5
+    assert all(Reason.PRICE_FAR_BELOW_COST in item.reasons for item in plan.items)
 
 
 # -- Missing prices ---------------------------------------------------------------------------
@@ -965,6 +1130,72 @@ def test_the_dollars_of_azure_are_used() -> None:
     assert plan.comparison.saving_on_demand == D("354.00")
 
 
+def test_the_share_is_added_over_the_currencies_in_dollars() -> None:
+    def with_euros(amount: str, usd: str) -> AzureMovePlan:
+        rupees = [paid("servers", "web", VM, "42000", "400")]
+        euros = [paid("servers", "gpu", VM, amount, usd) | {"id": "s2/rg/gpu"}]
+        return move(
+            subscriptions=[
+                subscription("s1", costs(rupees, "INR")),
+                subscription("s2", costs(euros, "EUR")),
+            ],
+            servers=[vm(), vm(id="s2/rg/gpu", gpus=1)],
+        )
+
+    # 400 of 500 dollars. The amounts in rupees and euros would give another share.
+    assert with_euros("99999", "100").comparison.no_saving is None
+    plan = with_euros("1", "101")
+    assert plan.comparison.no_saving is NoSaving.SHARE_TOO_SMALL
+    assert [t.compared_share for t in plan.totals] == [D(0), D(1)]
+
+
+def test_an_item_that_is_not_compared_needs_dollars_too() -> None:
+    euros = no_dollars([paid("servers", "gpu", VM, "1") | {"id": "s2/rg/gpu"}])
+    plan = move(
+        subscriptions=[
+            subscription("s1", costs([paid("servers", "web", VM, "500")])),
+            subscription("s2", costs(euros, "EUR")),
+        ],
+        servers=[vm(), vm(id="s2/rg/gpu", gpus=1)],
+    )
+    assert plan.comparison.items == 1 and plan.comparison.no_saving is NoSaving.NO_USD
+
+
+def test_each_subscription_has_its_own_month() -> None:
+    """One without a cost has no month, whatever the order."""
+    paying = subscription("s2", costs([paid("servers", "web", VM, "500") | {"id": "s2/rg/web"}]))
+    plan = move(
+        subscriptions=[subscription("s1", without_cost("no_data")), paying],
+        servers=[vm(created_at=IN_NOVEMBER), vm(id="s2/rg/web", created_at=IN_NOVEMBER)],
+    )
+    assert [item.reasons for item in plan.items] == [(Reason.NO_COST,), (Reason.NEW,)]
+
+
+def test_a_cost_of_zero_dollars_is_known() -> None:
+    plan = move(
+        paid("servers", "web", VM, "500"),
+        paid("disks", "data", STORAGE, "0"),
+        servers=[vm()],
+        disks=[volume()],
+    )
+    assert plan.comparison.no_saving is None
+    assert plan.comparison.saving_on_demand == D("354.00")
+
+
+def test_the_part_of_the_cost_that_is_unsure() -> None:
+    plan = move(
+        paid("servers", "web", VM, "500"),
+        paid("disks", "data", STORAGE, "10"),
+        paid("servers", "gpu", VM, "50"),  # not compared
+        servers=[vm(cpu=None), vm("gpu", gpus=1, cpu=None)],
+        disks=[volume()],
+    )
+    assert plan.comparison.today_usd == D("510.00")
+    assert plan.comparison.low_confidence_usd == D("500.00")
+    sure = move(paid("disks", "data", STORAGE, "10"), disks=[volume()])
+    assert sure.comparison.low_confidence_usd == D("0.00")
+
+
 def test_without_dollars_there_is_no_saving() -> None:
     rows = no_dollars([paid("servers", "web", VM, "42000")])
     plan = move(*rows, currency="INR", servers=[vm()])
@@ -1081,12 +1312,35 @@ def test_what_is_not_in_the_price_is_named() -> None:
     )
 
 
-def test_a_test_price_is_never_customer_presentable() -> None:
+def set_clock(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return now
+
+    monkeypatch.setattr(price_snapshot, "datetime", Clock)
+
+
+def test_a_test_price_is_never_customer_presentable(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_clock(monkeypatch, NOW)
     assert move().customer_presentable
     fixture = JsonPricingProvider.from_path(FIXTURE)
-    file = accept(valid())
     prices = parsed(document(fixture.region))
-    assert not plan_azure_move(file, prices, fixture, fixture.region).customer_presentable
+    plan = plan_azure_move(accept(valid()), prices, fixture, fixture.region)
+    assert not plan.customer_presentable
+
+
+def test_old_prices_are_not_customer_presentable(monkeypatch: pytest.MonkeyPatch) -> None:
+    later = NOW + timedelta(days=30)
+    old = services() | {"generated_at": "2026-12-01T00:00:00Z"}
+    prices = parsed(old)
+    set_clock(monkeypatch, later)
+    assert SIZES.presentable and not prices.presentable
+    assert not move(prices=prices).customer_presentable
+    fresh = parsed(services(generated_at="2026-12-22T11:00:00Z"))
+    set_clock(monkeypatch, NOW + timedelta(days=34, hours=18))
+    assert fresh.presentable and not SIZES.presentable
+    assert not move(prices=fresh).customer_presentable
 
 
 def test_the_price_files_must_be_of_the_target() -> None:

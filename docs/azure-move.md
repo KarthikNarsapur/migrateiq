@@ -12,22 +12,27 @@ Nothing calls it yet. Why it exists: `docs/phase-2-plan.md`, stage 3.
 - **No price is never zero.** An item without a price has a reason, as in `docs/aws-move.md`.
 - One target Region for the whole estate. AWS amounts are USD a month of 730 hours, at public list prices: on demand, and for
   servers also with a one-year Compute Savings Plan without upfront payment. Rounded once, at the end.
-- A result from the test price file is never customer presentable (rule 13 of `CLAUDE.md`).
+- A result is customer presentable only when both price files are real and not too old now. The test price file never is (rule 13 of `CLAUDE.md`).
+- **A price far below the cost is not a saving.** When the AWS price of any item is below 0.2 of today's cost in USD (`MIN_REAL_TO_LIST`), the
+  item has a reason and is not compared: the cost is then for more than the price. The AWS price stays visible, as with every reason that is
+  only about the comparison.
+- `low_confidence_usd` says how much of the compared cost has an AWS price with low confidence.
 
 **Servers to EC2**
 
 - Sized by `core/sizing.py` with its own rules, on CPU and memory use when the file has them. Disks are priced apart.
 - `deallocated`: listed, and in no total. Its disks count. `stopped`: Azure still bills it, so it counts as running.
 - `other` (starting, stopping or not known) counts as running, with a note.
-- A `running` server that had figures for less than 95 percent of the hours of the window ran part of the time. Its on-demand price is taken
-  for that share, with a note, because last month's bill is also for a part. This is not done for the Savings Plan, which is paid for every hour,
-  nor for a `stopped` server, which Azure bills in full, nor for a server created inside the window. With figures for fewer than 168 hours
-  (`MIN_HISTORY_HOURS`) the size has a note and low confidence.
+- A `running` server that had figures for less than 95 percent of the hours of the window ran part of the time. It has a note and low confidence, and
+  is priced for the full month. The window is not the month of the bill, so its share would give a false saving. Not known of a `stopped`
+  server, nor of one created inside the window.
+- With figures for fewer than 168 hours (`MIN_HISTORY_HOURS`) the size has a note and low confidence.
+- A server that no disk names in `attached_to` has a note and low confidence: its root disk is not in the file, so it is not priced.
 - If the price file has no Savings Plan price for one server, no total with Savings Plans is given.
 - `arm64` stays on Graviton. A server with a GPU has no mapping yet. A size without a known vCPU figure has none either,
   nor has Windows on Arm. An unknown architecture counts as x64.
-- A scale set is its size times its present number of servers, sized on what is allocated, with a note. With no servers now it has a reason, not a
-  price of zero: last month's bill can still have a cost.
+- A scale set is its size times its present number of servers, sized on what is allocated, with a note. It is not compared
+  (`count_can_differ`), because last month it can have had more or fewer. With no servers now it has no price, not a price of zero.
 - Windows is priced with its licence. With Azure Hybrid Benefit the customer owns a licence that AWS does not accept on normal shared
   servers, so the note says that this cost is new. The licences of SQL Server, Red Hat and SUSE are not in the price: note and low confidence.
   SQL Server Developer and Express have no licence cost, so no note.
@@ -45,8 +50,9 @@ Nothing calls it yet. Why it exists: `docs/phase-2-plan.md`, stage 3.
 
   The first three columns are in AWS's public price list (`Max IOPS/volume` and similar, read 2026-12-24). The last column, and that 1 MiB/s
   needs 4 IOPS, are not, and still have to be checked. Where the throughput needs more IOPS than Azure provisioned, they are added.
-- A Premium or Ultra disk without its IOPS or throughput in the file has a reason. A Standard disk that was faster than what gp3 includes has a note,
-  and so has a disk with copies in several zones (`_ZRS`), because an EBS volume is in one.
+- A Premium or Ultra disk without its IOPS or throughput in the file has a reason. A Standard disk that was faster than what gp3 includes has a note.
+- A disk with copies in several zones (`_ZRS`) is not compared, because EBS keeps its copies in one zone.
+- A disk attached to several servers becomes io2, never gp3, with a note, since gp3 cannot be attached to more than one. It needs its IOPS in the file.
 - An unattached disk is priced like the others, with a note that it may not be needed.
 
 **Databases to RDS**
@@ -58,30 +64,58 @@ Nothing calls it yet. Why it exists: `docs/phase-2-plan.md`, stage 3.
 - **Azure SQL Database**: RDS runs a server, not single databases. All databases and pools of one logical server become one RDS for SQL
   Server instance, with their vCores added up. A database in a pool uses what the pool has, and is not added. If its pool is not in the file, or one size or
   storage is unknown, the whole instance has a reason. 100 DTU of Basic or Standard, or 125 of Premium, count as one vCore, as Microsoft advises for its
-  own move from DTU to vCore. Each vCore needs 5.1 GiB of memory, as in Azure's standard hardware.
+  own move from DTU to vCore. A database with a cost of 0 in the bill has a known cost: the server is compared
+  when the sum is above zero.
+- The memory for each vCore comes from the hardware in `sku`:
+
+  | Service | Hardware in `sku` | GiB for each vCore |
+  |---|---|---|
+  | Azure SQL Database | `Gen5`, `PRMS` (premium series) | 5.1 |
+  | Azure SQL Database | `MOPRMS` (premium series, memory optimised) | 10.2 |
+  | Azure SQL Database | `DC` | 4.5 |
+  | Managed Instance | `Gen5` | 5.1 |
+  | Managed Instance | `G8IM` (premium series) | 7 |
+  | Managed Instance | `G8IH` (premium series, memory optimised) | 13.6 |
+
+  Other hardware counts as 5.1, with a note. DTUs count as 5.1. Serverless has at most 3, and counts as 5.1, which is the higher price. Managed
+  Instance can have more memory for an extra charge, and stops at 560 GiB (premium series, 80 vCores); the file does not have the extra memory.
 - **Managed Instance**: one RDS instance each, by the same rules.
 - SQL Server is Standard Edition with its licence. Azure gives Enterprise features in every tier, so the note asks to check them. Every
   SQL Server mapping has low confidence. Business Critical, Premium and zone redundancy become Multi-AZ for the
-  whole instance. More paid replicas than one are not in the price: note. SQL Server 2022 Standard uses at most 24 cores, so above 48 vCores there is a note.
+  whole instance. More paid replicas than one are not in the price: note. SQL Server 2022 Standard uses at most 128 GiB for its data and 24 cores. Above
+  128 GiB there is a note, and 48 vCores always need more than that.
+- More than 30 databases on one instance have a note. RDS has a limit for each class, which could not be checked here.
 - `BasePrice` (Azure Hybrid Benefit) has the note that the licence is a new cost, as for Windows.
 - Storage is what is provisioned or the maximum size, on gp3. For Azure SQL this can be far above what is used, so it has a note. At least 20 GiB are priced. Above
-  16 TiB, the largest size in AWS's price list, there is a note.
+  16 TiB, the largest size in AWS's price list, there is a note and low confidence.
 - A dedicated SQL pool (data warehouse) has no mapping.
 
 **Blob storage to S3**
 
 | Azure | S3 | |
 |---|---|---|
-| Hot, Premium, Untiered | Standard | Premium has a note: S3 Standard is slower to answer. Untiered is an account of the first version |
+| Hot, Premium, Untiered | Standard | Premium is not compared: S3 Standard is slower to answer. Untiered is an account of the first version |
 | Cool | Standard-IA | |
 | Cold | Glacier Instant Retrieval | |
 | Archive | Glacier Flexible Retrieval | Both need hours to read |
 
-- Price tiers count all accounts together, and each account gets its share. Requests and retrieval are not priced. Copies in a second region
-  (GRS and similar) are not in the AWS price: note. An unknown tier, or sizes that could not be read, have a reason.
+- Price tiers count all accounts together, and each account gets its share. Requests and retrieval are not priced. An account with copies in a
+  second region (GRS and similar) is not compared, because the AWS price has no second copy. An unknown tier, or sizes that could not be read, have a reason.
 - Page blobs (`Standard`, `P4` to `P60`) are mostly disks of servers: a reason. An account without blobs has one too, not a price of zero.
-- **Azure's category `Storage` also has files, queues, tables and requests**, and the file cannot split them. Every account has a note. When the blobs would
-  cost less than 0.2 of today's cost on S3 (`MIN_REAL_TO_LIST`, needs USD), the account is not compared: the cost is mostly from something else.
+- **Azure's category `Storage` also has files, queues, tables and requests**, and the file cannot split them. Every account has a note, and is compared
+  only when S3 costs at least 0.8 of today's cost (`MIN_BLOB_TO_COST`, needs USD). Otherwise other things are in the cost. For an account of blobs alone,
+  S3 divided by Azure's list price (first price step, read from Microsoft's retail price API on 2026-12-24) is:
+
+  | Regions | Hot LRS / ZRS | Cool LRS / ZRS | Cold LRS / ZRS | Archive LRS | Untiered LRS / ZRS |
+  |---|---|---|---|---|---|
+  | Central India, ap-south-1 | 1.25 / 1.00 | 1.25 / 1.00 | 1.11 / 1.00 | 2.25 | 0.95 / 0.76 |
+  | West Europe, eu-west-1 | 1.17 / 0.96 | 1.25 / 0.95 | 0.89 / 0.80 | 2.00 | 0.96 / 0.77 |
+  | East US, us-east-1 | 1.11 / 0.88 | 0.82 / 0.66 | 1.11 / 1.00 | 3.64 | 0.96 / 0.77 |
+
+  So 0.8 leaves out a few honest accounts, such as Cool ZRS in East US. That is the safe side. The other side stays open: where S3 costs more than
+  Azure, above all for Archive, up to that much of other cost can still be hidden.
+- Not in the price: S3 counts an object in Standard-IA and Glacier Instant Retrieval as at least 128 KB. Many small objects in Cool or Cold cost more on
+  AWS than stated here. The file has no sizes of single objects.
 
 **Today's cost**
 
@@ -109,8 +143,13 @@ not priced here.
 **Not in the price**: snapshots and backups, load balancers, public addresses and other network parts, data transfer, requests, keys, work and
 downtime, both sides at the same time. They are listed as codes.
 
+**Hours**: AWS prices are for 730 hours. The bill is for the real month, 672 to 744 hours. For a month of 31 days the AWS side is about 2 percent too low, and
+for one of 30 days about 1 percent too high.
+
 ## What a real account must confirm
 
 1. The meter categories. The names here are the `serviceName` of Microsoft's price list. A wrong name moves cost to "not analysed" and never loses it.
 2. The tier names of the metric, such as `Cool` and `Untiered`.
 3. That RDS prices storage from 20 GiB. AWS's price list says 5 GB. How large a database server can be (16 TiB in the price list) can also be out of date.
+4. How many databases one RDS for SQL Server instance can hold for each class, that only io2 can be attached to several servers, and the 128 KB
+   minimum of S3. AWS's documentation could not be read from here.

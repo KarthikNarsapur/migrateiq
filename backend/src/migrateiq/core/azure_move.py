@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from enum import StrEnum
 from typing import Final
@@ -49,7 +49,6 @@ from migrateiq.core.azure_inventory import (
 from migrateiq.core.inventory import Environment, Server
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
-    AWS_PRICE_LIST_SOURCE,
     Architecture,
     InstancePrice,
     InstanceType,
@@ -90,9 +89,22 @@ MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
 # Microsoft's own advice for the move from DTU to vCore.
 DTUS_PER_VCORE: Final = 100
 PREMIUM_DTUS_PER_VCORE: Final = 125
-SQL_GIB_PER_VCORE: Final = Decimal("5.1")
-# SQL Server 2022 Standard uses at most 24 cores, which are 48 vCPU.
-STANDARD_EDITION_VCPUS: Final = 48
+# Memory for each vCore by the hardware in the SKU, such as GP_Gen5 or HS_MOPRMS. The last two are
+# those of Managed Instance: premium series, and the same with more memory.
+SQL_GIB_PER_VCORE: Final = {
+    "GEN5": Decimal("5.1"),
+    "PRMS": Decimal("5.1"),
+    "MOPRMS": Decimal("10.2"),
+    "DC": Decimal("4.5"),
+    "G8IM": Decimal(7),
+    "G8IH": Decimal("13.6"),
+}
+# SQL Server 2022 Standard uses at most 128 GiB for its data. Its limit of 48 vCPU needs no check:
+# they have more memory than that on any hardware above.
+STANDARD_EDITION_GIB: Final = 128
+MANY_DATABASES: Final = 30  # on one RDS for SQL Server instance. Not checked (docs/azure-move.md)
+# Blobs alone cost about as much on S3. Below this share, much of the cost is from something else.
+MIN_BLOB_TO_COST: Final = Decimal("0.8")
 
 
 class Kind(StrEnum):
@@ -127,7 +139,12 @@ class Reason(StrEnum):
 
     NEW = "created_after_the_month_began"
     NO_COST = "no_cost"  # none in the file for last month, or zero or less
-    COST_NOT_FROM_BLOBS = "cost_not_from_blobs"
+    COUNT_CAN_DIFFER = "count_can_differ"  # a scale set had other numbers of servers last month
+    PRICE_FAR_BELOW_COST = "price_far_below_cost"  # more in the cost than the price is for
+    COST_NOT_ONLY_BLOBS = "cost_not_only_blobs"
+    SECOND_REGION = "second_region"
+    PREMIUM_STORAGE = "premium_storage"
+    ZONE_COPIES = "zone_copies"  # of a disk
 
 
 class Note(StrEnum):
@@ -138,7 +155,7 @@ class Note(StrEnum):
     PART_TIME = "ran_part_of_the_time"
     SHORT_HISTORY = "short_history"
     ALLOCATED = "sized_on_allocated"
-    COUNT_OF_TODAY = "count_of_today"
+    NO_DISK = "no_disk_in_file"  # what its root disk costs is in no figure
     SPOT = "spot_at_on_demand_price"
     NEW_LICENCE_COST = "new_licence_cost"  # the customer owns a licence, and AWS charges for one
     OS_LICENCE = "os_licence_not_priced"
@@ -147,10 +164,12 @@ class Note(StrEnum):
     NO_SAVINGS_PLAN = "no_savings_plan_price"
     UNATTACHED = "unattached"
     LOWER_PERFORMANCE = "lower_performance"
-    ZONE_COPIES = "zone_copies_not_included"
+    SHARED = "shared_by_several_servers"
     ONE_SERVER = "one_server_for_several_databases"
     CHECK_EDITION = "check_enterprise_features"
     ABOVE_STANDARD_EDITION = "above_standard_edition"
+    HARDWARE_UNKNOWN = "hardware_unknown"
+    MANY_DATABASES = "many_databases"
     MAXIMUM_STORAGE = "maximum_storage"
     STORAGE_ABOVE_LIMIT = "storage_above_limit"
     PERFORMANCE_NOT_INCLUDED = "performance_not_included"
@@ -159,7 +178,6 @@ class Note(StrEnum):
     TODAY_HAS_BACKUPS = "today_has_backups"
     TODAY_HAS_REQUESTS = "today_has_requests"  # and files, queues and tables
     SLOWER_STORAGE = "slower_storage"
-    SECOND_REGION = "second_region_not_included"
 
 
 class AlsoNotPriced(StrEnum):
@@ -224,6 +242,7 @@ class Comparison:
 
     items: int
     today_usd: Decimal | None
+    low_confidence_usd: Decimal | None  # the part of it with an unsure AWS price
     aws_on_demand: Decimal | None
     aws_savings_plan: Decimal | None  # with everything else on demand
     saving_on_demand: Decimal | None
@@ -376,7 +395,7 @@ def _machine(machine: AzureServer | ScaleSet) -> tuple[_Raw, Server | None]:
     )
     if isinstance(machine, ScaleSet):
         raw.count = machine.count
-        raw.notes.add(Note.COUNT_OF_TODAY)
+        raw.reasons.add(Reason.COUNT_CAN_DIFFER)
     reason = None
     if server and server.state == "deallocated":
         reason = Reason.DEALLOCATED
@@ -419,19 +438,17 @@ def _machine(machine: AzureServer | ScaleSet) -> tuple[_Raw, Server | None]:
     )
 
 
-def _running_share(machine: AzureServer | ScaleSet, collected_at: datetime) -> Decimal:
-    """The part of the window in which the server ran. 1 when the file does not show it: Azure
-    bills a stopped server, and a new one had no chance to run all the time."""
-    if not isinstance(machine, AzureServer) or machine.state != "running":
-        return Decimal(1)
-    if machine.created_at is not None and machine.created_at > collected_at - USAGE_WINDOW:
-        return Decimal(1)
-    hours = max((one.hours for one in (machine.cpu, machine.memory) if one), default=WINDOW_HOURS)
-    share = Decimal(hours) / WINDOW_HOURS
-    return share if share < ALWAYS_ON_SHARE else Decimal(1)
+def _ran_part_time(server: AzureServer, collected_at: datetime) -> bool:
+    """Not known of a stopped server. A new one had no chance to run all the time."""
+    if server.state != "running" or (
+        server.created_at is not None and collected_at - server.created_at < USAGE_WINDOW
+    ):
+        return False
+    hours = max((one.hours for one in (server.cpu, server.memory) if one), default=WINDOW_HOURS)
+    return hours < ALWAYS_ON_SHARE * WINDOW_HOURS
 
 
-def _price_server(raw: _Raw, sizing: ServerSizing, share: Decimal, prices: ServicePrices) -> None:
+def _price_server(raw: _Raw, sizing: ServerSizing, prices: ServicePrices) -> None:
     if sizing.sized_on_allocated_capacity:
         raw.notes.add(Note.ALLOCATED)
     if "os_licence_not_priced" in sizing.notes:
@@ -446,9 +463,7 @@ def _price_server(raw: _Raw, sizing: ServerSizing, share: Decimal, prices: Servi
         return
     raw.target = sizing.instance_type
     monthly = sizing.compute_on_demand_monthly
-    raw.on_demand = None if monthly is None else monthly * raw.count * share
-    if share < 1:
-        raw.notes.add(Note.PART_TIME)
+    raw.on_demand = None if monthly is None else monthly * raw.count
     operation = "RunInstances:0002" if sizing.os_family is OsFamily.WINDOWS else "RunInstances"
     hourly = prices.ec2_savings_plan(raw.target, operation, Plan.COMPUTE, 1, Payment.NO_UPFRONT)
     if hourly is None:
@@ -461,21 +476,28 @@ def _servers(
     inventory: AzureInventory, prices: ServicePrices, sizes: PricingProvider
 ) -> list[_Raw]:
     found = []
-    x86: list[tuple[_Raw, Server, Decimal]] = []
-    arm: list[tuple[_Raw, Server, Decimal]] = []
+    x86: list[tuple[_Raw, Server]] = []
+    arm: list[tuple[_Raw, Server]] = []
+    with_disk = {server for disk in inventory.disks for server in disk.attached_to}
     machines: list[AzureServer | ScaleSet] = [*inventory.servers, *inventory.scale_sets]
     for machine in machines:
         raw, server = _machine(machine)
         found.append(raw)
+        if isinstance(machine, AzureServer):
+            if _ran_part_time(machine, inventory.collected_at):
+                raw.notes.add(Note.PART_TIME)
+            if machine.id not in with_disk:
+                raw.notes.add(Note.NO_DISK)
         if server:
-            share = _running_share(machine, inventory.collected_at)
-            (arm if machine.architecture == "arm64" else x86).append((raw, server, share))
+            (arm if machine.architecture == "arm64" else x86).append((raw, server))
     for wanted, provider, graviton in ((x86, sizes, False), (arm, _ArmOnly(sizes), True)):
         options = SizingOptions(prefer_graviton=graviton)
-        report = size_servers([server for _, server, _ in wanted], provider, options)
-        for (raw, _, share), sizing in zip(wanted, report.results, strict=True):
-            _price_server(raw, sizing, share, prices)
+        report = size_servers([server for _, server in wanted], provider, options)
+        for (raw, _), sizing in zip(wanted, report.results, strict=True):
+            _price_server(raw, sizing, prices)
     unsure = {
+        Note.PART_TIME,
+        Note.NO_DISK,
         Note.ALLOCATED,
         Note.SHORT_HISTORY,
         Note.OS_LICENCE,
@@ -498,14 +520,15 @@ def _volume(disk: Disk) -> tuple[str, int, int] | Reason:
     """Type, IOPS and MiB/s of the EBS volume."""
     if disk.size_gib > MAX_VOLUME_GIB:
         return Reason.TOO_LARGE
-    if disk.type.startswith("Standard"):
+    shared = len(disk.attached_to) > 1  # only io2 can be attached to several servers
+    if disk.type.startswith("Standard") and not shared:
         return "gp3", GP3_IOPS, GP3_MIBPS
     if disk.iops is None or disk.throughput_mibps is None:
         return Reason.PERFORMANCE_UNKNOWN
     mibps = disk.throughput_mibps
     iops = max(disk.iops, mibps * IOPS_PER_MIBPS)
     gp3_iops = max(GP3_IOPS, min(GP3_MAX_IOPS, disk.size_gib * GP3_IOPS_PER_GIB))
-    if iops <= gp3_iops and mibps <= GP3_MAX_MIBPS:
+    if not shared and iops <= gp3_iops and mibps <= GP3_MAX_MIBPS:
         return "gp3", iops, mibps
     if iops <= min(IO2_MAX_IOPS, disk.size_gib * IO2_IOPS_PER_GIB) and mibps <= IO2_MAX_MIBPS:
         return "io2", iops, mibps
@@ -519,7 +542,9 @@ def _disk(disk: Disk, prices: ServicePrices) -> _Raw:
     if disk.state == "unattached":
         raw.notes.add(Note.UNATTACHED)
     if disk.type.endswith("_ZRS"):
-        raw.notes.add(Note.ZONE_COPIES)
+        raw.reasons.add(Reason.ZONE_COPIES)
+    if len(disk.attached_to) > 1:
+        raw.notes.add(Note.SHARED)
     volume = _volume(disk)
     if isinstance(volume, Reason):
         raw.reasons.add(volume)
@@ -573,6 +598,13 @@ def _vcores(database: Database) -> Decimal | None:
     return capacity / (PREMIUM_DTUS_PER_VCORE if premium else DTUS_PER_VCORE)
 
 
+def _sql_memory(database: Database, vcores: Decimal) -> tuple[Decimal, bool]:
+    """GiB, and whether the hardware is known. DTUs have none of their own."""
+    parts = ["GEN5"] if database.capacity_unit == "dtus" else database.sku.upper().split("_")
+    known = next((SQL_GIB_PER_VCORE[part] for part in parts if part in SQL_GIB_PER_VCORE), None)
+    return vcores * (known or SQL_GIB_PER_VCORE["GEN5"]), known is not None
+
+
 class _Databases:
     def __init__(self, prices: ServicePrices) -> None:
         self._prices = prices
@@ -613,22 +645,26 @@ class _Databases:
         if raw.reasons or vcores is None or storage is None:
             return raw
         if sql:
-            memory = vcores * SQL_GIB_PER_VCORE
+            found = [_sql_memory(one, _vcores(one) or Decimal(0)) for one in own]
+            memory = _sum(size for size, _ in found)
             raw.notes |= {Note.CHECK_EDITION, Note.MAXIMUM_STORAGE}
+            if not all(known for _, known in found):
+                raw.notes.add(Note.HARDWARE_UNKNOWN)
+            if memory > STANDARD_EDITION_GIB:
+                raw.notes.add(Note.ABOVE_STANDARD_EDITION)
+            if sum(one.kind == "sql_database" for one in members) > MANY_DATABASES:
+                raw.notes.add(Note.MANY_DATABASES)
         else:
             memory = Decimal(str(first.memory_gib))
-        self._notes(raw, own, vcores, storage, sql)
+        self._notes(raw, own, storage)
         burstable = not sql and first.tier.casefold() == "burstable"
         self._price(raw, _ENGINES.get(first.kind, _SQL_ENGINE), vcores, memory, storage, burstable)
         return raw
 
     @staticmethod
-    def _notes(
-        raw: _Raw, own: Sequence[Database], vcores: Decimal, storage: Decimal, sql: bool
-    ) -> None:
+    def _notes(raw: _Raw, own: Sequence[Database], storage: Decimal) -> None:
         for note, applies in {
             Note.ONE_SERVER: len(raw.resources) > 1,
-            Note.ABOVE_STANDARD_EDITION: sql and vcores > STANDARD_EDITION_VCPUS,
             Note.STORAGE_ABOVE_LIMIT: storage > MAX_DATABASE_GIB,
             Note.SERVERLESS: any(one.serverless for one in own),
             Note.NEW_LICENCE_COST: any(one.licence == "BasePrice" for one in own),
@@ -638,6 +674,7 @@ class _Databases:
         }.items():
             if applies:
                 raw.notes.add(note)
+        raw.low |= Note.STORAGE_ABOVE_LIMIT in raw.notes
 
     def _price(
         self,
@@ -721,10 +758,13 @@ def _storage(accounts: Sequence[StorageAccount], prices: ServicePrices) -> list[
     for account, blobs in zip(accounts, sizes, strict=True):
         raw = _Raw(Kind.STORAGE, account.id, account.region, (account.id,), frozenset({account.id}))
         raw.notes.add(Note.TODAY_HAS_REQUESTS)
-        if any(blob.tier.casefold() == "premium" for _, blob in blobs):
+        fast = any(blob.tier.casefold() == "premium" for _, blob in blobs)
+        if fast:
             raw.notes.add(Note.SLOWER_STORAGE)
+        if fast or account.sku.casefold().startswith("premium"):
+            raw.reasons.add(Reason.PREMIUM_STORAGE)
         if "G" in account.sku.upper().rpartition("_")[2]:  # GRS, RAGRS, GZRS and RAGZRS
-            raw.notes.add(Note.SECOND_REGION)
+            raw.reasons.add(Reason.SECOND_REGION)
         if account.blobs is None:
             raw.reasons.add(Reason.SIZE_UNKNOWN)
         elif not blobs:
@@ -797,25 +837,23 @@ def _read_bill(inventory: AzureInventory, raw: Sequence[_Raw]) -> Mapping[tuple[
     return rest
 
 
-def _month_start(month: str) -> datetime:
-    return datetime.strptime(month, "%Y-%m").replace(tzinfo=UTC)
-
-
 def _check_both_sides(inventory: AzureInventory, raw: Iterable[_Raw]) -> None:
-    starts = {s.key: _month_start(s.cost.month) for s in inventory.subscriptions if s.cost.month}
+    months = {s.key: s.cost.month for s in inventory.subscriptions}
     for one in raw:
-        start = starts.get(one.id.split("/", 1)[0])
-        if start and any(created and created > start for created in one.created):
+        month = months[one.id.split("/", 1)[0]]
+        # As text, because year 1 has no month before it.
+        start = f"{month}-01T00:00:00+00:00"
+        if month and any(created and created.isoformat() > start for created in one.created):
             one.reasons.add(Reason.NEW)
         if one.today is None or one.today <= 0 or not one.billed <= one.seen:
             one.reasons.add(Reason.NO_COST)
-        elif (
-            one.kind is Kind.STORAGE
-            and one.on_demand is not None
-            and one.usd is not None
-            and one.on_demand < one.usd * MIN_REAL_TO_LIST
-        ):
-            one.reasons.add(Reason.COST_NOT_FROM_BLOBS)
+        if one.on_demand is None or one.usd is None:
+            continue
+        if one.on_demand < one.usd * MIN_REAL_TO_LIST:
+            one.reasons.add(Reason.PRICE_FAR_BELOW_COST)
+        other = one.reasons & {Reason.SECOND_REGION, Reason.PREMIUM_STORAGE}
+        if one.kind is Kind.STORAGE and not other and one.on_demand < one.usd * MIN_BLOB_TO_COST:
+            one.reasons.add(Reason.COST_NOT_ONLY_BLOBS)
 
 
 # ---------------------------------------------------------------------------
@@ -878,6 +916,9 @@ def _compare(raw: Sequence[_Raw]) -> Comparison:
     return Comparison(
         items=len(items),
         today_usd=_cents(today),
+        low_confidence_usd=None
+        if today is None
+        else cents(_sum(one.usd or Decimal(0) for one in items if one.low)),
         aws_on_demand=_cents(on_demand),
         aws_savings_plan=_cents(plan),
         saving_on_demand=saving(on_demand),
@@ -950,6 +991,7 @@ def _plan(
         data=_data(inventory),
         not_priced=NOT_PRICED,
         summary=summarise(inventory),
-        customer_presentable=isinstance(sizes, SnapshotPricingProvider)
-        and prices.source == AWS_PRICE_LIST_SOURCE,
+        customer_presentable=prices.presentable
+        and isinstance(sizes, SnapshotPricingProvider)
+        and sizes.presentable,
     )
