@@ -320,6 +320,9 @@ class Azure:
             "Content-Type": "application/json",
             "User-Agent": "migrateiq-azure-collector",
         }
+        # The scanner warns that Python before 3.4.3 does not check certificates by itself. Here
+        # `_tls` always does, and a test makes sure of it.
+        # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected
         connection = http.client.HTTPSConnection(HOST, timeout=TIMEOUT, context=self._tls)
         try:
             connection.request(method, target, body=data, headers=headers)

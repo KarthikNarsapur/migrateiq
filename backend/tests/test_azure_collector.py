@@ -1552,6 +1552,25 @@ def test_an_answer_that_is_too_large_is_not_used(world: World, monkeypatch) -> N
     assert len(world.sent("skus")) == 1
 
 
+def test_every_connection_checks_the_certificate(monkeypatch) -> None:
+    """The reason why the script may have an exception for a rule of semgrep."""
+    made: list[tuple[str, ssl.SSLContext]] = []
+
+    def connection(host: str, *, timeout: int, context: ssl.SSLContext) -> SimpleNamespace:
+        made.append((host, context))
+        answer = SimpleNamespace(status=200, headers={}, read=lambda _: b"")
+        return SimpleNamespace(
+            request=lambda *_, **__: None, getresponse=lambda: answer, close=lambda: None
+        )
+
+    monkeypatch.setattr(collect.http.client, "HTTPSConnection", connection)
+    collect.Azure()._exchange("GET", "/x", None, "token")
+    [(host, context)] = made
+    assert host == "management.azure.com"
+    assert context.verify_mode is ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+
 def test_an_answer_is_read_in_pieces(monkeypatch) -> None:
     """On Python 3.9, read(limit) takes the memory for the whole limit, in each thread."""
     asked: list[int] = []
