@@ -9,32 +9,49 @@ The script has been tested only against a simulated Azure so far. A run in a rea
 
 1. Sign in to the Azure portal and open **Cloud Shell**. Choose **Bash**.
 2. Choose **Manage files > Upload** and select `migrateiq_collect_azure.py`.
-3. Run `python3 migrateiq_collect_azure.py --label Production`. The label is a name for your estate in the report.
+3. Run `python3 -I migrateiq_collect_azure.py --label Production`. The label is a name for your estate in the report.
 4. Read the list of subscriptions and answer `y`. (`--yes` skips the question.)
 5. **Download the file at once**: choose **Manage files > Download**, enter `migrateiq-azure-inventory.json`, and upload that
-   file to MigrateIQ.
+   file to MigrateIQ. The script prints the full path of the file, which the form for the download wants.
+
+`-I` makes Python ignore other files in the folder and settings that could change what runs.
+
+**Run it from day 6 of a month.** The costs are those of the month before, and until day 5 Microsoft can still change them. The script
+says so when it is earlier.
 
 Without more, it reads every enabled subscription that you can see. To choose, name them, or give their IDs:
-`python3 migrateiq_collect_azure.py --label Production --subscription "Shop" --subscription "Shop test"`
+`python3 -I migrateiq_collect_azure.py --label Production --subscription "Shop" --subscription "Shop test"`
 
-Cloud Shell closes after 20 minutes without activity. A session without storage (**ephemeral**) then loses its files, the
-result included. For many subscriptions, choose a session with a storage account.
+Only subscriptions of the tenant that you are signed in to are read. For another tenant, run `az login --tenant` with its name, and
+then the script again. Each run gives its own file, so download the first one before.
 
-If the run is cut off, run the same command again. Subscriptions that were read completely less than 24 hours ago, in the same
-month, are not read again. They are kept in `.migrateiq-azure-collector-cache`, which only you can open and which is deleted once the file
-is written. Without storage, this folder is lost as well.
+Subscriptions that are not enabled, such as `PastDue` or `Warned`, are named on the screen and not read, unless you name them. They can
+still have costs.
+
+### If it is cut off
+
+Cloud Shell closes after 20 minutes without a key press, also while the script is running. Press Enter now and then. A session without
+storage (**ephemeral**) then loses its files, the result included. For many subscriptions, choose a session with a storage account.
+For 100 subscriptions and 5,000 servers, expect about half an hour.
+
+If the run is cut off, or something could not be read, run the same command again within 24 hours and in the same month. It reads only
+what is missing. Until everything is read, the answers of Azure are kept in `.migrateiq-azure-collector-cache`, which only you can open.
+They hold Azure's IDs of your resources, but no token. Do not upload this folder; you can delete it at any time. In a folder that cannot
+be private, such as `~/clouddrive`, nothing is kept, and the script says so.
 
 Azure answers only a limited number of cost requests in an hour for a whole tenant. If they are used up, the script stops and
-says so. Run the same command again an hour later.
+says so. Run the same command again an hour later: it continues.
 
 Azure Government, Azure in China and other special clouds are not supported.
 
 ## Permissions
 
-The role **Reader** on each subscription is enough for resources, metrics and costs. Two things can still hide data:
+The role **Reader** on each subscription is enough for resources, metrics and costs. Three things can still hide data:
 
 - With an Enterprise Agreement, an administrator can switch off that readers see costs (**AO view charges**). With a Microsoft
   Customer Agreement or a partner there are similar settings. The script then says that costs could not be read.
+- With pay-as-you-go, Azure gives the cost neither of reservations nor of savings plans. If you use them, the total is too low, and
+  the script says so.
 - Azure does not say what you may not see. If your role covers only some resource groups, the lists are short and nothing marks them as
   short. Compare the numbers at the end of the run with what you expect.
 
@@ -47,9 +64,13 @@ The role **Reader** on each subscription is enough for resources, metrics and co
 - Azure's list of sizes, for vCPU and memory.
 - Metrics: CPU and memory use of running servers in the last 14 days, as averages of 15 minutes, and the size of blobs in each tier.
 - Cost Management, for the last full month: cost by service, region, kind of charge and resource, with reservations and savings
-  plans spread over their use.
+  plans spread over their use. Support plans, tax and credits are not included.
 
-If something cannot be read, the script says so, marks it in the file, and continues.
+If something cannot be read, the script says so, marks it in the file, and continues. At the end it
+counts what has no figures, such as servers without CPU use.
+
+A file can have at most 20 MiB and 50,000 costs of resources for each subscription. Above that, the script adds up the smallest costs
+without the name of the resource, and says so. The total stays the same.
 
 ## What it does not do
 
@@ -57,13 +78,13 @@ If something cannot be read, the script says so, marks it in the file, and conti
   `ALLOWED_CALLS`, at the top of the script. A test checks that there is no other way to the network.
 - It does not ask for tags, IP addresses, administrator names, user data, custom data, keys, connection strings or settings of
   extensions.
-- It does not write subscription, tenant or other GUIDs with dashes: each becomes `ID`. Other names are written as you typed them.
+- The file has no subscription, tenant or other GUIDs with dashes: each becomes `ID`. Other names are written as you typed them.
 - It takes the sign-in from the Azure CLI (`az account get-access-token`). The token stays in memory. It is never shown or written.
 
 You can read the file before uploading it: `python3 -m json.tool migrateiq-azure-inventory.json | less`
 
 ## What Microsoft charges
 
-Cloud Shell and Resource Graph are free. Microsoft can charge for requests for metrics; its price list for Azure Monitor has the
-price. The script sends one such request for each running server and one for each storage account, and a second one for a server
-that has no figure for memory. A request that fails for a moment is repeated. A session with storage uses a storage account of yours, at its normal price.
+Cloud Shell and Resource Graph are free. For metrics, Microsoft's price list has the first 1,000,000 requests of a month free, and then
+0.01 USD for 1,000 (East US and Central India, December 2026). The script sends about one request for each running server and one for
+each storage account, and a second one for a server that has no figure for memory. Failed requests are repeated. A session with storage uses a storage account of yours, at its normal price.

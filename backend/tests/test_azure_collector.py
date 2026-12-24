@@ -2593,17 +2593,43 @@ def test_a_cached_subscription_can_get_another_key(world: World) -> None:
     assert world.one("disks", "web_os")["id"] == "s2/shop/web_os"
 
 
-def test_the_costs_of_an_earlier_month_are_not_used_again(world: World) -> None:
-    month_end = datetime(2026, 3, 31, 23, 0, tzinfo=UTC)
+@pytest.mark.parametrize(
+    ("first", "still_used", "too_late"),
+    [
+        (NOW, timedelta(hours=23), timedelta(hours=24)),
+        # The costs are those of the month before.
+        (datetime(2026, 3, 31, 23, 0, tzinfo=UTC), timedelta(minutes=59), timedelta(minutes=60)),
+    ],
+)
+def test_how_long_the_cache_is_used(
+    world: World, first: datetime, still_used: timedelta, too_late: timedelta
+) -> None:
     path = str(world.folder / "saved")
-    saved = collect.Saved(path, "me", month_end)
+    saved = collect.Saved(path, "me", first)
     saved.steps["cost"] = 1
     saved.save()
-    # An age is counted from the first run, also when a later one added to it.
-    later = collect.Saved(path, "me", month_end + timedelta(minutes=59))
+    # The age is counted from the first run, also when a later one added to it.
+    later = collect.Saved(path, "me", first + still_used)
     assert later.steps == {"cost": 1}
     later.save()
-    assert collect.Saved(path, "me", month_end + timedelta(minutes=60)).steps == {}
+    assert collect.Saved(path, "me", first + too_late).steps == {}
+
+
+def test_it_saves_on_the_way(world: World, monkeypatch) -> None:
+    """When Cloud Shell closes, the program ends without a chance to save."""
+    world.estates[TEST] = [vm(f"v{place}", subscription=TEST) for place in range(1100)]
+    original = collect.Saved.save
+    saved: list[tuple[bool, int]] = []
+
+    def save(one: Any) -> None:
+        original(one)
+        if "cost" in one.steps:
+            saved.append((world.sent("metrics") != [], len(one.steps)))
+
+    monkeypatch.setattr(collect.Saved, "save", save)
+    assert world.run("--subscription", "Test") == 0
+    assert saved[0][0] is False  # the costs, before the first metrics
+    assert len(saved) >= 3  # and at least once between the metrics and the end
 
 
 def test_a_sign_in_that_ends_keeps_what_is_finished(world: World, monkeypatch, capsys) -> None:
