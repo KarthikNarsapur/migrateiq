@@ -139,6 +139,7 @@ _VOLUME_ITEMS = (
     "io2_iops_month",
     "standard_gb_month",
 )
+_LOAD_BALANCERS = ("application", "network", "gateway")  # those with capacity units
 # Every item with a price per unit. The builder lists an absent one as a gap.
 ITEMS: Final[Mapping[str, frozenset[str]]] = {
     "disk": frozenset(
@@ -165,7 +166,87 @@ ITEMS: Final[Mapping[str, frozenset[str]]] = {
     )
     - {"cluster gp2_gb_month", "cluster standard_gb_month"},  # not in the price list
     "bucket": frozenset(S3_USAGE.values()),
-    "transfer": frozenset({"internet", *REGION_NAMES}),
+    "transfer": frozenset({"internet", "zones", *REGION_NAMES}),
+    "load_balancer": frozenset(
+        {
+            *(f"{kind}_{i}" for kind in _LOAD_BALANCERS for i in ("hour", "lcu_hour")),
+            "classic_hour",
+            "classic_gb",
+        }
+    ),
+    "nat_gateway": frozenset({"hour", "gb", "regional_hour", "regional_gb"}),
+    "public_address": frozenset({"in_use_hour", "idle_hour"}),
+    "file_system": frozenset(
+        {
+            "standard_gb_month",
+            "one_zone_gb_month",
+            "ia_gb_month",  # Bursting or Provisioned throughput
+            "ia_elastic_gb_month",  # Elastic throughput
+            "one_zone_ia_gb_month",
+            "archive_gb_month",
+            "provisioned_mibps_month",
+            "elastic_read_gb",
+            "elastic_write_gb",
+            "ia_access_gb",
+            "archive_access_gb",
+        }
+    ),
+}
+
+# The prefix of a usage type ("APS3-", "EU-") varies by Region. In us-east-1 most have none, so the
+# trust store of a load balancer ("TS-LoadBalancerUsage") must not be read as a load balancer.
+USAGE_PREFIX: Final = re.compile(r"^(?!TS-)[A-Z0-9]+-(?=[A-Z])", re.ASCII)
+
+# (Cost Explorer's service, usage type without USAGE_PREFIX) to (group, items) of ITEMS, for
+# `unit_price`. More than one item means that the usage type does not tell which one it is: the kind
+# of load balancer, or a read from a write. The items are NOT ALL it can be where coverage_gaps has
+# "operation not covered" for the usage type (Envoy load balancers, which cost more): the highest
+# of them is then no upper limit, so do not say "at most".
+# NOT YET CONFIRMED ON A REAL BILL: the service names, the service each usage type is under, and
+# the billed units (such as MiBps-hours or MiBps-months). Before using a price, compare the billed
+# amount for one unit with the list price of the Region it was billed in.
+# A name that is not here must stay unknown, never guessed.
+_EC2_OTHER = "EC2 - Other"
+_ELB = "Amazon Elastic Load Balancing"
+_VPC = "Amazon Virtual Private Cloud"
+_EFS = "Amazon Elastic File System"
+BILLED_ITEMS: Final[Mapping[tuple[str, str], tuple[str, tuple[str, ...]]]] = {
+    (_ELB, "LoadBalancerUsage"): (
+        "load_balancer",
+        (*(f"{kind}_hour" for kind in _LOAD_BALANCERS), "classic_hour"),
+    ),
+    (_ELB, "LCUUsage"): ("load_balancer", tuple(f"{kind}_lcu_hour" for kind in _LOAD_BALANCERS)),
+    (_ELB, "DataProcessing-Bytes"): ("load_balancer", ("classic_gb",)),
+    (_EC2_OTHER, "NatGateway-Hours"): ("nat_gateway", ("hour",)),
+    (_EC2_OTHER, "NatGateway-Bytes"): ("nat_gateway", ("gb",)),
+    (_EC2_OTHER, "RegionalNatGateway-Hours"): ("nat_gateway", ("regional_hour",)),
+    (_EC2_OTHER, "RegionalNatGateway-Bytes"): ("nat_gateway", ("regional_gb",)),
+    (_EC2_OTHER, "EBS:SnapshotUsage"): ("disk", ("snapshot_gb_month",)),
+    (_EC2_OTHER, "EBS:SnapshotArchiveStorage"): ("disk", ("snapshot_archive_gb_month",)),
+    **{
+        (service, usage): ("transfer", (item,))
+        for service in (_EC2_OTHER, _ELB)
+        for usage, item in (
+            ("DataTransfer-Regional-Bytes", "zones"),
+            ("DataTransfer-Out-Bytes", "internet"),
+        )
+    },
+    (_VPC, "PublicIPv4:InUseAddress"): ("public_address", ("in_use_hour",)),
+    (_VPC, "PublicIPv4:IdleAddress"): ("public_address", ("idle_hour",)),
+    (_EFS, "TimedStorage-ByteHrs"): ("file_system", ("standard_gb_month",)),
+    (_EFS, "TimedStorage-Z-ByteHrs"): ("file_system", ("one_zone_gb_month",)),
+    (_EFS, "IATimedStorage-ByteHrs"): ("file_system", ("ia_gb_month",)),
+    (_EFS, "IATimedStorage-SmallFiles"): ("file_system", ("ia_gb_month",)),
+    (_EFS, "IATimedStorage-ET-ByteHrs"): ("file_system", ("ia_elastic_gb_month",)),
+    (_EFS, "IATimedStorage-ET-SmallFiles"): ("file_system", ("ia_elastic_gb_month",)),
+    (_EFS, "IATimedStorage-Z-ByteHrs"): ("file_system", ("one_zone_ia_gb_month",)),
+    (_EFS, "IATimedStorage-Z-SmallFiles"): ("file_system", ("one_zone_ia_gb_month",)),
+    (_EFS, "ArchiveTimedStorage-ByteHrs"): ("file_system", ("archive_gb_month",)),
+    (_EFS, "ArchiveTimedStorage-SmallFiles"): ("file_system", ("archive_gb_month",)),
+    (_EFS, "ProvisionedTP-MiBpsHrs"): ("file_system", ("provisioned_mibps_month",)),
+    (_EFS, "ETDataAccess-Bytes"): ("file_system", ("elastic_read_gb", "elastic_write_gb")),
+    (_EFS, "IADataAccess-Bytes"): ("file_system", ("ia_access_gb",)),
+    (_EFS, "ArchiveDataAccess-Bytes"): ("file_system", ("archive_access_gb",)),
 }
 
 _BODY_KEYS = {"region", "currency", "columns", "offer_versions", "ec2", "databases", "units"}
@@ -182,7 +263,16 @@ _START = re.compile(r"0|[1-9][0-9]{0,11}", re.ASCII)
 _EC2_TYPE = re.compile(r"[a-z0-9\-]{1,24}\.[a-z0-9\-]{1,24}", re.ASCII)
 _DATABASE_CLASS = re.compile(r"db(?:\.[a-z0-9\-]{1,24}){2,4}", re.ASCII)
 _OFFER_VERSION = re.compile(r"[0-9]{14}", re.ASCII)
-_OFFERS = {"AmazonRDS", "AmazonS3", "AmazonS3GlacierDeepArchive", "AWSDataTransfer", "SavingsPlans"}
+_OFFERS = {
+    "AmazonRDS",
+    "AmazonS3",
+    "AmazonS3GlacierDeepArchive",
+    "AWSDataTransfer",
+    "SavingsPlans",
+    "AWSELB",
+    "AmazonVPC",
+    "AmazonEFS",
+}
 _EC2_KEYS = frozenset(EC2_OPERATIONS)
 _DATABASE_KEYS = frozenset(f"{o} {d}" for o in DATABASE_OPERATIONS for d in Deployment)
 
@@ -334,7 +424,11 @@ class ServicePrices(VerifiedSnapshot):
 
     def region_out(self, target_region: str) -> TieredPrice | None:
         """Per GB sent from this Region to another one."""
-        return None if target_region == "internet" else self._units["transfer"].get(target_region)
+        return self.unit_price("transfer", target_region) if target_region in REGION_NAMES else None
+
+    def unit_price(self, group: str, item: str) -> TieredPrice | None:
+        """The price of an item of ITEMS, such as one that BILLED_ITEMS names."""
+        return self._units[group].get(item)
 
 
 def _cell(

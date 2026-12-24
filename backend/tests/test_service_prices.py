@@ -19,7 +19,10 @@ from migrateiq.core.price_snapshot import MAX_SNAPSHOT_AGE, SnapshotRefusedError
 from migrateiq.core.pricing import Architecture
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.service_prices import (
+    BILLED_ITEMS,
     EC2_COLUMNS,
+    ITEMS,
+    USAGE_PREFIX,
     Deployment,
     NoCharge,
     Payment,
@@ -162,6 +165,19 @@ def database_unit(usage: str, usd: str, unit: str = "GB-Mo", **extra: str) -> di
     return row(usage, usd, unit, **{"Product Family": "Database Storage", **extra})
 
 
+def zones(usd: str, **extra: str) -> dict[str, str]:
+    columns = {"Transfer Type": "IntraRegion", "To Location Type": "AWS Region", **extra}
+    return transfer("DataTransfer-Regional-Bytes", usd, "ap-south-1", **columns)
+
+
+def balancer(kind: str, usage: str, usd: str, unit: str = "Hrs", **extra: str) -> dict[str, str]:
+    return row(usage, usd, unit, operation=f"LoadBalancing{kind and ':' + kind}", **extra)
+
+
+def nat(usage: str, usd: str, unit: str, operation: str, **extra: str) -> dict[str, str]:
+    return row(usage, usd, unit, operation=operation, **extra)
+
+
 def offers() -> Rows:
     return {
         "AmazonEC2": [
@@ -180,6 +196,13 @@ def offers() -> Rows:
             row("EBS:VolumeP-IOPS.io2.tier3", "0.03", "IOPS-Mo"),
             row("EBS:VolumeUsage.MULTI_AZ_1.gp3", "9", **{"EBS AZ Configuration": "multi-az-1"}),
             row("EBS:SnapshotUsage", "0.05"),
+            row("EBS:SnapshotArchiveStorage", "0.0125"),
+            nat("NatGateway-Hours", "0.056", "Hrs", "NatGateway"),
+            nat("NatGateway-Bytes", "0.055", "GB", "NatGateway"),
+            nat("NatGateway-Prvd-Gbps", "1.076", "Gbps-hrs", "NatGateway"),
+            nat("RegionalNatGateway-Hours", "0.054", "Hrs", "RegionalNatGateway"),
+            nat("RegionalNatGateway-Hours", "0.054", "Hrs", "TransitGatewayVPC"),
+            nat("RegionalNatGateway-Bytes", "0.053", "GB", "RegionalNatGateway"),
         ],
         "SavingsPlans": [
             plan("t2.medium", "0.04"),
@@ -216,6 +239,45 @@ def offers() -> Rows:
             transfer("DataTransfer-Out-Bytes", "0.08", "", StartingRange="10240"),
             transfer("APS1-AWS-Out-Bytes", "0.086", "ap-southeast-1"),
             transfer("APS1-MultipathResilience-Out-Bytes", "0.09", "ap-southeast-1"),
+            zones("0.01"),
+            zones("0", **{"usageType": "Global-DataTransfer-Regional-Bytes", "EndingRange": "1"}),
+        ],
+        "AWSELB": [
+            balancer("Application", "LoadBalancerUsage", "0.0239"),
+            balancer("Network", "LoadBalancerUsage", "0.0238"),
+            balancer("Gateway", "LoadBalancerUsage", "0.0133"),
+            balancer("", "LoadBalancerUsage", "0.0266"),
+            balancer("Application", "LCUUsage", "0.008", "LCU-Hrs"),
+            balancer("Network", "LCUUsage", "0.006", "LCU-Hrs"),
+            balancer("Gateway", "LCUUsage", "0.004", "LCU-Hrs"),
+            balancer("", "DataProcessing-Bytes", "0.0081", "GB"),
+            balancer("Application", "TS-LoadBalancerUsage", "0.0053"),
+            balancer("Application", "ReservedLCUUsage", "0.9", "ReservedLCU-Hr"),
+        ],
+        "AmazonVPC": [
+            row("PublicIPv4:InUseAddress", "0.005", "Hrs"),
+            row("PublicIPv4:IdleAddress", "0.0051", "Hrs"),
+            row("PublicIPv4:ContiguousBlock", "0.008", "Hrs", operation="ProvisionIpamPoolCidr"),
+        ],
+        "AmazonEFS": [
+            row("TimedStorage-ByteHrs", "0.33"),
+            row("TimedStorage-Z-ByteHrs", "0.176"),
+            row("IATimedStorage-ByteHrs", "0.0272"),
+            row("IATimedStorage-SmallFiles", "0.0272", operation="Overhead"),
+            row("IATimedStorage-ET-ByteHrs", "0.02"),
+            row("IATimedStorage-ET-SmallFiles", "0.02", operation="Overhead"),
+            row("IATimedStorage-Z-ByteHrs", "0.0145"),
+            row("IATimedStorage-Z-SmallFiles", "0.0145", operation="Overhead"),
+            row("ArchiveTimedStorage-ByteHrs", "0.01"),
+            row("ArchiveTimedStorage-SmallFiles", "0.01", operation="Overhead"),
+            row("ProvisionedTP-MiBpsHrs", "6.6", "MiBps-Mo"),
+            row("IncludedTP-MiBpsHrs", "0", "MiBps-Mo"),
+            row("ETDataAccess-Bytes", "0.03", "GB", operation="Read"),
+            row("ETDataAccess-Bytes", "0.07", "GB", operation="Write"),
+            row("IADataAccess-Bytes", "0.011", "GB", operation="Read"),
+            row("IADataAccess-Bytes", "0.011", "GB", operation="Write"),
+            row("ArchiveDataAccess-Bytes", "0.033", "GB", operation="Read"),
+            row("ArchiveDataAccess-Bytes", "0.033", "GB", operation="Write"),
         ],
     }
 
@@ -339,6 +401,8 @@ def test_a_missing_price_is_none_and_never_zero(builder: Any) -> None:
     assert prices.bucket_storage("SomethingNew") is None
     assert prices.region_out("eu-west-1") is None
     assert prices.region_out("internet") is None
+    assert prices.region_out("zones") is None
+    assert prices.unit_price("load_balancer", "envoy_hour") is None
     assert "some rows lack" in gaps(prices)["ec2 t2.medium"]
     assert gaps(prices)["disk st1_gb_month"] == "not in price list"
 
@@ -462,6 +526,30 @@ def test_a_quantity_that_is_not_an_amount_is_refused(quantity: str) -> None:
             transfer("APS1-AWS-Out-Bytes", "9", "ap-southeast-1"),
             "transfer ap-southeast-1",
         ),
+        ("AWSDataTransfer", zones("9"), "transfer zones"),
+        (
+            "AWSELB",
+            balancer("Application", "LoadBalancerUsage", "9"),
+            "load_balancer application_hour",
+        ),
+        ("AWSELB", balancer("Network", "LCUUsage", "0.006"), "load_balancer network_lcu_hour"),
+        ("AWSELB", balancer("", "LoadBalancerUsage", "0"), "load_balancer classic_hour"),
+        (
+            "AmazonEC2",
+            nat("RegionalNatGateway-Hours", "9", "Hrs", "CloudWANVPC"),
+            "nat_gateway regional_hour",
+        ),
+        ("AmazonVPC", row("PublicIPv4:IdleAddress", "9", "Hrs"), "public_address idle_hour"),
+        (
+            "AmazonEFS",
+            row("IATimedStorage-SmallFiles", "9", operation="Overhead"),
+            "file_system ia_gb_month",
+        ),
+        (
+            "AmazonEFS",
+            row("ArchiveDataAccess-Bytes", "9", "GB", operation="Write"),
+            "file_system archive_access_gb",
+        ),
     ],
 )
 def test_an_ambiguous_or_unusable_price_becomes_a_named_gap(
@@ -559,6 +647,195 @@ def test_a_database_whose_licence_is_billed_apart_is_a_gap(builder: Any) -> None
     assert gaps(prices)["databases db.m7i.large 0012"] == "licence is billed separately"
 
 
+def test_prices_of_load_balancers_gateways_addresses_and_files(builder: Any) -> None:
+    prices = built(builder)
+    expected = {
+        "load_balancer": {
+            "application_hour": "0.0239",  # not the trust store
+            "network_hour": "0.0238",
+            "gateway_hour": "0.0133",
+            "classic_hour": "0.0266",
+            "application_lcu_hour": "0.008",  # not the reserved units
+            "network_lcu_hour": "0.006",
+            "gateway_lcu_hour": "0.004",
+            "classic_gb": "0.0081",
+        },
+        "nat_gateway": {
+            "hour": "0.056",
+            "gb": "0.055",
+            "regional_hour": "0.054",
+            "regional_gb": "0.053",
+        },
+        "public_address": {"in_use_hour": "0.005", "idle_hour": "0.0051"},
+        "file_system": {
+            "standard_gb_month": "0.33",
+            "one_zone_gb_month": "0.176",
+            "ia_gb_month": "0.0272",
+            "ia_elastic_gb_month": "0.02",
+            "one_zone_ia_gb_month": "0.0145",
+            "archive_gb_month": "0.01",
+            "provisioned_mibps_month": "6.6",
+            "elastic_read_gb": "0.03",
+            "elastic_write_gb": "0.07",
+            "ia_access_gb": "0.011",
+            "archive_access_gb": "0.033",
+        },
+    }
+    for group, items in expected.items():
+        assert items.keys() == ITEMS[group]
+        for item, usd in items.items():
+            assert prices.unit_price(group, item) == TieredPrice(((Decimal(0), Decimal(usd)),))
+    assert prices.unit_price("transfer", "zones") == TieredPrice(((Decimal(0), Decimal("0.01")),))
+
+
+@pytest.mark.parametrize(
+    ("offer", "extra"),
+    [
+        (offer, {**extra, **other})
+        for offer, extra in (
+            ("AWSELB", balancer("Application", "LoadBalancerUsage", "9")),
+            ("AmazonVPC", row("PublicIPv4:IdleAddress", "9", "Hrs")),
+            ("AmazonEFS", row("TimedStorage-ByteHrs", "9")),
+            ("AmazonEC2", nat("NatGateway-Hours", "9", "Hrs", "NatGateway")),
+        )
+        for other in ({"Region Code": "us-east-1"}, {"Location Type": "AWS Outposts"})
+    ]
+    + [
+        ("AWSDataTransfer", zones("9", **{"From Region Code": "us-east-1"})),
+        ("AWSDataTransfer", zones("9", **{"To Region Code": "us-east-1"})),
+        ("AWSELB", balancer("Application", "LoadBalancerUsage", "9", TermType="Reserved")),
+    ],
+)
+def test_rows_of_another_place_change_no_service_price(
+    builder: Any, offer: str, extra: dict[str, str]
+) -> None:
+    files = offers()
+    files[offer].append(extra)
+    assert build(builder, files) == build(builder)
+
+
+def test_a_service_that_the_region_does_not_sell_is_a_named_gap(builder: Any) -> None:
+    files = offers()
+    files["AmazonEC2"] = [r for r in files["AmazonEC2"] if "NatGateway" not in r["usageType"]]
+    files["AmazonEFS"] = [r for r in files["AmazonEFS"] if "-Z-" not in r["usageType"]]
+    prices = built(builder, files)
+    for group, item in (
+        *(("nat_gateway", item) for item in ITEMS["nat_gateway"]),
+        ("file_system", "one_zone_gb_month"),
+        ("file_system", "one_zone_ia_gb_month"),
+    ):
+        assert prices.unit_price(group, item) is None
+        assert gaps(prices)[f"{group} {item}"] == "not in price list"
+    assert prices.unit_price("file_system", "standard_gb_month") is not None
+
+
+def test_a_new_kind_of_load_balancer_is_a_gap_and_changes_no_price(builder: Any) -> None:
+    files = offers()
+    files["AWSELB"].append(balancer("Envoy", "LoadBalancerUsage", "0.0292"))
+    prices = built(builder, files)
+    found = gaps(prices)
+    assert found["load_balancer LoadBalancerUsage LoadBalancing:Envoy"] == "operation not covered"
+    del found["load_balancer LoadBalancerUsage LoadBalancing:Envoy"]
+    assert found == gaps(built(builder))
+
+
+def test_an_item_seen_only_under_a_new_operation_is_not_reported_as_not_sold(builder: Any) -> None:
+    files = offers()
+    for one in files["AWSELB"]:
+        if one["usageType"] == "APS3-LCUUsage" and one["operation"].endswith("Network"):
+            one["operation"] = "LoadBalancing:Network2"
+    prices = built(builder, files)
+    assert prices.unit_price("load_balancer", "network_lcu_hour") is None
+    assert prices.unit_price("load_balancer", "gateway_lcu_hour") is not None
+    assert gaps(prices)["load_balancer network_lcu_hour"] == "no single price"
+    new = "load_balancer LCUUsage LoadBalancing:Network2"
+    assert gaps(prices)[new] == "operation not covered"
+
+
+@pytest.mark.parametrize(
+    ("usage", "operation", "item"),
+    [
+        ("IATimedStorage-ByteHrs", "", "ia_gb_month"),
+        ("IATimedStorage-ET-ByteHrs", "", "ia_elastic_gb_month"),
+        ("IATimedStorage-Z-ByteHrs", "", "one_zone_ia_gb_month"),
+        ("ArchiveTimedStorage-ByteHrs", "", "archive_gb_month"),
+        ("IADataAccess-Bytes", "Read", "ia_access_gb"),
+        ("IADataAccess-Bytes", "Write", "ia_access_gb"),
+        ("ArchiveDataAccess-Bytes", "Read", "archive_access_gb"),
+        ("ArchiveDataAccess-Bytes", "Write", "archive_access_gb"),
+    ],
+)
+def test_a_shared_item_is_not_priced_from_a_part_of_its_rows(
+    builder: Any, usage: str, operation: str, item: str
+) -> None:
+    files = offers()
+    files["AmazonEFS"] = [
+        r
+        for r in files["AmazonEFS"]
+        if (r["usageType"], r["operation"]) != (f"APS3-{usage}", operation)
+    ]
+    prices = built(builder, files)
+    assert prices.unit_price("file_system", item) is None
+    before = gaps(built(builder))
+    assert gaps(prices) == {**before, f"file_system {item}": "no single price"}
+
+
+def test_a_region_that_does_not_list_the_small_files_keeps_its_prices(builder: Any) -> None:
+    files = offers()
+    files["AmazonEFS"] = [r for r in files["AmazonEFS"] if "SmallFiles" not in r["usageType"]]
+    assert build(builder, files) == build(builder)
+
+
+def test_the_trust_store_is_no_load_balancer_where_usage_types_have_no_prefix(builder: Any) -> None:
+    """In us-east-1 it is "TS-LoadBalancerUsage", which looks like a Region's prefix."""
+    files = offers()
+    for one in files["AWSELB"]:
+        one["usageType"] = one["usageType"].removeprefix("APS3-")
+    assert build(builder, files) == build(builder)
+
+
+@pytest.mark.parametrize(
+    ("billed", "usage"),
+    [
+        ("APS3-LoadBalancerUsage", "LoadBalancerUsage"),
+        ("LoadBalancerUsage", "LoadBalancerUsage"),
+        ("TS-LoadBalancerUsage", "TS-LoadBalancerUsage"),
+        ("APS3-TS-LoadBalancerUsage", "TS-LoadBalancerUsage"),
+        ("EU-NatGateway-Hours", "NatGateway-Hours"),
+        ("USE1-ETDataAccess-Bytes", "ETDataAccess-Bytes"),
+        ("Global-DataTransfer-Regional-Bytes", "Global-DataTransfer-Regional-Bytes"),
+    ],
+)
+def test_the_prefix_of_a_usage_type(billed: str, usage: str) -> None:
+    assert USAGE_PREFIX.sub("", billed) == usage
+
+
+def test_every_billed_name_leads_to_priced_items(builder: Any) -> None:
+    """The table and the builder must read a usage type the same way."""
+    files = offers()
+    prices = built(builder, files)
+    offer_of = {
+        "Amazon Elastic Load Balancing": "AWSELB",
+        "EC2 - Other": "AmazonEC2",
+        "Amazon Virtual Private Cloud": "AmazonVPC",
+        "Amazon Elastic File System": "AmazonEFS",
+    }
+    for (service, usage), (group, items) in BILLED_ITEMS.items():
+        assert items and set(items) <= ITEMS[group]
+        offer = "AWSDataTransfer" if group == "transfer" else offer_of[service]
+        listed = {
+            Decimal(r["PricePerUnit"]) for r in files[offer] if r["usageType"] == f"APS3-{usage}"
+        }
+        found = {prices.unit_price(group, item) for item in items}
+        assert listed
+        assert {step[1] for p in found if p for step in p.steps} == listed
+    # Every item of the new groups can be reached from a bill.
+    reached = {(group, item) for group, items in BILLED_ITEMS.values() for item in items}
+    for group in ("load_balancer", "nat_gateway", "public_address", "file_system"):
+        assert {item for g, item in reached if g == group} == ITEMS[group]
+    assert len(BILLED_ITEMS["Amazon Elastic Load Balancing", "LoadBalancerUsage"][1]) == 4
+
+
 def test_the_savings_plans_index_is_a_list_of_addresses(builder: Any) -> None:
     base = builder._OFFERS["SavingsPlans"][0]
 
@@ -640,9 +917,11 @@ ROW = " ".join(["0.1", *["-"] * (len(EC2_COLUMNS) - 1)])
         {"ec2": {"t2.medium": {**SIZED, LINUX: ROW.replace("0.1", "1e3")}}},
         {"ec2": {"t2.medium": {**SIZED, LINUX: 5}}},
         {"units": {}},
-        {"units": {"disk": {"gp9": [["0", "1"]]}, "database": {}, "bucket": {}, "transfer": {}}},
+        {"units": {group: {} for group in ITEMS if group != "nat_gateway"}},
+        {"units": {**dict.fromkeys(ITEMS, {}), "disk": {"gp9": [["0", "1"]]}}},
+        {"units": {**dict.fromkeys(ITEMS, {}), "nat_gateway": {"day": [["0", "1"]]}}},
         *(
-            {"units": {"disk": {"gp3_gb_month": t}, "database": {}, "bucket": {}, "transfer": {}}}
+            {"units": {**dict.fromkeys(ITEMS, {}), "nat_gateway": {"hour": t}}}
             for t in (
                 [],
                 [["1", "0.1"]],
@@ -661,8 +940,10 @@ def test_a_malformed_file_is_refused_even_when_sealed(builder: Any, change: Any)
 
 
 def test_the_sealed_rows_of_the_malformed_cases_are_otherwise_accepted(builder: Any) -> None:
-    good = {"ec2": {"t2.medium": {**SIZED, LINUX: ROW}}}
+    units = {**dict.fromkeys(ITEMS, {}), "nat_gateway": {"hour": [["0", "0.1"]]}}
+    good = {"ec2": {"t2.medium": {**SIZED, LINUX: ROW}}, "units": units}
     prices = parse_service_prices(seal({**build(builder), **good}), now=NOW)
+    assert prices.unit_price("nat_gateway", "hour") == TieredPrice(((Decimal(0), Decimal("0.1")),))
     assert prices.ec2_on_demand("t2.medium", LINUX) == Decimal("0.1")
 
 
@@ -689,4 +970,29 @@ def test_every_region_has_a_valid_file() -> None:
     for path in files:
         generated = json.loads(path.read_text())["generated_at"]
         now = datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-        assert load_service_prices(path, now=now).region == path.stem
+        prices = load_service_prices(path, now=now)
+        assert prices.region == path.stem
+        named = gaps(prices)
+        for group in ("load_balancer", "nat_gateway", "public_address", "file_system"):
+            for item in ITEMS[group]:
+                assert prices.unit_price(group, item) or f"{group} {item}" in named
+        assert prices.unit_price("transfer", "zones")
+
+
+def test_prices_checked_by_hand_for_mumbai() -> None:
+    """Compared with the rows of AWS's list of 2026-12-24. They change only if AWS changes them."""
+    path = COMMITTED / "ap-south-1.json"
+    now = datetime.fromisoformat(json.loads(path.read_text())["generated_at"])
+    prices = load_service_prices(path, now=now)
+    for group, item, usd in (
+        ("load_balancer", "application_hour", "0.0239"),
+        ("load_balancer", "classic_hour", "0.0266"),
+        ("load_balancer", "network_lcu_hour", "0.006"),
+        ("nat_gateway", "hour", "0.056"),
+        ("nat_gateway", "gb", "0.056"),
+        ("public_address", "in_use_hour", "0.005"),
+        ("file_system", "standard_gb_month", "0.33"),
+        ("file_system", "provisioned_mibps_month", "6.6"),
+        ("transfer", "zones", "0.01"),
+    ):
+        assert prices.unit_price(group, item) == TieredPrice(((Decimal(0), Decimal(usd)),))

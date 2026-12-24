@@ -2,8 +2,9 @@
 """Build the service price files (AWS to AWS), one per AWS Region, from AWS's public price list.
 
 It writes backend/src/migrateiq/core/service_prices/<region>.json: EC2, EBS, RDS and Aurora, S3,
-data transfer, Savings Plans and Reserved Instances. docs/aws-service-prices.md says what is in
-them. Like build_price_snapshot.py, whose parts it reuses, it needs no AWS account.
+load balancers, NAT gateways, public IPv4 addresses, EFS, data transfer, Savings Plans and Reserved
+Instances. docs/aws-service-prices.md says what is in them. Like build_price_snapshot.py, whose
+parts it reuses, it needs no AWS account.
 
     python3 scripts/build_service_prices.py
 
@@ -49,6 +50,7 @@ from migrateiq.core.service_prices import (  # noqa: E402
     ITEMS,
     S3_USAGE,
     SIZE_KEY,
+    USAGE_PREFIX,
     load_service_prices,
     parse_service_prices,
 )
@@ -95,6 +97,10 @@ _OFFERS: dict[str, tuple[str, str, set[str]]] = {
         | {"StartingRange", "EndingRange", "Transfer Type", "From Region Code"}
         | {"From Location Type", "To Location", "To Location Type", "To Region Code"},
     ),
+    **{
+        offer: (f"/offers/v1.0/aws/{offer}", offer, _PRICE_COLUMNS | _PLACE_COLUMNS)
+        for offer in ("AWSELB", "AmazonVPC", "AmazonEFS")
+    },
     "SavingsPlans": (
         "/savingsPlan/v1.0/aws/AWSComputeSavingsPlan",
         "AmazonComputeSavingsPlan",
@@ -105,8 +111,6 @@ _OFFERS: dict[str, tuple[str, str, set[str]]] = {
     ),
 }
 
-# The prefix of a usage type ("APS3-", "EU-") varies by Region and us-east-1 has none.
-_PREFIX = re.compile(r"^[A-Z0-9]+-(?=[A-Z])", re.ASCII)
 _PAYMENT = {"No Upfront": "no", "Partial Upfront": "partial", "All Upfront": "all"}
 _PLAN = {"ComputeSavingsPlans": "compute", "EC2InstanceSavingsPlans": "instance"}
 _DEPLOYMENT = {
@@ -177,6 +181,66 @@ _DATABASE_USAGE = {
     "Aurora:ServerlessV2IOOptimizedUsage": (
         "aurora io_optimized_serverless_v2_acu_hour",
         {"ACU-Hr"},
+    ),
+}
+# The list has a row for each kind of traffic of a regional gateway, today all at one price.
+_NAT_USAGE = {
+    "NatGateway-Hours": ("hour", _HOURS),
+    "NatGateway-Bytes": ("gb", {"GB"}),
+    "RegionalNatGateway-Hours": ("regional_hour", _HOURS),
+    "RegionalNatGateway-Bytes": ("regional_gb", {"GB"}),
+}
+# Offers whose usage type alone does not say what the product is: by group, then by usage type and
+# operation. EFS lists the rounding up of small files, and reads and writes of the colder classes,
+# as products of their own. They share an item, which has no price where their prices differ or
+# where one of them is missing. Only the small files may be missing: many Regions do not list them.
+_SERVICE_USAGE: dict[str, tuple[str, dict[tuple[str, str], tuple[str, set[str]]]]] = {
+    "AWSELB": (
+        "load_balancer",
+        {
+            ("LoadBalancerUsage", "LoadBalancing"): ("classic_hour", _HOURS),
+            ("DataProcessing-Bytes", "LoadBalancing"): ("classic_gb", {"GB"}),
+            **{
+                (usage, f"LoadBalancing:{kind.capitalize()}"): (f"{kind}_{item}", units)
+                for kind in ("application", "network", "gateway")
+                for usage, item, units in (
+                    ("LoadBalancerUsage", "hour", _HOURS),
+                    ("LCUUsage", "lcu_hour", {"LCU-Hrs"}),
+                )
+            },
+        },
+    ),
+    "AmazonVPC": (
+        "public_address",
+        {
+            ("PublicIPv4:InUseAddress", ""): ("in_use_hour", _HOURS),
+            ("PublicIPv4:IdleAddress", ""): ("idle_hour", _HOURS),
+        },
+    ),
+    "AmazonEFS": (
+        "file_system",
+        {
+            ("TimedStorage-ByteHrs", ""): ("standard_gb_month", _GB_MONTH),
+            ("TimedStorage-Z-ByteHrs", ""): ("one_zone_gb_month", _GB_MONTH),
+            **{
+                (f"{usage}-{part}", operation): (item, _GB_MONTH)
+                for usage, item in (
+                    ("IATimedStorage", "ia_gb_month"),
+                    ("IATimedStorage-ET", "ia_elastic_gb_month"),
+                    ("IATimedStorage-Z", "one_zone_ia_gb_month"),
+                    ("ArchiveTimedStorage", "archive_gb_month"),
+                )
+                for part, operation in (("ByteHrs", ""), ("SmallFiles", "Overhead"))
+            },
+            ("ProvisionedTP-MiBpsHrs", ""): ("provisioned_mibps_month", {"MiBps-Mo"}),
+            ("ETDataAccess-Bytes", "Read"): ("elastic_read_gb", {"GB"}),
+            ("ETDataAccess-Bytes", "Write"): ("elastic_write_gb", {"GB"}),
+            **{
+                (f"{tier}DataAccess-Bytes", operation): (f"{tier.lower()}_access_gb", {"GB"})
+                for tier in ("IA", "Archive")
+                for operation in ("Read", "Write")
+            },
+        },
     ),
 }
 _BUCKET_USAGE = {usage: (usage, _GB_MONTH) for usage in S3_USAGE.values()}
@@ -301,7 +365,7 @@ def _positive(price: str, currency: str) -> str | None:
 
 
 def _usage(row: Row, column: str = "usageType") -> str:
-    return _PREFIX.sub("", row[column])
+    return USAGE_PREFIX.sub("", row[column])
 
 
 def _add_unit(
@@ -350,6 +414,7 @@ def _read_ec2(rows: Iterable[Row], region: str, table: _Table, units: _Units) ->
             raise BuildError("the price list names this Region differently from core/regions.py")
         if row["EBS AZ Configuration"] in {"", "single-az"}:
             _add_unit(units, "disk", _DISK_USAGE, row)
+        _add_unit(units, "nat_gateway", _NAT_USAGE, row)
         operation = row["operation"]
         if (
             operation not in EC2_OPERATIONS
@@ -452,6 +517,36 @@ def _read_buckets(rows: Iterable[Row], region: str, units: _Units) -> None:
             _add_unit(units, "bucket", _BUCKET_USAGE, row)
 
 
+def _read_service(
+    offer: str, rows: Iterable[Row], region: str, units: _Units, gaps: dict[str, str]
+) -> None:
+    group, known = _SERVICE_USAGE[offer]
+    usages = {usage for usage, _ in known}
+    seen: set[tuple[str, str]] = set()
+    uncovered: set[str] = set()
+    for row in rows:
+        usage, operation = _usage(row), row["operation"]
+        if (
+            row["Region Code"] != region
+            or row["Location Type"] != "AWS Region"
+            or row["TermType"] != "OnDemand"
+            or usage not in usages
+        ):
+            continue
+        if (usage, operation) in known:
+            seen.add((usage, operation))
+            _add_unit(units, group, {usage: known[usage, operation]}, row)
+        else:  # such as a new kind of load balancer, which the usage type alone would hide
+            uncovered.add(usage)
+            gaps[prices._safe(f"{group} {usage} {operation}")] = "operation not covered"
+    found = {known[key][0] for key in seen}
+    for (usage, operation), (item, _) in known.items():
+        incomplete = (usage, operation) not in seen and not usage.endswith("-SmallFiles")
+        if incomplete if item in found else usage in uncovered:
+            # Listed, but not usable: "no single price", never "not in price list" (not sold).
+            units.tiers[group, item].clear()
+
+
 def _read_transfer(rows: Iterable[Row], region: str, units: _Units) -> None:
     for row in rows:
         if row["From Region Code"] != region or row["From Location Type"] != "AWS Region":
@@ -459,6 +554,12 @@ def _read_transfer(rows: Iterable[Row], region: str, units: _Units) -> None:
         usage, kind = _usage(row), row["Transfer Type"]
         if kind == "AWS Outbound" and usage == "DataTransfer-Out-Bytes":
             _add_unit(units, "transfer", {usage: ("internet", {"GB"})}, row)
+        elif (
+            kind == "IntraRegion"
+            and usage == "DataTransfer-Regional-Bytes"
+            and row["To Region Code"] == region
+        ):
+            _add_unit(units, "transfer", {usage: ("zones", {"GB"})}, row)
         elif (
             kind == "InterRegion Outbound"
             and row["To Location Type"] == "AWS Region"
@@ -485,6 +586,8 @@ def build_document(
     _read_buckets(files["AmazonS3"], region, units)
     _read_buckets(files["AmazonS3GlacierDeepArchive"], region, units)
     _read_transfer(files["AWSDataTransfer"], region, units)
+    for offer in _SERVICE_USAGE:
+        _read_service(offer, files[offer], region, units, gaps)
     body = {
         "schema_version": SCHEMA_VERSION,
         "source": AWS_PRICE_LIST_SOURCE,

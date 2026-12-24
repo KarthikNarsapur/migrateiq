@@ -141,6 +141,9 @@ def document(region: str, factor: int = 1, **changes: Any) -> dict[str, Any]:
                 "AmazonS3",
                 "AmazonS3GlacierDeepArchive",
                 "AWSDataTransfer",
+                "AWSELB",
+                "AmazonEFS",
+                "AmazonVPC",
                 "SavingsPlans",
             ),
             "20261222000000",
@@ -198,6 +201,10 @@ def document(region: str, factor: int = 1, **changes: Any) -> dict[str, Any]:
                 for target in REGION_NAMES
                 if target != region
             },
+            "load_balancer": {},
+            "nat_gateway": {},
+            "public_address": {},
+            "file_system": {},
         },
         "coverage_gaps": [],
     }
