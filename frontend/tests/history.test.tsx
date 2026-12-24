@@ -25,6 +25,7 @@ function item(n: number, over: Record<string, unknown> = {}): Record<string, unk
     status: "COMPLETED",
     servers_total: 1042,
     kind: "servers",
+    connected: false,
     ...over,
   };
 }
@@ -47,6 +48,7 @@ describe("parseHistory", () => {
           status: "COMPLETED",
           serversTotal: 1042,
           kind: "servers",
+          connected: false,
         },
       ],
       truncated: true,
@@ -87,6 +89,11 @@ describe("parseHistory", () => {
     ["no count field", item(2, { servers_total: undefined })],
     ["of a kind that is null", item(2, { kind: null })],
     ["of an unknown kind", item(2, { kind: "aws" })],
+    ["with something else about a connection", item(2, { connected: null })],
+    ["connected as text", item(2, { kind: "aws_account", connected: "true" })],
+    ["connected but null", item(2, { kind: "aws_account", connected: null })],
+    ["a server list from a connection", item(2, { connected: true })],
+    ["being read without a connection", item(2, { kind: "aws_account", status: "READING", servers_total: null })],
     ["a count on a failed assessment", item(2, { status: "FAILED" })],
   ])("leaves out and counts a row that is %s", (_label, bad) => {
     const history = parseHistory(body([item(1), bad, item(3)]));
@@ -232,7 +239,7 @@ describe("the history page", () => {
 
   it.each([
     [HISTORY, [item(2, AWS)], "On-Prem to AWS", "server list", "/on-prem/new"],
-    [AWS_HISTORY, [item(1)], "AWS to AWS", "file of an AWS account", "/aws-to-aws"],
+    [AWS_HISTORY, [item(1)], "AWS to AWS", "started one for an AWS account", "/aws-to-aws"],
   ])("%s with assessments of the other kind only: is empty in its own words", async (path, list, option, upload, start) => {
     const view = render(path);
     await answer(0, body(list));

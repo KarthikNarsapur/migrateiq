@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AssessmentState } from "../src/api/assessments";
 import { ApiError } from "../src/api/client";
-import { MAX_CONSECUTIVE_UNAVAILABLE, MAX_POLL_MS, pollAssessment, type PollDeps } from "../src/api/poller";
+import { MAX_CONSECUTIVE_UNAVAILABLE, MAX_POLL_MS, MAX_READING_MS, pollAssessment, type PollDeps } from "../src/api/poller";
 import { testConfig } from "./helpers";
 
 const config = testConfig();
@@ -64,6 +64,36 @@ describe("pollAssessment", () => {
     await expect(pollAssessment(config, ID, null, () => undefined, undefined, d)).resolves.toEqual({
       kind: "needs_cost",
     });
+    expect(d.start).not.toHaveBeenCalled();
+  });
+
+  it("asks every 10 s while an account is being read, then has the whole normal time", async () => {
+    const clock = { t: 0 };
+    const waits: number[] = [];
+    const states: AssessmentState[] = [
+      ...Array.from({ length: 300 }, (): AssessmentState => ({ status: "READING" })), // 50 minutes
+      { status: "PENDING" },
+      { status: "PENDING" },
+      { status: "FAILED" },
+    ];
+    const d = {
+      ...deps(states, [], clock),
+      sleep: async (ms: number) => {
+        waits.push(ms);
+        clock.t += ms;
+      },
+    };
+    await expect(pollAssessment(config, ID, INPUT, () => undefined, undefined, d)).resolves.toMatchObject({ kind: "settled" });
+    expect(new Set(waits.slice(0, 300))).toEqual(new Set([10_000]));
+    expect(waits.slice(300)).toEqual([3_000, 3_000]);
+    expect(d.get).not.toHaveBeenCalled();
+  });
+
+  it("stops asking about a reading after a bound", async () => {
+    const clock = { t: 0 };
+    const d = { ...deps([], [], clock), get: vi.fn(async (): Promise<AssessmentState> => ({ status: "READING" })) };
+    await expect(pollAssessment(config, ID, null, () => undefined, undefined, d)).resolves.toEqual({ kind: "timed_out" });
+    expect(clock.t).toBe(MAX_READING_MS);
     expect(d.start).not.toHaveBeenCalled();
   });
 

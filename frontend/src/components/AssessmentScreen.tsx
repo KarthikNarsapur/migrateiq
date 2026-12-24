@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AppConfig } from "../config";
 import { deleteAssessment } from "../api/assessments";
-import { AlertIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
+import { AlertIcon, ArrowRightIcon, CheckIcon, PlusIcon, TrashIcon } from "../landing/icons";
 import { isRegionCode } from "../regions";
 import type { Route } from "../router";
 import { RouteLink } from "../shell/RouteLink";
 import { awsFileProblem, unknownFileProblem } from "../messages";
-import { runningText, stageOf, stagesOf, STATUS_TEXT } from "../tracker/progress";
+import { endText, runningText, stageOf, stagesOf } from "../tracker/progress";
 import { kindKnown, type AssessmentTracker, type OptionId, type TrackedAssessment } from "../tracker/tracker";
 import { normaliseMonthlyCost } from "../upload/guard";
 import { AwsResultsView } from "./AwsResultsView";
@@ -88,6 +88,7 @@ export function AssessmentScreen({
 
   useEffect(() => tracker.watch("on-prem-to-aws", assessmentId), [tracker, assessmentId]);
 
+  const connected = assessment?.connected === true;
   const isAws = assessment?.option === "aws-to-aws";
 
   function submitStart(event: FormEvent<HTMLFormElement>): void {
@@ -124,7 +125,9 @@ export function AssessmentScreen({
   const fileProblem =
     settled?.status !== "INVALID" || assessment === undefined
       ? null
-      : isAws
+      : isAws && connected
+        ? "What we read from this account could not be processed. Reading it again will probably not help: run our script in your account and upload the file it writes."
+        : isAws
         ? awsFileProblem(settled.errors[0] ?? "")
         : kindKnown(assessment)
           ? null
@@ -149,7 +152,14 @@ export function AssessmentScreen({
         ? "Not started yet."
         : busy || state === null
           ? "Loading…"
-          : STATUS_TEXT[state.status];
+          : endText(state, connected);
+  /** Where to go on after a reading that failed. The script is there also while accounts cannot be connected. */
+  const again: { readonly to: Route; readonly text: string } | null =
+    settled === null || !["FAILED", "EXPIRED"].includes(settled.status) || !(connected || "code" in settled)
+      ? null
+      : config.accountReaderRoleArn === null || ("code" in settled && settled.code === "account_too_large")
+        ? { to: { name: "aws-to-aws" }, text: "Use the script" }
+        : { to: { name: "aws-connect" }, text: "Go to your connections" };
   return (
     <div className="screen">
       <header className="page-head">
@@ -223,15 +233,29 @@ export function AssessmentScreen({
             {statusTone === "error" && <AlertIcon />}
             <p role="status">{statusText}</p>
           </div>
-          {assessment !== undefined && running && (
+          {running && state?.status === "READING" && (
+            <p className="muted">You can close this page. Come back within a day to finish it: you will find it in History.</p>
+          )}
+          {assessment !== undefined && running && state?.status !== "READING" && (
             <>
               <Stages option={assessment.option} current={stageOf(assessment)} />
               {stageOf(assessment) < 1 && (
                 <p className="muted">
-                  You can use other pages meanwhile. Keep this tab open until the malware scan is done.
+                  You can use other pages meanwhile.{" "}
+                  {connected
+                    ? "If you close this tab, sign in again within a day, and the assessment goes on."
+                    : "Keep this tab open until the malware scan is done."}
                 </p>
               )}
             </>
+          )}
+          {again !== null && (
+            <div className="actions">
+              <RouteLink to={again.to} className="lp-btn btn-secondary">
+                {again.text}
+                <ArrowRightIcon className="icon icon-sm" />
+              </RouteLink>
+            </div>
           )}
           {fileProblem !== null && <p>{fileProblem}</p>}
           {fileProblem === null && settled?.status === "INVALID" && settled.errors.length > 0 && (

@@ -101,7 +101,7 @@ describe("parseState", () => {
   };
 
   it("parses every status the API can return", () => {
-    for (const status of ["PENDING", "QUEUED", "REJECTED", "FAILED", "EXPIRED"]) {
+    for (const status of ["READING", "PENDING", "QUEUED", "REJECTED", "FAILED", "EXPIRED"]) {
       expect(parseState({ status, message: "ignored server text" })).toEqual({ status });
     }
     expect(parseState({ status: "INVALID", errors: ["3:CPUs:invalid_number", 7] })).toEqual({
@@ -109,6 +109,12 @@ describe("parseState", () => {
       errors: ["3:CPUs:invalid_number"],
     });
     expect(parseState({ status: "COMPLETED", assessment_id: ID })).toEqual({ status: "COMPLETED", result: null });
+  });
+
+  it("keeps the code of a failed reading, and nothing else of a failure", () => {
+    expect(parseState({ status: "FAILED", message: "server text", code: "role_refused" })).toEqual({ status: "FAILED", code: "role_refused" });
+    expect(parseState({ status: "FAILED", code: 7 })).toEqual({ status: "FAILED" });
+    expect(parseState({ status: "EXPIRED", code: "role_refused" })).toEqual({ status: "EXPIRED" });
   });
 
   it("keeps customer data as plain text values", () => {

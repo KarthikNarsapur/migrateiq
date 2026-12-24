@@ -474,6 +474,7 @@ data "aws_iam_policy_document" "connections" {
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:Query",
+      "dynamodb:UpdateItem",
     ]
     resources = [var.table_arn]
     condition {
@@ -492,6 +493,27 @@ data "aws_iam_policy_document" "connections" {
       test     = "StringEquals"
       variable = "kms:ViaService"
       values   = ["dynamodb.${local.region}.amazonaws.com"]
+    }
+  }
+
+  # A test or a reading goes to its own queue. The work queue gets the message
+  # that ends an assessment that waits too long.
+  statement {
+    sid       = "QueueTestsReadingsAndExpiryChecks"
+    effect    = "Allow"
+    actions   = ["sqs:SendMessage"]
+    resources = concat([aws_sqs_queue.work.arn], values(aws_sqs_queue.account)[*].arn)
+  }
+
+  statement {
+    sid       = "UseQueueKeyThroughSqs"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.queue.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["sqs.${local.region}.amazonaws.com"]
     }
   }
 }

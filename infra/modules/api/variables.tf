@@ -18,6 +18,16 @@ variable "permissions_boundary_arn" {
   }
 }
 
+variable "account_reader_role_arn" {
+  description = "ARN of the role that signs in to connected customer accounts. infra/bootstrap creates it; the apply role may pass it to Lambda and may not change it."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/migrateiq-account-reader-[a-z0-9-]+$", var.account_reader_role_arn))
+    error_message = "account_reader_role_arn must be the ARN of an account reader role."
+  }
+}
+
 variable "user_pool_arn" {
   description = "ARN of the Cognito user pool the authorizer validates ID tokens against."
   type        = string
@@ -94,13 +104,13 @@ variable "retention_days" {
 }
 
 variable "pending_max_age_minutes" {
-  description = "Age in minutes after which an assessment still waiting is marked EXPIRED. Passed to the functions as PENDING_MAX_AGE_MINUTES."
+  description = "Age in minutes after which an assessment still waiting is marked EXPIRED. Passed to the functions as PENDING_MAX_AGE_MINUTES. At least 30, because reading a connected account takes up to 15."
   type        = number
   default     = 60
 
   validation {
-    condition     = var.pending_max_age_minutes >= 5 && var.pending_max_age_minutes <= 10080
-    error_message = "pending_max_age_minutes must be between 5 and 10080."
+    condition     = var.pending_max_age_minutes >= 30 && var.pending_max_age_minutes <= 10080
+    error_message = "pending_max_age_minutes must be between 30 and 10080."
   }
 }
 
@@ -225,7 +235,7 @@ variable "worker_max_concurrency" {
 }
 
 variable "enable_worker_event_source_mapping" {
-  description = "Connect the queue to the worker. Off by default in the module; infra/envs/dev turns it on. The apply role may create it (lambda:CreateEventSourceMapping in infra/bootstrap/apply_deploy.tf). Without it the queue is not consumed."
+  description = "Connect the queues to the worker and to the two functions in reader.tf. Off by default in the module; infra/envs/dev turns it on. The apply role may create it (lambda:CreateEventSourceMapping in infra/bootstrap/apply_deploy.tf). Without it the queue is not consumed."
   type        = bool
   default     = false
 }

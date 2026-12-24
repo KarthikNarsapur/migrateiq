@@ -1,11 +1,11 @@
-"""The work-queue message and the SQS event it arrives in.
+"""The messages of the queues and the SQS events they arrive in.
 
 The message is data, not authority. Its tenant is validated like any tenant (the same rules as
 the JWT claim) and is used only to build the TENANT#<tenant> keys, and the worker then checks
 the stored assessment itself (upload key under that tenant's prefix, expected status), so a
 forged message can at worst ask for work on an assessment that already exists for that tenant.
-Only the starter and upload Lambdas may send to the queue (IAM and the queue's KMS key), and the
-worker never trusts a field that is not re-derived or re-checked on its side.
+Only the functions that queue work may send to a queue (IAM and the queue's KMS key), and the
+consumer never trusts a field that is not re-derived or re-checked on its side.
 
 A message that does not fit the schema exactly is rejected whole, with a fixed reason slug.
 Nothing from a rejected body is ever returned or logged.
@@ -25,13 +25,22 @@ from migrateiq.common.errors import AppError, ForbiddenError
 MESSAGE_VERSION = 1
 KIND_PROCESS = "process"
 KIND_EXPIRE = "expire"
-KINDS = frozenset({KIND_PROCESS, KIND_EXPIRE})
+# For the functions that sign in to customers' accounts. They have queues of their own.
+KIND_READ = "read"
+KIND_TEST = "test"
+WORK_KINDS = frozenset({KIND_PROCESS, KIND_EXPIRE})
+ACCOUNT_KINDS = frozenset({KIND_READ, KIND_TEST})
+# The record that a kind names, and so the field that holds its ID.
+_ID_FIELD = {
+    KIND_PROCESS: "assessment_id",
+    KIND_EXPIRE: "assessment_id",
+    KIND_READ: "assessment_id",
+    KIND_TEST: "connection_id",
+}
 MAX_MESSAGE_BYTES = 1024
 MAX_RECORDS = 10
-_FIELDS = frozenset({"v", "kind", "tenant_id", "assessment_id"})
-_ASSESSMENT_ID = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
-)
+_FIELDS = {kind: {"v", "kind", "tenant_id", name} for kind, name in _ID_FIELD.items()}
+_RECORD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
 _MESSAGE_ID = re.compile(r"[A-Za-z0-9\-]{1,100}", re.ASCII)
 
 
@@ -45,7 +54,7 @@ class MalformedMessageError(AppError):
 class QueueMessage:
     kind: str
     tenant: TenantContext
-    assessment_id: str
+    record_id: str  # of the assessment, or of the connection for KIND_TEST
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,12 +66,12 @@ class IncomingRecord:
     body: object
 
 
-def encode_message(kind: str, tenant: TenantContext, assessment_id: str) -> str:
-    if kind not in KINDS or not _ASSESSMENT_ID.fullmatch(assessment_id):
+def encode_message(kind: str, tenant: TenantContext, record_id: str) -> str:
+    if kind not in _ID_FIELD or not _RECORD_ID.fullmatch(record_id):
         raise ValueError("invalid queue message")
     body = json.dumps(
         {"v": MESSAGE_VERSION, "kind": kind, "tenant_id": tenant.tenant_id,
-         "assessment_id": assessment_id},
+         _ID_FIELD[kind]: record_id},
         separators=(",", ":"),
     )  # fmt: skip
     return body
@@ -81,8 +90,10 @@ def _reject_constant(_: str) -> Any:
     raise ValueError("non-finite number")
 
 
-def decode_message(body: object) -> QueueMessage:
-    """Strictly parse a message body, or raise MalformedMessageError with a fixed slug."""
+def decode_message(body: object, kinds: frozenset[str]) -> QueueMessage:
+    """Strictly parse a message body, or raise MalformedMessageError with a fixed slug.
+
+    `kinds` are the ones that the calling function works on. Any other kind is malformed."""
     if not isinstance(body, str) or not 2 <= len(body) <= MAX_MESSAGE_BYTES:
         raise MalformedMessageError("body_size")
     try:
@@ -91,21 +102,23 @@ def decode_message(body: object) -> QueueMessage:
         )
     except (ValueError, RecursionError):
         raise MalformedMessageError("invalid_json") from None
-    if not isinstance(parsed, dict) or set(parsed) != _FIELDS:
+    if not isinstance(parsed, dict) or set(parsed) not in _FIELDS.values():
         raise MalformedMessageError("fields")
     if type(parsed["v"]) is not int or parsed["v"] != MESSAGE_VERSION:
         raise MalformedMessageError("version")
     kind = parsed["kind"]
-    if not isinstance(kind, str) or kind not in KINDS:
+    if not isinstance(kind, str) or kind not in kinds:
         raise MalformedMessageError("kind")
-    assessment_id = parsed["assessment_id"]
-    if not isinstance(assessment_id, str) or not _ASSESSMENT_ID.fullmatch(assessment_id):
-        raise MalformedMessageError("assessment_id")
+    if set(parsed) != _FIELDS[kind]:
+        raise MalformedMessageError("fields")
+    record_id = parsed[_ID_FIELD[kind]]
+    if not isinstance(record_id, str) or not _RECORD_ID.fullmatch(record_id):
+        raise MalformedMessageError(_ID_FIELD[kind])
     try:
         tenant = TenantContext(validate_tenant_id(parsed["tenant_id"]))
     except ForbiddenError:
         raise MalformedMessageError("tenant") from None
-    return QueueMessage(kind, tenant, assessment_id)
+    return QueueMessage(kind, tenant, record_id)
 
 
 def sqs_records(event: object) -> list[Mapping[str, Any]]:

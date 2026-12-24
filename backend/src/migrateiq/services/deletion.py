@@ -5,8 +5,9 @@ What a caller can learn:
 - 404 for an unknown assessment and for another tenant's: the item is read under the caller's
   own TENANT# partition, so the two cases are the same lookup and the same answer. An item past
   its TTL is answered the same way, as GET does.
-- 409 while work may still write objects for it: QUEUED (the worker would write results after
-  the delete), and, whatever the status, while the item's pre-signed upload form can still be
+- 409 while work may still write objects for it: READING (the reader would write the file after
+  the delete), QUEUED (the worker would write results after the delete), and, whatever the
+  status, while the item's pre-signed upload form can still be
   used (the browser could still upload; an assessment can be REJECTED or even COMPLETED within
   that window). Also 409 when the item changed status during the delete. The client can simply
   call again later. If the item vanished during the delete (a concurrent DELETE), 404.
@@ -52,6 +53,8 @@ from migrateiq.common.errors import ConflictError, InternalError, NotFoundError
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
 from migrateiq.services.models import (
+    CONNECTION_ATTRIBUTE,
+    EXPIRABLE,
     REPORT_KEY_ATTRIBUTES,
     TERMINAL,
     UPLOAD_EXPIRY_SECONDS,
@@ -153,13 +156,14 @@ def delete_assessment(
         raise NotFoundError("assessment_past_ttl")
 
     status = item.get(STATUS_ATTRIBUTE)
-    if status not in (AssessmentStatus.UPLOAD_PENDING, AssessmentStatus.QUEUED, *TERMINAL):
+    if status not in (*EXPIRABLE, *TERMINAL):
         raise InternalError("unknown_assessment_status")
-    if status == AssessmentStatus.QUEUED:
+    if status in (AssessmentStatus.READING, AssessmentStatus.QUEUED):
         raise ConflictError("assessment_in_progress")
     # Any status: an assessment can be REJECTED or COMPLETED while its form is still valid, and
-    # a late upload would then land under incoming/ with nothing pointing at it.
-    if _upload_window_open(item, now):
+    # a late upload would then land under incoming/ with nothing pointing at it. An assessment
+    # of a connected account never had a form.
+    if CONNECTION_ATTRIBUTE not in item and _upload_window_open(item, now):
         raise ConflictError("upload_window_open")
 
     # All keys are checked before the first delete, so a bad one deletes nothing.

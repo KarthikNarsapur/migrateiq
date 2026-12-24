@@ -9,6 +9,7 @@ import pytest
 
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.queue_message import (
+    WORK_KINDS,
     MalformedMessageError,
     decode_message,
     encode_message,
@@ -27,8 +28,8 @@ def test_a_round_trip_keeps_the_tenant_assessment_and_kind() -> None:
         "tenant_id": "tenant-a",
         "assessment_id": AID,
     }
-    message = decode_message(body)
-    assert (message.kind, message.tenant.tenant_id, message.assessment_id) == (
+    message = decode_message(body, WORK_KINDS)
+    assert (message.kind, message.tenant.tenant_id, message.record_id) == (
         "process",
         "tenant-a",
         AID,
@@ -45,14 +46,14 @@ def test_the_encoder_refuses_what_the_decoder_would_refuse() -> None:
 @pytest.mark.parametrize("body", [None, 5, b"{}", "", "{", "NaN", '{"v":NaN}', "[" * 5000])
 def test_garbage_is_rejected_with_a_fixed_reason(body: object) -> None:
     with pytest.raises(MalformedMessageError) as caught:
-        decode_message(body)
+        decode_message(body, WORK_KINDS)
     assert caught.value.reason in {"body_size", "invalid_json", "fields"}
 
 
 def test_upper_case_assessment_ids_are_not_canonical() -> None:
     body = encode_message("process", TenantContext("tenant-a"), AID).replace(AID, AID.upper())
     with pytest.raises(MalformedMessageError):
-        decode_message(body)
+        decode_message(body, WORK_KINDS)
 
 
 def test_read_record_defaults_a_missing_receive_count_to_the_first_delivery() -> None:

@@ -234,7 +234,7 @@ describe("menu", () => {
     expect(view.querySelector(".back-link")?.textContent).toBe("Back to overview");
     expect(view.querySelector(".back-link")?.getAttribute("href")).toBe("/");
     const created_at = new Date().toISOString().replace(/\.\d+Z/, "Z");
-    const row = { assessment_id: ID, file_name: "f", created_at, status: "COMPLETED", servers_total: 1, kind };
+    const row = { assessment_id: ID, file_name: "f", created_at, status: "COMPLETED", servers_total: 1, kind, connected: false };
     answer(jsonResponse(200, { window_days: 7, truncated: false, assessments: [row] }));
     await act(() => new Promise((done) => setTimeout(done, 20)));
     expect(current(view)).toEqual([[label, "true"]]);

@@ -239,13 +239,15 @@ resource "aws_cloudwatch_metric_alarm" "api_5xx" {
 }
 
 # API Gateway has no throttle metric. A throttled request is a 429, which the
-# JSON access log records in "status", so a metric filter counts them.
+# JSON access log records in "status", so a metric filter counts them. A 429
+# from the backend (limit_reached: the tenant used up its tests or readings)
+# has no gateway error type, which the log writes as "-", and is not counted.
 resource "aws_cloudwatch_log_metric_filter" "api_throttled" {
   for_each = local.filters
 
   name           = "${var.name_prefix}-api-throttled"
   log_group_name = var.api_access_log_group_name
-  pattern        = "{ $.status = \"429\" }"
+  pattern        = "{ ($.status = \"429\") && ($.errorType != \"-\") }"
 
   metric_transformation {
     name          = "ApiThrottled"
@@ -308,7 +310,7 @@ resource "aws_cloudwatch_metric_alarm" "dlq" {
   for_each = local.dlq_on
 
   alarm_name          = "${var.name_prefix}-dlq-depth"
-  alarm_description   = "A message reached the assessment dead-letter queue: an assessment failed repeatedly and needs a person. Silence does not prove health."
+  alarm_description   = "A message reached the assessment dead-letter queue: an assessment, a connection test or the reading of an account failed repeatedly and needs a person. Silence does not prove health."
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateNumberOfMessagesVisible"
   statistic           = "Maximum"
@@ -493,6 +495,48 @@ resource "aws_cloudwatch_metric_alarm" "assessment_rejected" {
   ok_actions    = local.alarm_actions
 
   depends_on = [aws_cloudwatch_log_metric_filter.assessment_rejected]
+}
+
+# --- Connected accounts --------------------------------------------------------
+
+# The functions that sign in to customers' accounts log connection_refused
+# (REFUSED_EVENT in services/account_reading.py) when a customer's role refuses
+# us or lets others in. A customer who is still setting up the role causes a
+# few. Five or more in an hour, summed over all tenants, can be somebody who
+# tries account IDs, or a change on our side that breaks every connection.
+resource "aws_cloudwatch_log_metric_filter" "connection_refused" {
+  for_each = local.filtered_functions
+
+  name           = "${var.name_prefix}-${replace(each.key, "_", "-")}-connection-refused"
+  log_group_name = var.function_log_group_names[each.key]
+  pattern        = "{ $.message = \"connection_refused\" }"
+
+  metric_transformation {
+    name          = "ConnectionRefused"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "connection_refused" {
+  for_each = local.filters
+
+  alarm_name          = "${var.name_prefix}-connection-refused"
+  alarm_description   = "Five or more sign-ins to customers' AWS accounts were refused (connection_refused) within an hour: somebody may be trying account IDs, or our reader role changed. Group the log lines by tenant_id and reason. Silence does not prove health: it also appears when the filter is broken."
+  namespace           = local.metric_namespace
+  metric_name         = "ConnectionRefused"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.connection_refused]
 }
 
 # --- Price snapshot age (FTR gap G-PRC-3) ------------------------------------

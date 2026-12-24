@@ -7,6 +7,9 @@ locals {
   # Created by hand in infra/bootstrap (scan_role_name local in scan_role.tf).
   scan_role_name = "${var.project_prefix}-guardduty-scan-dev"
 
+  # Also created there (account_reader_role.tf).
+  account_reader_role_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.project_prefix}-account-reader-dev"
+
   # Built here, not read from the web module, because the storage module's log
   # bucket policy must name the bucket and the web module needs the log bucket.
   web_bucket_name = "${local.name_prefix}-web-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
@@ -149,6 +152,9 @@ module "api" {
   # Created in infra/bootstrap (boundary_name local in boundary.tf). Built from
   # the prefix and the caller's account, never written out.
   permissions_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/${var.project_prefix}-permissions-boundary"
+
+  # A string and not a data source, because the pipeline may not read the role.
+  account_reader_role_arn = local.account_reader_role_arn
 
   user_pool_arn       = module.auth.user_pool_arn
   table_name          = module.data.table_name

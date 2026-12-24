@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from migrateiq.common.tenancy import VIOLATION_EVENT
+from migrateiq.services.account_reading import REFUSED_EVENT as CONNECTION_REFUSED_EVENT
 from migrateiq.services.models import REJECTED_EVENT, VERSION_UNAVAILABLE_EVENT
 from migrateiq.services.pricing_source import EXPIRING_EVENT, REFUSED_EVENT
 
@@ -206,6 +207,8 @@ LOG_EVENT_ALARMS = [
      "object-version-unavailable", 300, 1),
     ("assessment_rejected", REJECTED_EVENT, "AssessmentRejected",
      "assessment-rejected", 3600, 5),
+    ("connection_refused", CONNECTION_REFUSED_EVENT, "ConnectionRefused",
+     "connection-refused", 3600, 5),
     ("price_snapshot_expiring", EXPIRING_EVENT, "PriceSnapshotExpiring",
      "price-snapshot-expiring", 86400, 1),
     ("price_snapshot_refused", REFUSED_EVENT, "PriceSnapshotRefused",
@@ -293,3 +296,11 @@ def test_alarm_names_fit_the_apply_role_and_topic_policy_pattern() -> None:
 def test_no_new_kms_key_beyond_the_topic_key() -> None:
     # Owner constraint: alarms reuse the topic key; no additional customer managed key.
     assert re.findall(r'resource "aws_kms_key" "(\w+)"', _module_code()) == ["alarms"]
+
+
+def test_a_limit_of_our_own_is_not_an_api_gateway_throttle() -> None:
+    """The backend answers 429 limit_reached to a tenant who used up the tests of an hour."""
+    main = (INFRA / "modules" / "alarms" / "main.tf").read_text(encoding="utf-8")
+    assert '($.status = \\"429\\") && ($.errorType != \\"-\\")' in main
+    api = (INFRA / "modules" / "api" / "api.tf").read_text(encoding="utf-8")
+    assert re.search(r'errorType\s*= "\$context\.error\.responseType"', api)

@@ -30,6 +30,7 @@ from migrateiq.common.tenancy import (
 )
 from migrateiq.services.models import (
     COMPLETED_AT_FORMAT,
+    CONNECTION_ATTRIBUTE,
     AssessmentStatus,
     assessment_id_of,
     assessment_sk,
@@ -112,6 +113,7 @@ def _row(item: dict[str, Any], cutoff: datetime) -> dict[str, Any] | None:
         "status": _client_status(item),
         "servers_total": _servers_total(item),
         "kind": kind_of(item),
+        "connected": CONNECTION_ATTRIBUTE in item,
     }
 
 

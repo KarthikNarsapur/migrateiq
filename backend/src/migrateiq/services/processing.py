@@ -71,6 +71,7 @@ from migrateiq.core.report import (
 )
 from migrateiq.core.sizing import ServerSizing, SizingReport, size_servers
 from migrateiq.core.tco import InvalidCostError, TcoResult, compute_tco, parse_monthly_cost
+from migrateiq.services.account_access import AccessProblem
 from migrateiq.services.aws_account import aws_account_document
 from migrateiq.services.aws_advice import (
     RESULT_TOO_LARGE,
@@ -80,6 +81,8 @@ from migrateiq.services.aws_advice import (
 )
 from migrateiq.services.models import (
     ADVICE_SOURCE,
+    CONNECTED_FAILURE,
+    CONNECTION_ATTRIBUTE,
     CSV_TYPE,
     GENERIC_FAILURE,
     GENERIC_REJECTION,
@@ -146,12 +149,19 @@ def retention_attributes(settings: Settings) -> dict[str, Any]:
 def outcome_from_item(item: dict[str, Any]) -> Outcome:
     """What a caller may be told about an assessment's state. Never cost figures."""
     status = item.get(STATUS_ATTRIBUTE)
+    if status == AssessmentStatus.READING:
+        return Outcome(202, {"status": "READING"})
     if status == AssessmentStatus.UPLOAD_PENDING:
         return Outcome(202, dict(_PENDING))
     if status == AssessmentStatus.QUEUED:
         return Outcome(202, {"status": "QUEUED", "assessment_id": assessment_id_of(item["sk"])})
     if status in (AssessmentStatus.FAILED, AssessmentStatus.EXPIRED):
-        return Outcome(200, {"status": str(status), "message": GENERIC_FAILURE})
+        if CONNECTION_ATTRIBUTE not in item:
+            return Outcome(200, {"status": str(status), "message": GENERIC_FAILURE})
+        body = {"status": str(status), "message": CONNECTED_FAILURE}
+        if item.get("failed_reason") in set(AccessProblem):
+            body["code"] = str(item["failed_reason"])
+        return Outcome(200, body)
     if status == AssessmentStatus.COMPLETED:
         return Outcome(200, {"status": "COMPLETED", "assessment_id": assessment_id_of(item["sk"])})
     if status == AssessmentStatus.REJECTED:

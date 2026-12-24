@@ -96,13 +96,17 @@ resource "aws_sqs_queue" "dlq" {
   depends_on = [aws_kms_alias.queue]
 }
 
-# Only the work queue may use this queue as its dead-letter queue.
+# Only the queues of this module may use this queue as their dead-letter queue.
 resource "aws_sqs_queue_redrive_allow_policy" "dlq" {
   queue_url = aws_sqs_queue.dlq.url
 
   redrive_allow_policy = jsonencode({
     redrivePermission = "byQueue"
-    sourceQueueArns   = [aws_sqs_queue.work.arn]
+    # The account queues by name and not by reference: SQS refuses to create a
+    # queue with a redrive policy until this list names it, so they wait for it.
+    sourceQueueArns = concat([aws_sqs_queue.work.arn], [
+      for queue in local.account_queues : "arn:${local.partition}:sqs:${local.region}:${local.account_id}:${var.name_prefix}-${queue.name}"
+    ])
   })
 }
 
@@ -158,9 +162,7 @@ resource "aws_sqs_queue_policy" "dlq" {
   policy    = data.aws_iam_policy_document.queue_tls["dlq"].json
 }
 
-# Off by default: the apply role has no lambda:CreateEventSourceMapping yet
-# (bootstrap gap). Enable it with enable_worker_event_source_mapping after
-# bootstrap allows it.
+# Off by default in the module; infra/envs/dev turns it on.
 resource "aws_lambda_event_source_mapping" "worker" {
   count = var.enable_worker_event_source_mapping ? 1 : 0
 

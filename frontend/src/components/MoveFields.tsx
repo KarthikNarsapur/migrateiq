@@ -85,6 +85,7 @@ export function MoveFields({
   draft,
   problem,
   disabled = false,
+  connected = false,
   onChange,
 }: {
   readonly id: string;
@@ -92,6 +93,8 @@ export function MoveFields({
   /** A new object for each refused submit: the focus goes to its field. */
   readonly problem: MoveProblem | null;
   readonly disabled?: boolean;
+  /** For an account that will be read, not for a file. */
+  readonly connected?: boolean;
   readonly onChange: (draft: MoveDraft) => void;
 }) {
   const { wanted, target, account, days, some, sources } = draft;
@@ -106,8 +109,10 @@ export function MoveFields({
     <fieldset className="move-fields">
       <legend className="field-label">Compare a move (optional)</legend>
       <p className="field-hint">
-        See what the same things cost in another AWS Region or account, and what stands in the way. We delete your
-        file after reading it, so to compare another target you upload a file again.
+        See what the same things cost in another AWS Region or account, and what stands in the way.{" "}
+        {connected
+          ? "Each reading compares one target."
+          : "We delete your file after reading it, so to compare another target you upload a file again."}
       </p>
       <Choice type="checkbox" name={`${id}-wanted`} checked={wanted} disabled={disabled} onChange={(on) => change({ wanted: on })}>
         Compare a move as well
@@ -178,7 +183,7 @@ export function MoveFields({
           <fieldset className="move-field" aria-describedby={`${id}-sources-problem`}>
             <legend className="field-label">Regions that move</legend>
             <Choice type="radio" name={`${id}-some`} checked={!some} disabled={disabled} onChange={() => change({ some: false })}>
-              All Regions in the file
+              {connected ? "All Regions with resources" : "All Regions in the file"}
             </Choice>
             <Choice type="radio" name={`${id}-some`} checked={some} disabled={disabled} onChange={() => change({ some: true })}>
               Only some Regions

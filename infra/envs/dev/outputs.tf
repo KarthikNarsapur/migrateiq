@@ -117,7 +117,7 @@ output "managed_login_origin" {
 # origin, so wiring both ways is a dependency cycle. Pass -var allowed_origin.
 output "frontend_build_env" {
   description = "Frontend runtime configuration (config.json). The API's allowed_origin must equal web_app_origin."
-  value = {
+  value = merge({
     apiBaseUrl    = try(module.api[0].api_invoke_url, "")
     cognitoDomain = local.cognito_origin
     clientId      = module.auth.user_pool_client_id
@@ -127,7 +127,11 @@ output "frontend_build_env" {
     logoutUri     = local.web_origin_known ? "${local.web_app_origin}/" : ""
     uploadOrigin  = local.upload_origin
     reportsOrigin = "https://${module.storage.reports_bucket_name}.s3.${var.aws_region}.amazonaws.com"
-  }
+    }, length(module.api) == 0 ? {} : {
+    # Shows the page for connecting an AWS account. Left out, not empty, when the
+    # functions behind it do not exist.
+    accountReaderRoleArn = local.account_reader_role_arn
+  })
 }
 
 output "artifact_bucket_name" {

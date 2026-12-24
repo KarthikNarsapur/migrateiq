@@ -14,6 +14,8 @@
 #   DELETE /assessments/{assessment_id}            -> assessment_delete
 #   POST, GET /connections                         -> connections
 #   DELETE /connections/{connection_id}            -> connections
+#   POST /connections/{connection_id}/test         -> connections
+#   POST /connections/{connection_id}/assessments  -> connections
 #
 # Request validation here is a first filter. API Gateway validates a body only
 # when its Content-Type is application/json, so the handlers' own strict
@@ -94,6 +96,23 @@ locals {
       model           = null
       path_parameters = ["connection_id"]
     }
+    # The body of the next two is empty: the handler refuses any field.
+    connection_test = {
+      function        = "connections"
+      method          = "POST"
+      path            = "/connections/*/test"
+      resource_id     = aws_api_gateway_resource.connection_test.id
+      model           = null
+      path_parameters = ["connection_id"]
+    }
+    connection_read = {
+      function        = "connections"
+      method          = "POST"
+      path            = "/connections/*/assessments"
+      resource_id     = aws_api_gateway_resource.connection_assessments.id
+      model           = null
+      path_parameters = ["connection_id"]
+    }
   }
 
   # Resources that answer a CORS preflight, with the methods they allow.
@@ -125,6 +144,14 @@ locals {
     connection = {
       resource_id = aws_api_gateway_resource.connection.id
       methods     = "DELETE,OPTIONS"
+    }
+    connection_test = {
+      resource_id = aws_api_gateway_resource.connection_test.id
+      methods     = "POST,OPTIONS"
+    }
+    connection_assessments = {
+      resource_id = aws_api_gateway_resource.connection_assessments.id
+      methods     = "POST,OPTIONS"
     }
   }
 }
@@ -211,6 +238,18 @@ resource "aws_api_gateway_resource" "connection" {
   rest_api_id = aws_api_gateway_rest_api.this.id
   parent_id   = aws_api_gateway_resource.connections.id
   path_part   = "{connection_id}"
+}
+
+resource "aws_api_gateway_resource" "connection_test" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.connection.id
+  path_part   = "test"
+}
+
+resource "aws_api_gateway_resource" "connection_assessments" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.connection.id
+  path_part   = "assessments"
 }
 
 # --- Request validation -----------------------------------------------------
@@ -512,7 +551,7 @@ resource "aws_api_gateway_deployment" "this" {
     redeployment = sha1(jsonencode([
       aws_api_gateway_rest_api.this.security_policy,
       aws_api_gateway_rest_api.this.endpoint_access_mode,
-      [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start, aws_api_gateway_resource.report, aws_api_gateway_resource.report_format, aws_api_gateway_resource.connections, aws_api_gateway_resource.connection] : [r.parent_id, r.path_part]],
+      [for r in [aws_api_gateway_resource.assessments, aws_api_gateway_resource.upload_url, aws_api_gateway_resource.assessment, aws_api_gateway_resource.start, aws_api_gateway_resource.report, aws_api_gateway_resource.report_format, aws_api_gateway_resource.connections, aws_api_gateway_resource.connection, aws_api_gateway_resource.connection_test, aws_api_gateway_resource.connection_assessments] : [r.parent_id, r.path_part]],
       [for m in aws_api_gateway_method.api : [m.resource_id, m.http_method, m.authorization, m.authorizer_id, m.request_validator_id, m.request_models, m.request_parameters]],
       [for i in aws_api_gateway_integration.api : [i.resource_id, i.http_method, i.type, i.integration_http_method, i.uri]],
       [aws_api_gateway_authorizer.cognito.type, aws_api_gateway_authorizer.cognito.provider_arns, aws_api_gateway_authorizer.cognito.identity_source, aws_api_gateway_authorizer.cognito.authorizer_result_ttl_in_seconds],

@@ -36,6 +36,19 @@ describe("apiRequest", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("tells a used up limit from API Gateway's own 429", async () => {
+    signIn();
+    const limited = (status: number, body: unknown) =>
+      apiRequest(config, { method: "GET", path: "/x" }, () => Promise.resolve(jsonResponse(status, body))).catch(
+        (error: unknown) => (error as ApiError).limitReached,
+      );
+    expect(await limited(429, { error: { code: "limit_reached", correlation_id: "abcd-1234" } })).toBe(true);
+    expect(await limited(429, { error: "request_rejected", correlation_id: "abcd-1234" })).toBe(false);
+    expect(await limited(429, { error: { code: "other" } })).toBe(false);
+    expect(await limited(429, null)).toBe(false);
+    expect(await limited(503, { error: { code: "limit_reached" } })).toBe(false);
+  });
+
   it("drops the session on 401 so the user signs in again", async () => {
     signIn();
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(

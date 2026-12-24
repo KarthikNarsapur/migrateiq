@@ -14,6 +14,7 @@ from typing import Any
 
 from migrateiq.core.aws_move import MAX_BOTH_SIDES_DAYS
 from migrateiq.core.regions import REGION_NAMES
+from migrateiq.services import account_access, account_reading
 from migrateiq.services.models import EXTENSIONS
 from migrateiq.services.validation import (
     _MOVE_FIELDS,
@@ -167,8 +168,10 @@ def test_one_role_per_function_and_no_shared_role() -> None:
     # One inline policy per function, each attached to its own role.
     assert len(policies) == 1
     assert "aws_iam_role.function[each.key]" in policies[0][1]
-    for _, body in _resources("aws_lambda_function"):
-        assert "aws_iam_role.function[each.key].arn" in body
+    functions = dict(_resources("aws_lambda_function"))
+    assert "aws_iam_role.function[each.key].arn" in functions.pop("function")
+    # The two that sign in to customers' accounts share the role of infra/bootstrap.
+    assert set(functions) == {"account"}
 
 
 def test_no_managed_policy_attachments() -> None:
@@ -225,15 +228,15 @@ def test_functions_meet_memory_and_timeout_rules() -> None:
 
 def test_functions_use_python312_arm64_s3_code_and_no_tracing() -> None:
     functions = _resources("aws_lambda_function")
-    assert len(functions) == 1
-    body = functions[0][1]
-    assert re.search(r'runtime\s*=\s*"python3\.12"', body)
-    assert re.search(r'architectures\s*=\s*\["arm64"\]', body)
-    assert "s3_bucket" in body and "s3_key" in body
-    assert not re.search(r"^\s*filename\s*=", body, re.M)
-    assert re.search(r'mode\s*=\s*"Active"', body)  # Lambda active tracing (semgrep rule)
-    assert "permissions_boundary" not in body
-    assert "log_group" in body  # logs go to the module's own log group
+    assert len(functions) == 2
+    for _, body in functions:
+        assert re.search(r'runtime\s*=\s*"python3\.12"', body)
+        assert re.search(r'architectures\s*=\s*\["arm64"\]', body)
+        assert "s3_bucket" in body and "s3_key" in body
+        assert not re.search(r"^\s*filename\s*=", body, re.M)
+        assert re.search(r'mode\s*=\s*"Active"', body)  # Lambda active tracing (semgrep rule)
+        assert "permissions_boundary" not in body
+        assert "log_group" in body  # logs go to the module's own log group
 
 
 def test_function_environment_has_configuration_only() -> None:
@@ -400,13 +403,15 @@ def test_each_api_lambda_has_an_invoke_permission_for_this_api_only() -> None:
 
 def test_queue_is_encrypted_with_a_customer_managed_key_and_has_a_dlq() -> None:
     queues = dict(_resources("aws_sqs_queue"))
-    assert len(queues) == 2
+    assert set(queues) == {"work", "dlq", "account"}
     for name, body in queues.items():
         assert "kms_master_key_id" in body and "aws_kms_key.queue" in body, name
         assert "sqs_managed_sse_enabled" not in body, name
         assert "kms_data_key_reuse_period_seconds" in body, name
-    work = next(b for n, b in queues.items() if "dlq" not in n)
-    assert "redrive_policy" in work and "deadLetterTargetArn" in work and "maxReceiveCount" in work
+    work = queues["work"]
+    for body in (work, queues["account"]):
+        assert "redrive_policy" in body and "aws_sqs_queue.dlq.arn" in body
+        assert "var.queue_max_receive_count" in body
     assert "visibility_timeout_seconds" in work and "var.worker_timeout_seconds" in work
     keys = _resources("aws_kms_key")
     assert len(keys) == 1 and "enable_key_rotation" in keys[0][1] and "true" in keys[0][1]
@@ -415,7 +420,7 @@ def test_queue_is_encrypted_with_a_customer_managed_key_and_has_a_dlq() -> None:
 
 
 def test_queue_visibility_timeout_exceeds_the_worker_timeout() -> None:
-    work = next(b for n, b in _resources("aws_sqs_queue") if "dlq" not in n)
+    work = dict(_resources("aws_sqs_queue"))["work"]
     match = re.search(
         r"visibility_timeout_seconds\s*=\s*var\.worker_timeout_seconds\s*\*\s*(\d+)", work
     )
@@ -424,8 +429,8 @@ def test_queue_visibility_timeout_exceeds_the_worker_timeout() -> None:
 
 def test_event_source_mapping_reports_batch_item_failures_with_a_small_batch() -> None:
     mappings = _resources("aws_lambda_event_source_mapping")
-    assert len(mappings) == 1
-    body = mappings[0][1]
+    assert {name for name, _ in mappings} == {"worker", "account"}
+    body = dict(mappings)["worker"]
     assert "ReportBatchItemFailures" in body
     assert "batch_size" in body and "var.worker_batch_size" in body
     assert "maximum_concurrency" in body
@@ -440,7 +445,7 @@ def test_event_source_mapping_reports_batch_item_failures_with_a_small_batch() -
 
 def test_log_groups_have_retention() -> None:
     groups = _resources("aws_cloudwatch_log_group")
-    assert len(groups) == 2  # API access logs and the function logs
+    assert len(groups) == 3  # API access logs and the logs of both kinds of function
     for name, body in groups:
         assert "retention_in_days" in body, name
         assert "kms_key_id" in body, name
@@ -464,7 +469,7 @@ def test_resource_names_use_the_dev_prefix() -> None:
     code = _code()
     assert re.search(r'"\$\{var\.name_prefix\}-\$\{replace\(key, "_", "-"\)\}"', code)
     for _, body in _resources("aws_lambda_function"):
-        assert re.search(r"function_name\s*=\s*local\.function_names\[each\.key\]", body)
+        assert re.search(r"function_name\s*=\s*local\.(account_)?function_names\[each\.key\]", body)
     for name, body in _resources("aws_iam_role"):
         assert re.search(r'name\s*=\s*"\$\{local\.function_names\[each\.key\]\}-', body), name
     for name, body in _resources("aws_sqs_queue"):
@@ -507,7 +512,7 @@ def test_dev_environment_wires_the_module_without_literals() -> None:
 # ---------------------------------------------------------------------------
 
 SETTINGS = Path(__file__).resolve().parents[1] / "src" / "migrateiq" / "common" / "settings.py"
-QUEUE_FUNCTIONS = {"upload_url", "assessment_start", "assessment_worker"}
+QUEUE_FUNCTIONS = {"upload_url", "assessment_start", "assessment_worker", "connections"}
 QUEUE_ENV_NAMES = {"QUEUE_URL", "RETENTION_DAYS", "PENDING_MAX_AGE_MINUTES", "QUEUE_MAX_RECEIVES"}
 BASE_ENV_NAMES = {
     "TABLE_NAME",
@@ -536,7 +541,7 @@ def test_environment_names_match_what_settings_reads() -> None:
     assert settings_names <= module_names
     if "QUEUE_URL" in settings_names:  # T1-3 merged: the two sets must be identical
         assert module_names == settings_names
-    assert module_names == BASE_ENV_NAMES | QUEUE_ENV_NAMES
+    assert module_names == BASE_ENV_NAMES | QUEUE_ENV_NAMES | {"READS_QUEUE_URL", "TESTS_QUEUE_URL"}
 
 
 def test_queue_environment_goes_to_the_queue_functions() -> None:
@@ -558,7 +563,7 @@ def test_receive_count_variable_matches_the_settings_range() -> None:
     assert block and ">= 1" in block.group(1) and "<= 3650" in block.group(1)
     block = re.search(r'variable "pending_max_age_minutes"\s*\{(.*?)\n\}', variables, re.DOTALL)
     assert block and re.search(r"default\s*=\s*60\b", block.group(1))
-    assert ">= 5" in block.group(1) and "<= 10080" in block.group(1)
+    assert ">= 30" in block.group(1) and "<= 10080" in block.group(1)
     assert "expiry_schedule_expression" not in variables
 
 
@@ -762,11 +767,16 @@ def test_queue_key_policy_has_no_wildcard_principal_or_action() -> None:
             assert not re.search(r'identifiers\s*=\s*\[\s*"\*"\s*\]', statement)
 
 
-def test_dlq_only_accepts_redrive_from_the_work_queue() -> None:
+def test_dlq_only_accepts_redrive_from_the_queues_of_this_module() -> None:
     policies = _resources("aws_sqs_queue_redrive_allow_policy")
     assert len(policies) == 1
     body = policies[0][1]
-    assert "byQueue" in body and "aws_sqs_queue.work.arn" in body
+    assert "byQueue" in body
+    assert "aws_sqs_queue.work.arn" in body and "for queue in local.account_queues" in body
+    # SQS refuses to create a queue that this list does not name yet, so the list comes first.
+    assert "aws_sqs_queue.account" not in body
+    account = dict(_resources("aws_sqs_queue"))["account"]
+    assert re.search(r"depends_on = \[.*aws_sqs_queue_redrive_allow_policy\.dlq\]", account)
     assert "aws_sqs_queue.dlq.url" in body
 
 
@@ -1026,7 +1036,7 @@ def test_known_boundary_gaps_are_still_gaps() -> None:
         assert not actions & boundary, name
 
 
-def test_the_connections_function_can_only_use_the_table() -> None:
+def test_the_connections_function_manages_items_and_queues_work_only() -> None:
     assert _allowed_actions("connections") == {
         "xray:PutTelemetryRecords",
         "xray:PutTraceSegments",
@@ -1036,13 +1046,15 @@ def test_the_connections_function_can_only_use_the_table() -> None:
         "dynamodb:GetItem",
         "dynamodb:PutItem",
         "dynamodb:Query",
+        "dynamodb:UpdateItem",
         "kms:Decrypt",
         "kms:DescribeKey",
         "kms:GenerateDataKey",
+        "sqs:SendMessage",
     }
     document = _document("connections")
     assert '"TENANT#*"' in document
-    for other in ("sts:", "s3", "aws_sqs_queue", "data_kms_key"):
+    for other in ("sts:", "s3", "aws_sqs_queue.dlq", "data_kms_key"):
         assert other not in document, other
 
 
@@ -1051,6 +1063,8 @@ def test_the_connection_routes() -> None:
         "connection_create": ("POST", "connections", "[]"),
         "connection_list": ("GET", "connections", "[]"),
         "connection_delete": ("DELETE", "connection", '["connection_id"]'),
+        "connection_test": ("POST", "connection_test", '["connection_id"]'),
+        "connection_read": ("POST", "connection_assessments", '["connection_id"]'),
     }
     for name, (method, resource, parameters) in expected.items():
         route = _route(name)
@@ -1059,8 +1073,63 @@ def test_the_connection_routes() -> None:
         assert route["resource_id"] == f"aws_api_gateway_resource.{resource}.id"
         assert route["path_parameters"] == parameters
     triggers = _resources("aws_api_gateway_deployment")[0][1]
-    assert "aws_api_gateway_resource.connections, aws_api_gateway_resource.connection]" in triggers
+    for resource in ("connections", "connection", "connection_test", "connection_assessments"):
+        assert re.search(rf"aws_api_gateway_resource\.{resource}[,\]]", triggers), resource
     assert "aws_api_gateway_model.connection_request.schema]" in triggers
     code = re.sub(r"\s+", " ", _code())
     assert 'methods = "GET,POST,OPTIONS"' in code
     assert 'methods = "DELETE,OPTIONS"' in code
+
+
+# The functions that sign in to customers' accounts (reader.tf).
+
+
+def test_the_account_functions_run_as_the_bootstrap_role() -> None:
+    body = dict(_resources("aws_lambda_function"))["account"]
+    assert re.search(r"role\s*=\s*var\.account_reader_role_arn\n", body)
+    dev = (DEV / "main.tf").read_text(encoding="utf-8")
+    assert ':role/${var.project_prefix}-account-reader-dev"' in dev
+    # The pipeline has no iam:GetRole on it, so a data source would fail every plan.
+    assert 'data "aws_iam_role"' not in dev + _code()
+    # What it may do is changed only in infra/bootstrap.
+    assert "account_reader_role" not in "".join(b for _, b in _resources("aws_iam_role_policy"))
+
+
+def test_the_names_are_the_ones_in_the_role_policy() -> None:
+    code = _code()
+    policy = (INFRA / "bootstrap" / "account_reader_role.tf").read_text(encoding="utf-8")
+    for key in ("account_reader", "connection_test"):
+        assert re.search(rf"^    {key} = \{{", code, re.MULTILINE)
+        assert f"/aws/lambda/${{local.dev_prefix}}-{key.replace('_', '-')}:*" in policy
+    for queue in ("account-reads", "connection-tests"):
+        assert f'name = "{queue}"' in code
+        assert f'${{local.dev_prefix}}-{queue}"' in policy
+
+
+def test_the_times_of_a_reading_fit_into_each_other() -> None:
+    code = _strip_comments((API / "reader.tf").read_text(encoding="utf-8"))
+    timeouts = [int(n) for n in re.findall(r"^      timeout     = (\d+)$", code, re.MULTILINE)]
+    hidden = dict(re.findall(r'name = "([a-z-]+)", visibility_timeout_seconds = (\d+)', code))
+    reading, test = timeouts
+    session = account_access.SESSION_SECONDS
+    assert account_reading.COLLECT_SECONDS + account_reading.FINISH_SECONDS < reading < session
+    # A second delivery comes only when the first one must be over, and finds that it is.
+    assert reading < account_reading.STARTED_LONG_AGO_SECONDS < int(hidden["account-reads"])
+    assert test < int(hidden["connection-tests"])
+
+
+def test_two_readings_at_once_and_one_message_each() -> None:
+    body = dict(_resources("aws_lambda_event_source_mapping"))["account"]
+    assert re.search(r"maximum_concurrency\s*=\s*2\n", body)
+    assert re.search(r"batch_size\s*=\s*1\n", body)
+    assert "ReportBatchItemFailures" in body
+
+
+def test_only_the_connections_function_sends_to_the_account_queues() -> None:
+    senders = [
+        name
+        for _, name, body in _blocks("data", "aws_iam_policy_document")
+        if "aws_sqs_queue.account" in body and "sqs:SendMessage" in body
+    ]
+    assert senders == ["connections"]
+    assert 'if each.key == "connections"' in _code()

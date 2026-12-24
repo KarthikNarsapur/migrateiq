@@ -80,11 +80,11 @@ page -> API: create, test, delete a connection; start a reading
 | `READING` (new) | Queued or being read | The file is written, the reading fails, or 60 minutes pass. The clock starts again when the reading starts |
 | `UPLOAD_PENDING` | The file is written and waits for the scan and for the start call | The page or History starts it, or 24 hours pass **from the moment the file was written** |
 | `QUEUED` and later | As today | As today |
-| `FAILED` | The reading failed. A fixed code says why: access refused, account too large, or try again | - |
+| `FAILED` | The reading failed. A fixed code says why: access refused, external ID not required, connection gone, account too large, not read, or try again | - |
 
-The start call is refused while the state is `READING`, so nobody asks S3 for a file that does not exist. The new
-state touches start, expiry, history and deletion. If the assessment is deleted during a reading, the reader sees
-that before it writes the file, and writes nothing.
+The start call only answers `READING` while that is the state, so nobody asks S3 for a file that does not exist. The new
+state touches start, expiry, history and deletion. An assessment cannot be deleted while it is read. If it
+expires during a reading, the reader sees that before it writes the file, and writes nothing.
 
 ### The collector inside a function
 
@@ -132,6 +132,9 @@ useless without our reader's role.
   because AWS permissions here do not separate tenants. The tenant repository in our code does. A serious bug in the
   reader is therefore the worst case of this design, and it gets the most tests. No other function can sign in to a
   customer.
+- **One customer can make others wait.** Two accounts are read at once, for all tenants together, so a tenant with
+  several connections can hold the queue for a while. A reading that waits for 60 minutes expires and must be
+  asked for again.
 - **One role per AWS account.** The role has a fixed name and one external ID. If the same account is connected
   again, or by a second tenant, the customer must update or delete the old stack first.
 - **The first connected accounts are on the dev system.** Real customers should wait for the production account.
@@ -185,8 +188,9 @@ Customers who prefer the terminal get the same template with one CloudShell comm
 | Limit | Value |
 |-------|-------|
 | Connections per tenant | 10 |
-| Tests per tenant | 10 an hour |
-| Readings per tenant | 5 a day |
+| Readings of the same connection at the same time | 1 |
+| Tests per tenant | 10 an hour (fixed hours, UTC) |
+| Readings per tenant | 5 a day (UTC days) |
 | Readings at the same time, all tenants | 2 |
 
 ## Cost

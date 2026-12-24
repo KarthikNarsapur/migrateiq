@@ -59,6 +59,21 @@ class ConflictError(AppError):
     public_message = "Request conflicts with the current state"
 
 
+class ReadingInProgressError(ConflictError):
+    """The connected account is being read already. A second reading would cost again."""
+
+    code = "reading_in_progress"
+    public_message = "This account is being read already"
+
+
+class LimitReachedError(AppError):
+    """The tenant used up what it may do in one hour or one day."""
+
+    status_code = 429
+    code = "limit_reached"
+    public_message = "The limit for this is reached. Try again later"
+
+
 class ResultExpiredError(AppError):
     """The stored result was removed on purpose (the bucket lifecycle expired it).
 

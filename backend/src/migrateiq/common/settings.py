@@ -38,6 +38,10 @@ class Settings:
     # The work queue. Optional so that the Lambdas that never touch it need not be given it; the
     # code that does use it refuses to run when it is missing.
     queue_url: str | None = None
+    # The queues of the functions that sign in to connected AWS accounts. Only the function that
+    # serves /connections sends to them.
+    reads_queue_url: str | None = None
+    tests_queue_url: str | None = None
     # How long an assessment's data is kept (DynamoDB TTL). The value is a CloudThat business
     # decision that is still open, so the default is deliberately short.
     retention_days: int = DEFAULT_RETENTION_DAYS
@@ -83,9 +87,11 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         data_kms_key_arn=_read(source, "DATA_KMS_KEY_ARN", _KMS_KEY_ARN),
         allowed_origin=_read(source, "ALLOWED_ORIGIN", _ORIGIN),
         queue_url=_read_optional(source, "QUEUE_URL", _QUEUE_URL),
+        reads_queue_url=_read_optional(source, "READS_QUEUE_URL", _QUEUE_URL),
+        tests_queue_url=_read_optional(source, "TESTS_QUEUE_URL", _QUEUE_URL),
         retention_days=_read_int(source, "RETENTION_DAYS", DEFAULT_RETENTION_DAYS, 1, 3650),
         pending_max_age_minutes=_read_int(
-            source, "PENDING_MAX_AGE_MINUTES", DEFAULT_PENDING_MAX_AGE_MINUTES, 5, 10_080
+            source, "PENDING_MAX_AGE_MINUTES", DEFAULT_PENDING_MAX_AGE_MINUTES, 30, 10_080
         ),
         queue_max_receives=_read_int(
             source, "QUEUE_MAX_RECEIVES", DEFAULT_QUEUE_MAX_RECEIVES, 1, 10

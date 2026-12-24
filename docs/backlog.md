@@ -84,7 +84,7 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P1-3 | Savings and move comparison, API and pages | done, live | #91, #92 |
 | P1-4 | Owner's first real account (2026-12-23): the costs matched the bill. Found: no report download, one history for both products, old costs on new disks, a move headline from almost no cost, reload losing the page | done, live; the owner confirmed reports, separate histories and reload | #93 |
 | P1-5 | A real account with databases, Savings Plans and reservations: their names in Cost Explorer are not checked on a real bill yet | open; needs a customer's agreement | - |
-| P1-6 | Stage 4, connecting an account directly: design in `aws-connect-design.md` | approved by the owner 2026-12-23; being built | - |
+| P1-6 | Stage 4, connecting an account directly: design in `aws-connect-design.md` | approved by the owner 2026-12-23; built, the real run on a second account and its security test are open | - |
 | P1-7 | Stage 5, more services; stage 6, security test and accuracy check | open | - |
 | P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
 

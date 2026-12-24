@@ -19,7 +19,7 @@ backend's (`backend/src/migrateiq/handlers`, `docs/assessment-flow.md`):
 | Step | Call | Notes |
 |------|------|-------|
 | Upload | `POST /assessments/upload-url` `{file_name, size, content_type}` | Returns a **pre-signed POST form** (not a PUT). The browser posts the signed fields, then the file last, to the uploads bucket. The form's `Content-Type` must equal the file's type and its origin must equal `VITE_UPLOAD_ORIGIN`, or the app refuses it. No token is sent to S3. |
-| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50", region: "eu-west-1"}`, or `{}` or `{move: {...}}` for the file of an AWS account | 202 `PENDING` (scan not finished: the app calls start again), 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (given up after 5 tries in a row). |
+| Start | `POST /assessments/{id}/start` `{current_monthly_cost: "12500.50", region: "eu-west-1"}`, or `{}` or `{move: {...}}` for the file of an AWS account | 202 `READING` (a connected account is still being read) or `PENDING` (scan not finished): the app calls start again; 202 `QUEUED`, 200 terminal state, 503 with `Retry-After` (given up after 5 tries in a row). |
 | List | `GET /assessments` | The last 7 days for History: file name, kind, date, status and server count, newest first, at most 200. |
 | Status | `GET /assessments/{id}` | Polled every 3 s for a minute, then every 10 s, for at most 20 minutes (slower in the background: see "Running assessments"). A 503, a 429 or a network failure is tried again, and given up after 5 tries in a row. 404 not found (or another tenant's), 410 result expired, 503 not presentable. |
 | Report | `GET /assessments/{id}/report/{pdf,csv}` | `{assessment_id, format, url, expires_in}` (`docs/reports.md`); 404, 409 (not completed or `report_not_available`), 410, 503 get generic messages. The link must be on exactly the configured reports origin, with no credentials, the key `results/<tenant>/<id>/<attempt uuid>.<format>`, a signature, and the echoed id and format must match. The download window is opened synchronously in the click (no popup blocking), its opener is cut, and its location is set after the link is checked. |
@@ -43,7 +43,7 @@ API Gateway error responses). React escapes all text; there is no
 | `/on-prem/history` | The server list assessments of the last 7 days; also where a deletion of one leads |
 | `/aws-to-aws` | The steps for an AWS account: the collector script, the upload of its file, and an optional move to compare |
 | `/aws-to-aws/history` | The same for AWS account assessments |
-| `/aws-to-aws/connect` | Connect an AWS account; the overview while that is off (see "Connecting an AWS account") |
+| `/aws-to-aws/connect` | Connect an AWS account, test it and read it; the overview while that is off (see "Connecting an AWS account") |
 | `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
@@ -66,6 +66,25 @@ builds): then there is no link, no page and no request. It must be exactly
 the role. `connect/role.ts` makes the template and the two policies in the browser from fixed text, that ARN and the
 connection's external ID, both checked again right before use. The 13 allowed calls are in
 `connect/readActions.json`; a backend test keeps them equal to the collector's list. The design is in `docs/aws-connect-design.md`.
+
+- **Test.** `POST /connections/{id}/test` answers `TESTING`. While one is `TESTING`, the page asks for the list every
+  3 s, at most 20 times (about a minute) and never in a hidden tab, and takes over only the tested ones. After that it
+  offers the test again. `problem` says why a test did not end in `CONNECTED`; each value has fixed words.
+- **Read.** "Read my account" asks first (it only reads, the possible AWS charge, the time), and offers the same move as
+  an upload (`MoveFields`). `POST /connections/{id}/assessments` gives an assessment ID, which goes to the tracker
+  (`follow`), and the assessment's page opens. There is no second flow: the tracker repeats the start call, which
+  answers `READING`, then as for an upload.
+- **`READING`** is polled every 10 s, for at most 65 minutes; the time for the scan and the queue starts after it.
+  The first start call goes out at once, and the service stores its move while it still answers `READING`, so the page
+  can be closed.
+- **After a reload** a reading is taken up from the list, and one that has been read is started with `{}`, up to 27 hours
+  after it began. `connected` in each row of the list tells it from an uploaded file, which waits for a click on Start.
+- **`FAILED` with a `code`**: the words are in `tracker/progress.ts`. An unknown code gets the general sentence.
+- **Limits.** A 429 with the code `limit_reached` is a used up limit (10 tests an hour, 5 readings a day). API Gateway's
+  own 429 has another body and keeps the words "Too many requests". If it is not known whether a reading started (no
+  answer, 5xx), the page says to look in History first, because each reading costs the customer.
+
+An assessment that was started here can be opened, followed and deleted while the feature is off.
 
 ## Landing page
 
@@ -165,7 +184,7 @@ nothing, and there is one poller per assessment.
   every 30 s; showing the tab catches up. A change of the number applies to waits already under way.
 - **After a reload or sign-in** the memory is empty, so the list (`GET /assessments`) is asked for once
   (History shares that request). `QUEUED` ones under 2 hours old are followed again, read-only, at
-  most 10. `PENDING` ones under 60 minutes old, at most 10, are shown as "Not started" and never
+  most 10; so are `READING` ones (see "Connecting an AWS account"). `PENDING` ones under 60 minutes old, at most 10, are shown as "Not started" and never
   polled: starting needs the cost, which only the browser that uploaded the file had. The backend
   expires them after about 60 minutes, so older ones are left out (`PENDING_MAX_AGE_MS`; a test keeps it
   equal to `pending_max_age_minutes` of the dev stack). If the list fails, nothing is said.

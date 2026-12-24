@@ -29,6 +29,8 @@ GENERIC_REJECTION = "The file could not be accepted."
 REJECTED_EVENT = "assessment_rejected"
 VERSION_UNAVAILABLE_EVENT = "object_version_unavailable"
 GENERIC_FAILURE = "The assessment could not be completed. Upload the file again to retry."
+# For an assessment of a connected account, which has no file to upload.
+CONNECTED_FAILURE = "The assessment could not be completed. Read the account again to retry."
 # A start call for an assessment that is still QUEUED re-sends its message only after this long,
 # so a crash between the status change and the send is healed by the client's next poll.
 REQUEUE_AFTER_SECONDS = 300
@@ -48,10 +50,19 @@ PRICING_REGION_ATTRIBUTE = "pricing_region"
 # The move that an AWS account assessment compares, as in the start body, or None.
 MOVE_ATTRIBUTE = "move"
 
+# The connection that an assessment was read through. Not there for an uploaded file.
+CONNECTION_ATTRIBUTE = "connection_id"
+# When the reader started, set once: only one message can start a reading.
+READING_STARTED_ATTRIBUTE = "reading_started_at"
+# When the reader wrote the file. From then on it may wait this long for the scan and the start.
+READ_AT_ATTRIBUTE = "read_at"
+READ_FILE_MAX_AGE_SECONDS = 86_400
+
 _ASSESSMENT_PREFIX = "ASSESSMENT#"
 
 
 class AssessmentStatus(StrEnum):
+    READING = "READING"  # a connected account that waits to be read, or is being read
     UPLOAD_PENDING = "UPLOAD_PENDING"
     QUEUED = "QUEUED"
     COMPLETED = "COMPLETED"
@@ -69,7 +80,7 @@ TERMINAL = (
     AssessmentStatus.EXPIRED,
 )
 # Statuses that still wait for something and so can expire.
-EXPIRABLE = (AssessmentStatus.UPLOAD_PENDING, AssessmentStatus.QUEUED)
+EXPIRABLE = (AssessmentStatus.READING, AssessmentStatus.UPLOAD_PENDING, AssessmentStatus.QUEUED)
 
 
 def assessment_sk(assessment_id: str) -> str:
