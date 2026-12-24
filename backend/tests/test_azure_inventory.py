@@ -1243,21 +1243,29 @@ def test_a_month_can_still_change_in_the_first_days_of_the_next(day: str, warns:
 
 
 @pytest.mark.parametrize(
-    ("pricing", "amount", "warns"),
+    ("charges", "warns"),
     [
-        ("Reservation", "0", True),
-        ("SavingsPlan", "0.99", True),
-        ("Reservation", "1", False),
-        ("OnDemand", "0", False),
+        ([("Usage", "Reservation", "0")], True),
+        ([("Usage", "SavingsPlan", "0.99")], True),
+        ([("Usage", "Reservation", "1")], False),
+        ([("Usage", "OnDemand", "0")], False),
+        # A fully used reservation, and one that is used beside a savings plan without a cost.
+        ([("Usage", "Reservation", "5000"), ("UnusedReservation", "Reservation", "0")], False),
+        ([("Usage", "Reservation", "5000"), ("Usage", "SavingsPlan", "0")], True),
+        ([("Refund", "Reservation", "-5000")], False),
     ],
 )
-def test_commitments_without_a_cost_are_a_warning(pricing: str, amount: str, warns: bool) -> None:
+def test_commitments_without_a_cost_are_a_warning(
+    charges: list[tuple[str, str, str]], warns: bool
+) -> None:
     document = valid()
-    charge = {"charge": "Usage", "pricing": pricing, "amount": amount, "usd": None}
     entry = {"usd": None}
     found = document["subscriptions"][0]["cost"]
     found["lines"] = [one | entry for one in found["lines"]]
     found["resources"] = [one | entry for one in found["resources"]]
-    found["charges"] = [charge]
+    found["charges"] = [
+        {"charge": charge, "pricing": pricing, "amount": amount, "usd": None}
+        for charge, pricing, amount in charges
+    ]
     warnings = accept(document).subscriptions[0].cost.warnings
     assert ("commitments_without_cost" in warnings) is warns

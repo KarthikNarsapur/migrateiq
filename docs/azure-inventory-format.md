@@ -178,7 +178,7 @@ The three lists are three questions to Azure. The reader does not refuse a file 
 month between them: it gives the warning `cost_lists_differ` when two totals differ by more than 1 percent of the smaller one and more than 1 unit of
 the currency.
 
-It gives `commitments_without_cost` when a charge with pricing `Reservation` or `SavingsPlan` is below 1 unit of the currency:
+It gives `commitments_without_cost` when all charges with pricing `Reservation`, or all with `SavingsPlan`, together are below 1 unit of the currency:
 pay-as-you-go accounts get neither the purchase nor its share of a cost, so the total is too low. It gives `month_not_final` when
 the file was collected in the first five days of a month, because Microsoft can still change the month before.
 

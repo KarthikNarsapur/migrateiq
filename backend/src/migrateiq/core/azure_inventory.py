@@ -162,10 +162,12 @@ class Cost:
         if differ:
             found.append(WARNING_COST_LISTS_DIFFER)
         # Pay-as-you-go accounts get neither the purchase of a commitment nor its share of a cost.
-        if any(
-            charge.pricing in ("Reservation", "SavingsPlan") and abs(charge.amount) < 1
-            for charge in self.charges
-        ):
+        # A single charge near zero is normal: the unused part of a fully used reservation.
+        commitments: dict[str, Decimal] = defaultdict(Decimal)
+        for charge in self.charges:
+            if charge.pricing in ("Reservation", "SavingsPlan"):
+                commitments[charge.pricing] += charge.amount
+        if any(abs(amount) < 1 for amount in commitments.values()):
             found.append(WARNING_COMMITMENTS_WITHOUT_COST)
         return tuple(found)
 
