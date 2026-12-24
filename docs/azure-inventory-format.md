@@ -4,7 +4,7 @@ Written by the Azure collector (`collector/migrateiq_collect_azure.py`) and read
 `backend/src/migrateiq/core/azure_inventory.py`. This file is the contract between them. Why it exists is in
 `docs/phase-2-plan.md`.
 
-One UTF-8 JSON object, file name `migrateiq-azure-inventory.json`, at most 10 MiB. It covers all subscriptions that the
+One UTF-8 JSON object, file name `migrateiq-azure-inventory.json`, at most 20 MiB. It covers all subscriptions that the
 customer chose. **Every field below is required and no other field is allowed.** "or null" is written where a value can be
 missing. The rules for numbers, text, money and times are those of `aws-inventory-format.md`: JSON numbers are never NaN or
 infinite, text has no control or invisible characters, money is a decimal string with at most 12 digits before and 10 after the
@@ -126,12 +126,14 @@ Only those whose servers are not in `servers` (Azure's "uniform" mode), so nothi
 | `storage_gib` | Number, 0 to 1,000,000, or null. The most it can hold or what is provisioned, not what is used |
 | `iops` | Whole number, 0 to 10,000,000, or null |
 | `high_availability` | Boolean: a standby in this Region that the customer pays for or that Azure spreads over zones |
-| `replicas` | Whole number, 0 to 100: further readable replicas that Azure lists for this database |
+| `replicas` | Whole number, 0 to 100: copies that the customer pays for and that are not entries of their own, such as the high-availability replicas of Hyperscale. 0 for copies that the price of the tier includes. A replica that is an entry of its own is not counted here |
+| `nodes` | Whole number, 1 to 100. Above 1 only for a PostgreSQL elastic cluster. `capacity`, `memory_gib`, `storage_gib` and `iops` are for one node |
 | `licence` | `LicenseIncluded`, `BasePrice` (the customer brings the licence), or null |
 | `created_at` | Time, or null |
 
 A database in a pool has null `capacity`, and so has a dedicated SQL pool (data warehouse), whose size is in another unit. A
-negative maximum size of Azure becomes null. `capacity` is at most 1,000,000 and `memory_gib` at most 100,000. The system database `master` is left out.
+negative maximum size of Azure becomes null, and so does the storage of a Hyperscale named replica, which shares that of its primary. The
+storage of a database in a pool is part of the storage of the pool: never add the two. `capacity` is at most 1,000,000 and `memory_gib` at most 100,000. The system database `master` is left out.
 
 ## `storage_accounts[]`
 
@@ -175,6 +177,10 @@ Amounts can be negative.
 The three lists are three questions to Azure. The reader does not refuse a file whose totals differ, because Azure can add to a
 month between them: it gives the warning `cost_lists_differ` when two totals differ by more than 1 percent of the smaller one and more than 1 unit of
 the currency.
+
+It gives `commitments_without_cost` when all charges with pricing `Reservation`, or all with `SavingsPlan`, together are below 1 unit of the currency:
+pay-as-you-go accounts get neither the purchase nor its share of a cost, so the total is too low. It gives `month_not_final` when
+the file was collected in the first five days of a month, because Microsoft can still change the month before.
 
 ## Consistency rules of the reader
 

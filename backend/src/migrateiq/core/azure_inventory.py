@@ -50,13 +50,13 @@ from migrateiq.core.inventory_checks import (
 
 FORMAT = "migrateiq-azure-inventory"
 
-MAX_BYTES = 10 * 1024 * 1024
+MAX_BYTES = 20 * 1024 * 1024
 # Checked before json.loads builds anything. The deepest valid value is
 # file > subscriptions > subscription > cost > lines > entry. The lists of the contract allow more
 # entries than these counts, but a file with real Azure names reaches MAX_BYTES first.
 MAX_DEPTH = 6
-MAX_CONTAINERS = 300_000
-MAX_COMMAS = 600_000
+MAX_CONTAINERS = 600_000
+MAX_COMMAS = 1_200_000
 
 MAX_SUBSCRIPTIONS = 100
 MAX_SERVERS = 5_000
@@ -77,12 +77,17 @@ MAX_MEMORY_GIB = 100_000
 MAX_GPUS = 100
 MAX_SCALE_SET_SERVERS = 10_000
 MAX_REPLICAS = 100
+MAX_NODES = 100
 MAX_GIB = 1_000_000
 MAX_RATE = 10_000_000  # IOPS and MiB/s
 MAX_BLOB_BYTES = 10**18
 MAX_CAPACITY = 1_000_000  # vCores or DTUs
 
 WARNING_COST_LISTS_DIFFER = "cost_lists_differ"
+WARNING_COMMITMENTS_WITHOUT_COST = "commitments_without_cost"
+WARNING_MONTH_NOT_FINAL = "month_not_final"
+# Microsoft: charges of a month can change until the fifth day of the next one.
+LAST_DAY_OF_CHANGES = 5
 
 PARTS = frozenset(
     {"servers", "scale_sets", "disks", "databases", "storage_accounts", "sizes", "usage", "cost"}
@@ -142,7 +147,9 @@ class Cost:
 
     @property
     def warnings(self) -> tuple[str, ...]:
-        """Not a refusal: Azure can add to a month between the collector's three cost requests."""
+        """Reasons to doubt the total, none of which is a refusal."""
+        found = []
+        # Azure can add to a month between the collector's three cost requests.
         sums = [
             sum((entry.amount for entry in entries), Decimal(0))
             for entries in (self.lines, self.charges, self.resources)
@@ -152,7 +159,17 @@ class Cost:
             abs(one - other) > max(Decimal(1), min(abs(one), abs(other)) / 100)
             for one, other in combinations(sums, 2)
         )
-        return (WARNING_COST_LISTS_DIFFER,) if differ else ()
+        if differ:
+            found.append(WARNING_COST_LISTS_DIFFER)
+        # Pay-as-you-go accounts get neither the purchase of a commitment nor its share of a cost.
+        # A single charge near zero is normal: the unused part of a fully used reservation.
+        commitments: dict[str, Decimal] = defaultdict(Decimal)
+        for charge in self.charges:
+            if charge.pricing in ("Reservation", "SavingsPlan"):
+                commitments[charge.pricing] += charge.amount
+        if any(abs(amount) < 1 for amount in commitments.values()):
+            found.append(WARNING_COMMITMENTS_WITHOUT_COST)
+        return tuple(found)
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +253,7 @@ class Database:
     iops: int | None
     high_availability: bool
     replicas: int
+    nodes: int  # each with the capacity, memory and storage above
     licence: str | None
     created_at: datetime | None
 
@@ -383,6 +401,7 @@ def _build_database(**fields: Any) -> Database:
         len(database.id.split("/")) != (4 if on_a_server else 3)
         or (database.capacity is None) != (database.capacity_unit is None)
         or (database.memory_gib is not None and database.kind not in ("postgresql", "mysql"))
+        or (database.nodes > 1 and database.kind != "postgresql")
     )
     if database.pool_id is not None:
         wrong = (
@@ -518,6 +537,7 @@ _read_database = object_of(
         "iops": _rate,
         "high_availability": boolean,
         "replicas": integer(0, MAX_REPLICAS),
+        "nodes": integer(1, MAX_NODES),
         "licence": optional(one_of("LicenseIncluded", "BasePrice")),
         "created_at": optional(utc_time),
     },
@@ -637,6 +657,11 @@ def summarise(inventory: AzureInventory) -> AzureSummary:
         cost = subscription.cost
         if cost.currency is not None and cost.lines:
             lines[cost.currency] += ((line.service, line.amount) for line in cost.lines)
+    early = inventory.collected_at.day <= LAST_DAY_OF_CHANGES
+    warnings = (
+        (s.key, s.cost.warnings + ((WARNING_MONTH_NOT_FINAL,) if early and s.cost.month else ()))
+        for s in inventory.subscriptions
+    )
     by_service = {currency: totals(amounts) for currency, amounts in lines.items()}
     return AzureSummary(
         subscriptions=len(inventory.subscriptions),
@@ -650,5 +675,5 @@ def summarise(inventory: AzureInventory) -> AzureSummary:
         cost_by_service=by_service,
         unread={s.key: s.unread for s in inventory.subscriptions if s.unread},
         without_cost=tuple(s.key for s in inventory.subscriptions if not s.cost.lines),
-        warnings={s.key: s.cost.warnings for s in inventory.subscriptions if s.cost.warnings},
+        warnings={key: found for key, found in warnings if found},
     )
