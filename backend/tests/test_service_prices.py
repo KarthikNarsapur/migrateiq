@@ -196,6 +196,7 @@ def offers() -> Rows:
             row("EBS:VolumeP-IOPS.io2.tier3", "0.03", "IOPS-Mo"),
             row("EBS:VolumeUsage.MULTI_AZ_1.gp3", "9", **{"EBS AZ Configuration": "multi-az-1"}),
             row("EBS:SnapshotUsage", "0.05"),
+            row("EBS:SnapshotArchiveStorage", "0.0125"),
             nat("NatGateway-Hours", "0.056", "Hrs", "NatGateway"),
             nat("NatGateway-Bytes", "0.055", "GB", "NatGateway"),
             nat("NatGateway-Prvd-Gbps", "1.076", "Gbps-hrs", "NatGateway"),
@@ -264,8 +265,11 @@ def offers() -> Rows:
             row("IATimedStorage-ByteHrs", "0.0272"),
             row("IATimedStorage-SmallFiles", "0.0272", operation="Overhead"),
             row("IATimedStorage-ET-ByteHrs", "0.02"),
+            row("IATimedStorage-ET-SmallFiles", "0.02", operation="Overhead"),
             row("IATimedStorage-Z-ByteHrs", "0.0145"),
+            row("IATimedStorage-Z-SmallFiles", "0.0145", operation="Overhead"),
             row("ArchiveTimedStorage-ByteHrs", "0.01"),
+            row("ArchiveTimedStorage-SmallFiles", "0.01", operation="Overhead"),
             row("ProvisionedTP-MiBpsHrs", "6.6", "MiBps-Mo"),
             row("IncludedTP-MiBpsHrs", "0", "MiBps-Mo"),
             row("ETDataAccess-Bytes", "0.03", "GB", operation="Read"),
@@ -273,6 +277,7 @@ def offers() -> Rows:
             row("IADataAccess-Bytes", "0.011", "GB", operation="Read"),
             row("IADataAccess-Bytes", "0.011", "GB", operation="Write"),
             row("ArchiveDataAccess-Bytes", "0.033", "GB", operation="Read"),
+            row("ArchiveDataAccess-Bytes", "0.033", "GB", operation="Write"),
         ],
     }
 
@@ -734,6 +739,53 @@ def test_a_new_kind_of_load_balancer_is_a_gap_and_changes_no_price(builder: Any)
     assert found == gaps(built(builder))
 
 
+def test_an_item_seen_only_under_a_new_operation_is_not_reported_as_not_sold(builder: Any) -> None:
+    files = offers()
+    for one in files["AWSELB"]:
+        if one["usageType"] == "APS3-LCUUsage" and one["operation"].endswith("Network"):
+            one["operation"] = "LoadBalancing:Network2"
+    prices = built(builder, files)
+    assert prices.unit_price("load_balancer", "network_lcu_hour") is None
+    assert prices.unit_price("load_balancer", "gateway_lcu_hour") is not None
+    assert gaps(prices)["load_balancer network_lcu_hour"] == "no single price"
+    new = "load_balancer LCUUsage LoadBalancing:Network2"
+    assert gaps(prices)[new] == "operation not covered"
+
+
+@pytest.mark.parametrize(
+    ("usage", "operation", "item"),
+    [
+        ("IATimedStorage-ByteHrs", "", "ia_gb_month"),
+        ("IATimedStorage-ET-ByteHrs", "", "ia_elastic_gb_month"),
+        ("IATimedStorage-Z-ByteHrs", "", "one_zone_ia_gb_month"),
+        ("ArchiveTimedStorage-ByteHrs", "", "archive_gb_month"),
+        ("IADataAccess-Bytes", "Read", "ia_access_gb"),
+        ("IADataAccess-Bytes", "Write", "ia_access_gb"),
+        ("ArchiveDataAccess-Bytes", "Read", "archive_access_gb"),
+        ("ArchiveDataAccess-Bytes", "Write", "archive_access_gb"),
+    ],
+)
+def test_a_shared_item_is_not_priced_from_a_part_of_its_rows(
+    builder: Any, usage: str, operation: str, item: str
+) -> None:
+    files = offers()
+    files["AmazonEFS"] = [
+        r
+        for r in files["AmazonEFS"]
+        if (r["usageType"], r["operation"]) != (f"APS3-{usage}", operation)
+    ]
+    prices = built(builder, files)
+    assert prices.unit_price("file_system", item) is None
+    before = gaps(built(builder))
+    assert gaps(prices) == {**before, f"file_system {item}": "no single price"}
+
+
+def test_a_region_that_does_not_list_the_small_files_keeps_its_prices(builder: Any) -> None:
+    files = offers()
+    files["AmazonEFS"] = [r for r in files["AmazonEFS"] if "SmallFiles" not in r["usageType"]]
+    assert build(builder, files) == build(builder)
+
+
 def test_the_trust_store_is_no_load_balancer_where_usage_types_have_no_prefix(builder: Any) -> None:
     """In us-east-1 it is "TS-LoadBalancerUsage", which looks like a Region's prefix."""
     files = offers()
@@ -775,8 +827,8 @@ def test_every_billed_name_leads_to_priced_items(builder: Any) -> None:
             Decimal(r["PricePerUnit"]) for r in files[offer] if r["usageType"] == f"APS3-{usage}"
         }
         found = {prices.unit_price(group, item) for item in items}
-        if listed:
-            assert {step[1] for p in found if p for step in p.steps} == listed
+        assert listed
+        assert {step[1] for p in found if p for step in p.steps} == listed
     # Every item of the new groups can be reached from a bill.
     reached = {(group, item) for group, items in BILLED_ITEMS.values() for item in items}
     for group in ("load_balancer", "nat_gateway", "public_address", "file_system"):

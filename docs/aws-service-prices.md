@@ -39,7 +39,8 @@ This is for EBS only. RDS `gp3` has its own, larger baseline, which is not confi
 baseline to compute a cost for extra RDS `gp3` IOPS or throughput.
 
 The last five are read with `unit_price(group, item)`. `BILLED_ITEMS` leads from Cost Explorer's service and usage
-type (without the Region's prefix, `USAGE_PREFIX`) to the group and item. **These names are not yet confirmed on a real bill.**
+type (without the Region's prefix, `USAGE_PREFIX`) to the group and item. **These names are not yet confirmed on a real bill, and neither are the billed units**, such as MiBps-hours or
+MiBps-months. Before using a price, compare the billed amount for one unit with the list price of the Region it was billed in.
 
 EFS lists Infrequent Access twice: `ia_gb_month` for file systems with Bursting or Provisioned throughput, and the cheaper
 `ia_elastic_gb_month` for Elastic throughput. Rounding small files up to 128 KB is billed as a usage type of its own, at the
@@ -56,7 +57,9 @@ price of its class in every Region that lists it. Where a Region does not list i
 - The first 100 GB a month to the internet are free for the whole account. They are not taken off.
 - **A usage type can stand for several items.** `LoadBalancerUsage` and `LCUUsage` do not tell the kind of load balancer, and
   `ETDataAccess-Bytes` does not tell reads from writes, which cost about twice as much. `BILLED_ITEMS` then names
-  every item. Never take the first one.
+  every item that has a price here. Never take the first one.
+- **Those items are not always all.** Where `coverage_gaps` says "operation not covered" for the usage type, it can also be a kind that
+  has no price here, such as an Envoy load balancer, which costs more. Do not say "at most" from the highest item then.
 - S3 tiers count the account's total in the Region. The `io2` tiers count each volume.
 
 ## Gaps
@@ -76,6 +79,8 @@ lists two prices for one thing, neither is used. The ones to know:
 - **EFS One Zone and One Zone Infrequent Access** in 12 Regions: not in the price list.
 - **Load balancer operation `LoadBalancing:Envoy`** (14 Regions): a kind that we do not cover. On a bill it has the same usage
   types as the others, so each file of these Regions names it.
+- **Transfer to other Regions, from the bill:** the list prices are here, but a billed usage type such as
+  `APS3-USE1-AWS-Out-Bytes` names the target by a short code that `BILLED_ITEMS` does not know. It cannot be priced yet.
 - Load balancer trust stores and reserved capacity units, NAT gateways with provisioned bandwidth, contiguous IPv4 blocks, early
   deletion from EFS Archive, load balancers on Outposts.
 - Convertible Reserved Instances, Database Savings Plans, S3 requests and retrieval, EBS Multi-AZ volumes.

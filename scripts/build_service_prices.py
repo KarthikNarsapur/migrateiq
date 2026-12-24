@@ -192,7 +192,8 @@ _NAT_USAGE = {
 }
 # Offers whose usage type alone does not say what the product is: by group, then by usage type and
 # operation. EFS lists the rounding up of small files, and reads and writes of the colder classes,
-# as products of their own. They share an item, so where their prices differ the item has none.
+# as products of their own. They share an item, which has no price where their prices differ or
+# where one of them is missing. Only the small files may be missing: many Regions do not list them.
 _SERVICE_USAGE: dict[str, tuple[str, dict[tuple[str, str], tuple[str, set[str]]]]] = {
     "AWSELB": (
         "load_balancer",
@@ -521,18 +522,29 @@ def _read_service(
 ) -> None:
     group, known = _SERVICE_USAGE[offer]
     usages = {usage for usage, _ in known}
+    seen: set[tuple[str, str]] = set()
+    uncovered: set[str] = set()
     for row in rows:
         usage, operation = _usage(row), row["operation"]
         if (
             row["Region Code"] != region
             or row["Location Type"] != "AWS Region"
+            or row["TermType"] != "OnDemand"
             or usage not in usages
         ):
             continue
         if (usage, operation) in known:
+            seen.add((usage, operation))
             _add_unit(units, group, {usage: known[usage, operation]}, row)
         else:  # such as a new kind of load balancer, which the usage type alone would hide
+            uncovered.add(usage)
             gaps[prices._safe(f"{group} {usage} {operation}")] = "operation not covered"
+    found = {known[key][0] for key in seen}
+    for (usage, operation), (item, _) in known.items():
+        incomplete = (usage, operation) not in seen and not usage.endswith("-SmallFiles")
+        if incomplete if item in found else usage in uncovered:
+            # Listed, but not usable: "no single price", never "not in price list" (not sold).
+            units.tiers[group, item].clear()
 
 
 def _read_transfer(rows: Iterable[Row], region: str, units: _Units) -> None:

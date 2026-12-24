@@ -198,9 +198,13 @@ ITEMS: Final[Mapping[str, frozenset[str]]] = {
 USAGE_PREFIX: Final = re.compile(r"^(?!TS-)[A-Z0-9]+-(?=[A-Z])", re.ASCII)
 
 # (Cost Explorer's service, usage type without USAGE_PREFIX) to (group, items) of ITEMS, for
-# `unit_price`. The billed unit is the unit of the item. More than one item means that the usage
-# type does not tell which one it is: the kind of load balancer, or a read from a write.
-# NOT YET CONFIRMED ON A REAL BILL: the service names, and the service each usage type is under.
+# `unit_price`. More than one item means that the usage type does not tell which one it is: the kind
+# of load balancer, or a read from a write. The items are NOT ALL it can be where coverage_gaps has
+# "operation not covered" for the usage type (Envoy load balancers, which cost more): the highest
+# of them is then no upper limit, so do not say "at most".
+# NOT YET CONFIRMED ON A REAL BILL: the service names, the service each usage type is under, and
+# the billed units (such as MiBps-hours or MiBps-months). Before using a price, compare the billed
+# amount for one unit with the list price of the Region it was billed in.
 # A name that is not here must stay unknown, never guessed.
 _EC2_OTHER = "EC2 - Other"
 _ELB = "Amazon Elastic Load Balancing"
