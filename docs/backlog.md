@@ -85,7 +85,9 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P1-4 | Owner's first real account (2026-12-23): the costs matched the bill. Found: no report download, one history for both products, old costs on new disks, a move headline from almost no cost, reload losing the page | done, live; the owner confirmed reports, separate histories and reload | #93 |
 | P1-5 | A real account with databases, Savings Plans and reservations: their names in Cost Explorer are not checked on a real bill yet | open; needs a customer's agreement | - |
 | P1-6 | Stage 4, connecting an account directly: design in `aws-connect-design.md` | done, live. Security test without a sign-in passed (`ftr/evidence/security-2026-12-24.md`). **Open: the real run on a second account.** The owner postponed it on 2026-12-24 (no second account yet). The feature is not offered to customers before it passes | #94, #95, #96 |
-| P1-7 | Stage 5, more services; stage 6, security test and accuracy check | open | - |
+| P1-7 | Stage 5, wave 2: load balancers, NAT gateways, addresses, snapshots, EFS, data transfer. Design in `aws-wave-2-design.md` | services and permissions approved by the owner 2026-12-24; design waits for the owner | - |
+| P1-9 | Stage 5, wave 3, and stage 6 (accuracy check with a real bill) | open, after Phase-2 has started: the owner's order of 2026-12-24 is wave 2, then Phase-2 | - |
+| P2-1 | Phase-2, Azure to AWS: decisions and design | next after P1-7 | - |
 | P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
 
 Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). The plan for AWS to AWS is `docs/phase-1-plan.md` (approved 2026-12-22, stage 1 in progress). Azure and GCP come later and still need an inventory tool chosen.
