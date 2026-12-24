@@ -391,7 +391,7 @@ class TestContent:
         savings["skipped"] = [
             {"resource_kind": kind, "reason": reason, "count": 2}
             for reason in aws_optimise.SkipReason
-            for kind in ("server", "disk", "database", "bucket", "database_class")
+            for kind in account_words.RESOURCE
         ]
         rows = savings["unmatched"]["rows"]
         savings["unmatched"]["rows"] = [rows[0] | {"reason": r} for r in aws_costs.Reason]
@@ -403,10 +403,14 @@ class TestContent:
         ]
         move["blockers"] = [BLOCKER | {"kind": kind} for kind in aws_move.BlockerKind]
         move["not_priced"] = [
-            {"service": "disks", "reason": reason, "count": 1} for reason in aws_move.Reason
+            {"service": service, "reason": reason, "count": 1}
+            for reason in aws_move.Reason
+            for service in aws_move.Service
         ]
         move["item_notes"] = [
-            {"service": "buckets", "note": note, "count": 1} for note in aws_move.Note
+            {"service": service, "note": note, "count": 1}
+            for note in aws_move.Note
+            for service in aws_move.Service
         ]
         move["not_included"] = list(aws_move.NotIncluded)
         move["commitments"][0]["tied_to"] = list(aws_move.TiedTo)
@@ -427,6 +431,15 @@ class TestContent:
         reports = build(made)
         assert account_words.NO_PLAN[code] in text_of(reports)
         assert rows_of(reports, "No Savings Plan in the total")
+
+    def test_the_snapshots_of_a_region_have_a_name(self) -> None:
+        made = document(estate())
+        (base, *_) = made["aws"]["savings"]["options"]
+        resource = {"kind": "snapshots_of_a_region", "region": REGION, "id": None, "name": None}
+        made["aws"]["savings"]["options"] = [base | {"resource": resource}]
+        reports = build(made)
+        assert "1 Region with snapshots" in text_of(reports)
+        assert "None" not in text_of(reports)
 
     def test_a_blocker_names_its_resources_and_how_many_more(self) -> None:
         made = document(estate())
@@ -531,7 +544,7 @@ class TestUnknownData:
         made = self.unread(inventory(servers=(server(),)), "disks", "databases", "buckets")
         rows = self.rows(made)
         sizes = [rows[name]["Size (GB)"] for name in ("Disks", "Databases", "Buckets")]
-        total = rows["Disks, databases and buckets"]
+        total = rows["Disks, databases, buckets and file systems"]
         assert {*sizes, total["Size (GB)"], total["Paid once (USD)"]} == {"Not known"}
         assert "disks, databases, buckets" in total["Notes"]
         transfer = rows["Data transfer between Regions"]
@@ -547,7 +560,7 @@ class TestUnknownData:
         assert rows["Disks"]["Size (GB)"] == "100.00"
         assert rows["Databases"]["Size (GB)"] == "Not known"
         assert rows["Buckets"]["Size (GB)"] == "0.00"  # there are none
-        total = rows["Disks, databases and buckets"]
+        total = rows["Disks, databases, buckets and file systems"]
         assert (total["Size (GB)"], total["Paid once (USD)"]) == ("100.00", cost)
         assert "databases" in total["Notes"]
         transfer = rows["Data transfer between Regions"]
@@ -560,15 +573,18 @@ class TestUnknownData:
     def test_a_bucket_without_a_size(self, objects: int | None) -> None:
         lost = bucket(storage=(), objects=objects)
         rows = self.rows(document(inventory(buckets=(lost,))))
-        total = rows["Disks, databases and buckets"]
+        total = rows["Disks, databases, buckets and file systems"]
         for row in (rows["Buckets"], total):
             assert row["Size (GB)"] == "Not known"
         assert rows["Disks"]["Size (GB)"] == "0.00"
         assert total["Paid once (USD)"] == "Not known"
         assert rows["Data transfer between Regions"]["Paid once (USD)"] == "Not known"
         both = self.rows(self.priced(document(inventory(buckets=(lost,), disks=(disk(),)))))
-        assert both["Disks, databases and buckets"]["Size (GB)"] == "100.00"
-        assert "Without 1 item of unknown size." in both["Disks, databases and buckets"]["Notes"]
+        assert both["Disks, databases, buckets and file systems"]["Size (GB)"] == "100.00"
+        assert (
+            "Without 1 item of unknown size."
+            in both["Disks, databases, buckets and file systems"]["Notes"]
+        )
         assert both["Data transfer between Regions"]["Paid once (USD)"] == "8.60"
         assert "size is not known" in both["Data transfer between Regions"]["Notes"]
 
@@ -579,7 +595,7 @@ class TestUnknownData:
 
     def test_nothing_to_move_is_really_0(self) -> None:
         rows = self.rows(document(inventory(servers=(server(),))))
-        assert rows["Disks, databases and buckets"]["Size (GB)"] == "0.00"
+        assert rows["Disks, databases, buckets and file systems"]["Size (GB)"] == "0.00"
         assert rows["Data transfer between Regions"]["Paid once (USD)"] == "0.00"
 
     def test_one_region_that_was_read_does_not_hide_the_other(self) -> None:
@@ -603,7 +619,7 @@ class TestUnknownData:
         )
         rows = self.rows(made)
         assert rows["Data transfer between Regions"]["Paid once (USD)"] == "No charge"
-        assert rows["Disks, databases and buckets"]["Paid once (USD)"] == "No charge"
+        assert rows["Disks, databases, buckets and file systems"]["Paid once (USD)"] == "No charge"
         assert rows["Buckets"]["Size (GB)"] == "Not known"
 
 

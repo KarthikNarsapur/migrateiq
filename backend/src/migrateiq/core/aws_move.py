@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
@@ -28,11 +28,14 @@ from migrateiq.core.aws_inventory import (
     CostLine,
     Database,
     Disk,
+    resource_regions,
 )
+from migrateiq.core.aws_usage import TRANSFER, Usage, dearest, fits, read_usage, usage_group
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.service_prices import (
     S3_USAGE,
+    USAGE_PREFIX,
     Deployment,
     ServicePrices,
     Size,
@@ -78,6 +81,10 @@ class NotIncluded(StrEnum):
     CHANGES = "changes_during_the_move"  # they are transferred again
     WORK = "tools_and_downtime"  # also testing and people's time
     LICENCES = "licences"  # and AWS Marketplace subscriptions, which can be tied to an account
+    # What is left of the first three when the bill has the rest.
+    BACKUPS = "backups_and_temporary_copies"
+    OTHER_NETWORK = "other_network_components"
+    OTHER_TRANSFER = "transfer_to_other_regions"
     # Only in the same Region:
     ZONE_TRANSFER = "transfer_between_zones"  # when servers or databases copy data directly
     OBJECT_COPIES = "object_copy_requests"  # S3 requests, for the new account
@@ -91,7 +98,14 @@ SAME_REGION_NOT_PRICED: Final = (
     NotIncluded.SHARED_SNAPSHOTS,
     NotIncluded.ENCRYPTION_AGAIN,
 )
-NOT_PRICED_NEEDS: Final = tuple(one for one in NotIncluded if one not in SAME_REGION_NOT_PRICED)
+_WITH_THE_BILL: Final = {
+    NotIncluded.SNAPSHOTS: NotIncluded.BACKUPS,
+    NotIncluded.NETWORK: NotIncluded.OTHER_NETWORK,
+    NotIncluded.TARGET_TRANSFER: NotIncluded.OTHER_TRANSFER,
+}
+NOT_PRICED_NEEDS: Final = tuple(
+    one for one in NotIncluded if one not in {*SAME_REGION_NOT_PRICED, *_WITH_THE_BILL.values()}
+)
 
 _CENT = Decimal("0.01")
 _SHARE = Decimal("0.0001")
@@ -104,6 +118,13 @@ class Service(StrEnum):
     DISKS = "disks"
     DATABASES = "databases"
     BUCKETS = "buckets"
+    # Priced from the usage types of the bill, not from resources.
+    LOAD_BALANCERS = "load_balancers"
+    NAT_GATEWAYS = "nat_gateways"
+    ADDRESSES = "addresses"
+    SNAPSHOTS = "snapshots"
+    FILE_SYSTEMS = "file_systems"
+    TRANSFER = "data_transfer"
 
 
 class Reason(StrEnum):
@@ -131,6 +152,7 @@ class Note(StrEnum):
     REQUESTS_NOT_INCLUDED = "requests_not_included"
     PERFORMANCE_NOT_INCLUDED = "performance_not_included"
     CLUSTER_NOT_IN_FILE = "cluster_not_in_file"  # Aurora: the storage is in no price
+    DEAREST_KIND = "dearest_kind"  # the usage type does not tell which of several things it is
 
 
 class BlockerKind(StrEnum):
@@ -291,6 +313,7 @@ class DataToMove:
     disks_gb: Decimal
     databases_gb: Decimal
     buckets_gb: Decimal
+    file_systems_gb: Decimal | None  # EFS. None for a file that does not list them
     total_gb: Decimal
     unknown_sizes: int
     transfer_cost: Decimal | None  # once, not a month
@@ -343,8 +366,6 @@ class MovePlan:
 # What the bill calls the things priced here
 # ---------------------------------------------------------------------------
 
-# The prefix of a usage type ("APS3-") names the Region. us-east-1 has none.
-_PREFIX = re.compile(r"[A-Z0-9]+-(?=[A-Z])", re.ASCII)
 _VOLUMES = ("GP2-Storage", "GP3-Storage", "PIOPS-Storage", "PIOPS", "PIOPS-Storage-IO2")
 _USAGE: Final[Mapping[str, tuple[Service, re.Pattern[str]]]] = {
     "Amazon Elastic Compute Cloud - Compute": (Service.SERVERS, re.compile(r"BoxUsage(?::.*)?")),
@@ -367,10 +388,21 @@ _BUCKET_SERVICES = {"Amazon Simple Storage Service", "Amazon S3 Glacier Deep Arc
 _BUCKET_USAGE = frozenset(S3_USAGE.values())
 
 
+_BILLED: Final[Mapping[str, Service]] = {
+    "load_balancer": Service.LOAD_BALANCERS,
+    "nat_gateway": Service.NAT_GATEWAYS,
+    "public_address": Service.ADDRESSES,
+    "disk": Service.SNAPSHOTS,  # the only item of this group that is priced by the bill
+    "file_system": Service.FILE_SYSTEMS,
+    TRANSFER: Service.TRANSFER,
+}
+
+
 def _analysed(line: CostLine) -> Service | None:
     """The service of a line that the items stand for, or None."""
-    match = _PREFIX.match(line.usage_type)
-    usage = line.usage_type[match.end() :] if match else line.usage_type
+    if group := usage_group(line):
+        return _BILLED[group]
+    usage = USAGE_PREFIX.sub("", line.usage_type)
     if line.service in _BUCKET_SERVICES:
         return Service.BUCKETS if usage in _BUCKET_USAGE else None
     service, pattern = _USAGE.get(line.service, (None, None))
@@ -658,6 +690,32 @@ class _Estate:
         for part in parts:
             if part.missing is not None:
                 self._missing[part.missing].add(resource)
+
+    def billed(self, usage: Usage) -> _Raw:
+        """One usage type of the bill. A price at the target for the same usage."""
+        quantity = max(usage.quantity, Decimal(0))
+        today = dearest(self._sources[usage.region].prices, usage)
+        target = dearest(self._target.prices, usage)
+        reasons = [] if today else [Reason.TODAY_NOT_PRICED]
+        cost = today.cost(quantity) if today else Decimal(0)
+        if not cost or not fits(usage.amount / cost):
+            today = None  # billed in another unit, or something else than we take it for
+            reasons = [Reason.TODAY_NOT_PRICED]
+        if target is None:
+            gone = any(self._target.lacks_unit(f"{usage.group} {item}") for item in usage.items)
+            reasons.append(Reason.NOT_OFFERED if gone else Reason.TARGET_NOT_PRICED)
+        return _Raw(
+            _BILLED[usage.group],
+            usage.region,
+            f"{usage.service} {usage.name}",
+            cluster=False,
+            today=today.cost(quantity) if today else None,
+            target=target.cost(quantity) if target else None,
+            reasons=tuple(reasons),
+            notes=(Note.DEAREST_KIND,) if len(usage.items) > 1 else (),
+            # The rest of the service can then not speak for it.
+            unknown=today is None,
+        )
 
     def _units(
         self,
@@ -1054,7 +1112,10 @@ def _data(region: str, target: str, parts: AwsInventory, market: _Market | None)
             if not one.class_name.endswith("Overhead")  # charged for, but not data
         )
     )
-    total = disks + databases + buckets
+    files = _gb(
+        sum(f.standard_bytes + f.infrequent_bytes + f.archive_bytes for f in parts.file_systems)
+    )
+    total = disks + databases + buckets + files
     unknown = sum(size is None for size in sizes)
     unknown += sum(not b.storage and b.objects != 0 for b in parts.buckets)
     cost: Decimal | None = None
@@ -1066,7 +1127,17 @@ def _data(region: str, target: str, parts: AwsInventory, market: _Market | None)
         price = market.prices.region_out(target) if market else None
         cost = price.cost(total) if price and total else None
         status = TransferStatus.NOT_PRICED if cost is None else TransferStatus.PRICED
-    return DataToMove(region, disks, databases, buckets, total, unknown, cost, status)
+    return DataToMove(
+        region,
+        disks,
+        databases,
+        buckets,
+        files if parts.has_network else None,
+        total,
+        unknown,
+        cost,
+        status,
+    )
 
 
 def _rounded_data(data: DataToMove) -> DataToMove:
@@ -1075,6 +1146,7 @@ def _rounded_data(data: DataToMove) -> DataToMove:
         _cents(data.disks_gb),
         _cents(data.databases_gb),
         _cents(data.buckets_gb),
+        None if data.file_systems_gb is None else _cents(data.file_systems_gb),
         _cents(data.total_gb),
         data.unknown_sizes,
         None if data.transfer_cost is None else _cents(data.transfer_cost),
@@ -1088,9 +1160,10 @@ def _rounded_data(data: DataToMove) -> DataToMove:
 
 
 def _read_bill(
-    inventory: AwsInventory, sources: set[str]
+    inventory: AwsInventory, sources: set[str], priced: Container[str]
 ) -> tuple[Bill | None, Mapping[tuple[Service, str], Decimal]]:
-    """The bill, and the real cost of what the items stand for."""
+    """The bill, and the real cost of what the items stand for. In a Region that is not
+    in `priced`, what is priced from the bill stays "not analysed"."""
     cost = inventory.cost
     if not cost.lines:
         return None, {}
@@ -1105,7 +1178,11 @@ def _read_bill(
         total += amount
         if line.region in stay:
             staying += amount
-        elif line.region in sources and (service := _analysed(line)):
+        elif (
+            line.region in sources
+            and (service := _analysed(line))
+            and (service not in _BILLED.values() or line.region in priced)
+        ):
             analysed[service, line.region] += amount
         else:
             rest[line.region, line.service] += amount
@@ -1301,18 +1378,27 @@ def _estimate_notes(
 
 
 def _in_region(inventory: AwsInventory, region: str) -> AwsInventory:
-    return AwsInventory(
-        inventory.collector_version,
-        inventory.label,
-        inventory.collected_at,
-        tuple(r for r in inventory.regions if r.region == region),
-        tuple(s for s in inventory.servers if s.region == region),
-        tuple(d for d in inventory.disks if d.region == region),
-        tuple(d for d in inventory.databases if d.region == region),
-        tuple(b for b in inventory.buckets if b.region == region),
-        (),
-        inventory.cost,
+    return replace(
+        inventory,
+        regions=tuple(r for r in inventory.regions if r.region == region),
+        servers=tuple(s for s in inventory.servers if s.region == region),
+        disks=tuple(d for d in inventory.disks if d.region == region),
+        databases=tuple(d for d in inventory.databases if d.region == region),
+        buckets=tuple(b for b in inventory.buckets if b.region == region),
+        commitments=(),
+        file_systems=tuple(f for f in inventory.file_systems if f.region == region),
     )
+
+
+def _needs(billed: set[Service]) -> tuple[NotIncluded, ...]:
+    """What the bill has a cost for is not named as missing."""
+    network = {Service.LOAD_BALANCERS, Service.NAT_GATEWAYS, Service.ADDRESSES}
+    there = {
+        NotIncluded.SNAPSHOTS: Service.SNAPSHOTS in billed,
+        NotIncluded.NETWORK: bool(network & billed),
+        NotIncluded.TARGET_TRANSFER: Service.TRANSFER in billed,
+    }
+    return tuple(_WITH_THE_BILL[one] if there.get(one) else one for one in NOT_PRICED_NEEDS)
 
 
 def plan_move(
@@ -1334,7 +1420,7 @@ def _plan(
     if not known.issuperset(sources):
         raise ValueError("a source Region of the move is not in the inventory")
     parts = {region: _in_region(inventory, region) for region in sources}
-    used = {r for r, p in parts.items() if p.servers or p.disks or p.databases or p.buckets}
+    used = resource_regions(inventory) & set(sources)
     for region in used | {choices.target_region}:
         if region not in prices or prices[region].region != region:
             raise ValueError("the price file of a Region is missing")
@@ -1345,10 +1431,18 @@ def _plan(
     raw += [estate.disk(d) for p in parts.values() for d in p.disks]
     raw += [r for p in parts.values() for r in estate.databases(p.databases)]
     raw += estate.buckets(b for p in parts.values() for b in p.buckets)
+    # An older file does not say which of these exist, so there they are a cost and no more.
+    from_bill = markets.keys() & parts.keys() if inventory.has_network else set()
+    # What was free last month is free at the target too, so it has no part in the ratio.
+    raw += [
+        estate.billed(usage)
+        for usage in read_usage(inventory).values()
+        if usage.region in from_bill and usage.amount > 0
+    ]
     order = list(Service)
     raw.sort(key=lambda i: (order.index(i.service), i.region, i.id, i.cluster, i.today or 0))
 
-    bill, real = _read_bill(inventory, set(sources))
+    bill, real = _read_bill(inventory, set(sources), from_bill)
     unread = {
         status.region: tuple(sorted(status.unread))
         for status in sorted(inventory.regions, key=lambda r: r.region)
@@ -1366,7 +1460,7 @@ def _plan(
             rows.get((service, region), []),
             None if bill is None else real.get((service, region), Decimal(0)),
             # A bucket without its Region can be in any of them, and be the largest one.
-            service in unread.get(region, ())
+            (service not in _BILLED.values() and service in unread.get(region, ()))
             or (service is Service.BUCKETS and bool(lost_buckets)),
             _estimate_notes(service, region, affected, "commitments" in unread.get(region, ())),
             _explained(service, region, inventory, rows.get((service, region), [])),
@@ -1379,7 +1473,9 @@ def _plan(
 
     data = [_data(r, choices.target_region, p, markets.get(r)) for r, p in parts.items()]
     transfers = [d.transfer_cost for d in data if d.transfer_cost is not None]
-    at_target = [i.target for i in raw if i.target is not None]
+    # Traffic goes to one of the two sides.
+    twice = [i for i in raw if i.service is not Service.TRANSFER]
+    at_target = [i.target for i in twice if i.target is not None]
     days = choices.both_sides_days
     overlap = sum(at_target, Decimal(0)) * days / DAYS_PER_MONTH
     same_region = choices.target_region in parts
@@ -1394,8 +1490,8 @@ def _plan(
         transfer_total=_cents(sum(transfers, Decimal(0))) if transfers else None,
         both_sides=BothSides(
             days=days,
-            cost=_cents(overlap) if at_target or not raw or not days else None,
-            not_priced=len(raw) - len(at_target),
+            cost=_cents(overlap) if at_target or not twice or not days else None,
+            not_priced=len(twice) - len(at_target),
         ),
         commitments=affected,
         gaps=Gaps(
@@ -1404,7 +1500,7 @@ def _plan(
             bill_warnings=inventory.cost.warnings,
             buckets_without_region=lost_buckets,
             buckets_not_measured=sum(Reason.NOT_MEASURED in i.reasons for i in raw),
-            not_priced_needs=NOT_PRICED_NEEDS,
+            not_priced_needs=_needs({service for service, _ in real}),
             same_region_not_priced=SAME_REGION_NOT_PRICED if same_region else (),
         ),
         customer_presentable=all(

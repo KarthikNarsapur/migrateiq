@@ -134,8 +134,8 @@ export const MOVE: Json = {
   ],
   blockers_count: 3,
   data: [
-    { region: "ap-south-1", disks_gb: "4300.00", databases_gb: "500.00", buckets_gb: "5120.50", total_gb: "9920.50", unknown_sizes: 2, transfer_cost: "853.16", transfer_status: "priced" },
-    { region: "eu-west-1", disks_gb: "500.00", databases_gb: "0.00", buckets_gb: "0.00", total_gb: "500.00", unknown_sizes: 0, transfer_cost: null, transfer_status: "not_priced" },
+    { region: "ap-south-1", disks_gb: "4300.00", databases_gb: "500.00", buckets_gb: "5120.50", file_systems_gb: "0.00", total_gb: "9920.50", unknown_sizes: 2, transfer_cost: "853.16", transfer_status: "priced" },
+    { region: "eu-west-1", disks_gb: "500.00", databases_gb: "0.00", buckets_gb: "0.00", file_systems_gb: null, total_gb: "500.00", unknown_sizes: 0, transfer_cost: null, transfer_status: "not_priced" },
   ],
   transfer_total: "853.16",
   both_sides: { days: 30, cost: "4220.33", not_priced: 4 },

@@ -11,7 +11,7 @@ SAVINGS_UNAVAILABLE = {
         "We have no current AWS prices for these Regions, so we show no figures. Run the script "
         "and upload its new file to try again."
     ),
-    "no_resources": "The file has no server, disk, database or bucket in a known Region.",
+    "no_resources": "The file has none of the resources that we analyse in a known Region.",
     "calculation_failed": (
         "Something went wrong on our side. Run the script and upload its new file to try again."
     ),
@@ -27,7 +27,7 @@ MOVE_UNAVAILABLE = {
         "We have no current AWS prices for these Regions, so we show no figures. Run the script "
         "and upload its new file to try again."
     ),
-    "nothing_to_move": "The Regions that move have no server, disk, database or bucket to move.",
+    "nothing_to_move": "The Regions that move have none of the resources that we compare.",
     "calculation_failed": (
         "Something went wrong on our side. Run the script and upload its new file to try again."
     ),
@@ -48,6 +48,12 @@ KIND = {
     "s3_infrequent_access": "Cheaper S3 storage class",
     "savings_plan": "Savings Plan",
     "reserved_database": "Reserved database",
+    "load_balancer_without_traffic": "Load balancer without traffic",
+    "nat_gateway_without_traffic": "NAT gateway without traffic",
+    "unattached_address": "Elastic IP address that nothing uses",
+    "address_of_a_stopped_server": "Elastic IP address of a stopped server",
+    "snapshots_of_deleted_disks": "Old snapshots of deleted disks",
+    "efs_infrequent_access": "Cheaper EFS storage class",
 }
 
 KIND_REASON = {
@@ -81,6 +87,30 @@ KIND_REASON = {
     "reserved_database": (
         "Databases that always run cost less when you reserve them. This covers about 80% of what"
         " runs all the time. You pay for the whole term, also when nothing uses it."
+    ),
+    "load_balancer_without_traffic": (
+        "It had no traffic for 14 days. Check that nobody needs it, then delete it. The "
+        "saving is its hourly price only."
+    ),
+    "nat_gateway_without_traffic": (
+        "It had no traffic for 14 days. Check that nobody needs it, then delete it. The "
+        "saving is its hourly price only."
+    ),
+    "unattached_address": (
+        "It is attached to nothing, but it costs money every hour. Release it if nobody needs "
+        "it. You cannot count on getting the same address back."
+    ),
+    "address_of_a_stopped_server": (
+        "The server is stopped, but its address still costs money. Release it if nobody needs "
+        "it. You cannot count on getting the same address back."
+    ),
+    "snapshots_of_deleted_disks": (
+        "They are older than 90 days and their disks are gone. They can be the only copy of "
+        "that data, so check each one before you delete it."
+    ),
+    "efs_infrequent_access": (
+        "Only for files that are rarely read. We do not know how often yours are read. "
+        "Reading and moving them costs extra."
     ),
 }
 
@@ -120,6 +150,16 @@ SUGGESTION_NOTE = {
     "at_list_price_because_the_bill_has_no_full_month": (
         "The bill does not have a full month of this, so today and after are AWS list prices."
     ),
+    "its_public_addresses_are_freed_too": (
+        "Its public IP addresses are freed too. That saving is not in this figure."
+    ),
+    "at_most": ("This is the most that it can save. The real saving can be much smaller."),
+    "aws_only_estimates_its_traffic": (
+        "AWS only estimates the traffic of this kind, so it can still be in use."
+    ),
+    "at_list_price_because_the_bill_has_an_unexpected_price": (
+        "The price in your bill is not what we expect, so today and after are AWS list prices."
+    ),
 }
 
 NO_PLAN = {
@@ -155,6 +195,9 @@ SKIPPED = {
     "special_hardware": (
         "It has special hardware, such as local disks or a GPU, which we do not compare."
     ),
+    "not_enough_traffic_history": (
+        "It is too new, or there is too little traffic data, to say whether it is used."
+    ),
     "not_enough_cpu_history": (
         "There is less than one week of CPU data. A newer type can still be suggested."
     ),
@@ -173,7 +216,14 @@ SKIPPED = {
 
 UNMATCHED = {
     "other_service": "Services that we do not analyse",
-    "unknown_usage": "Usage that we do not analyse, such as snapshots and requests",
+    "unknown_usage": "Usage that we do not analyse, such as requests",
+    "checked_only_for_what_is_not_used": (
+        "Load balancers, NAT gateways, public IP addresses, snapshots and EFS: we only look for a "
+        "few savings, such as what seems unused"
+    ),
+    "data_transfer_to_the_internet": "Data transfer to the internet",
+    "data_transfer_to_other_regions": "Data transfer to other Regions",
+    "data_transfer_between_zones": "Data transfer between zones",
     "commitment_fee": "The unused part of your commitments",
     "no_resource": "Things that were deleted, stopped or restarted, or that could not be read",
     "cannot_split": "Costs that we cannot divide between your resources",
@@ -228,6 +278,12 @@ SERVICE = {
     "disks": "Disks (EBS)",
     "databases": "Databases (RDS and Aurora)",
     "buckets": "Buckets (S3)",
+    "load_balancers": "Load balancers",
+    "nat_gateways": "NAT gateways",
+    "addresses": "Public IPv4 addresses",
+    "snapshots": "Snapshots (EBS)",
+    "file_systems": "File systems (EFS)",
+    "data_transfer": "Data transfer",
 }
 
 ESTIMATE_NOTE = {
@@ -287,6 +343,10 @@ ITEM_NOTE = {
     "performance_not_included": "The price does not include the extra speed that you pay for.",
     "cluster_not_in_file": (
         "The price does not include its storage, because its cluster is not in the file."
+    ),
+    "dearest_kind": (
+        "The bill does not say which kind it is, so we use the highest price of the kinds "
+        "that it can be."
     ),
 }
 
@@ -367,6 +427,9 @@ NOT_INCLUDED = {
     "licences": (
         "Software licences and AWS Marketplace subscriptions, which can belong to one account"
     ),
+    "backups_and_temporary_copies": "Backups, and the temporary copies that a move makes",
+    "other_network_components": "VPN, Direct Connect and other network services",
+    "transfer_to_other_regions": "Data transfer after the move to other Regions",
     "transfer_between_zones": "Data transfer between zones, when the copy goes to another zone",
     "object_copy_requests": "The requests that copy each S3 object",
     "shared_snapshots": "Snapshots that you share with the other account",
@@ -420,6 +483,18 @@ RESOURCE = {
     "disk": ("disk", "disks"),
     "database": ("database", "databases"),
     "bucket": ("bucket", "buckets"),
+    "load_balancer": ("load balancer", "load balancers"),
+    "nat_gateway": ("NAT gateway", "NAT gateways"),
+    "address": ("Elastic IP address", "Elastic IP addresses"),
+    "snapshots_of_a_region": ("Region with snapshots", "Regions with snapshots"),
+    # The bill has these by kind of cost, not one by one.
+    "load_balancers": ("kind of load balancer cost", "kinds of load balancer cost"),
+    "nat_gateways": ("kind of NAT gateway cost", "kinds of NAT gateway cost"),
+    "addresses": ("kind of IP address cost", "kinds of IP address cost"),
+    "snapshots": ("kind of snapshot cost", "kinds of snapshot cost"),
+    "file_systems": ("kind of file system cost", "kinds of file system cost"),
+    "data_transfer": ("kind of data transfer cost", "kinds of data transfer cost"),
+    "file_system": ("file system", "file systems"),
     "database_class": ("group of databases of one class", "groups of databases of one class"),
     "servers": ("server", "servers"),
     "disks": ("disk", "disks"),

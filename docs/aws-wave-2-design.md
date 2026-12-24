@@ -52,12 +52,12 @@ New lists `load_balancers`, `nat_gateways`, `addresses`, `snapshots`, `file_syst
 
 ## How the cost is worked out
 
-- **Today:** from the bill, by its usage type, such as `NatGateway-Hours`. A load balancer's share is split by hours and list price,
-  because the bill does not name the type.
+- **Today:** from the bill, by its usage type, such as `NatGateway-Hours`. The saving on a load balancer uses its own
+  list price and the customer's discount, because the bill does not name the type.
 - **At the target:** the billed usage (hours, GB) times the target's list price for the same usage type, with today's
   discount only where the existing move rules already keep it. So no usage is guessed.
 - If application and network load balancers are mixed and their capacity units have different prices, the higher
-  one is taken and the figure is marked "at most".
+  one is taken and the figure has a note. (Corrected while building: it does not say "at most", because AWS also sells a dearer kind, Envoy.)
 - A usage type that we do not know stays "not analysed". It is never guessed.
 - An idle load balancer or NAT gateway frees its public addresses too. That is named, but not added to the saving.
 - EFS counts for the data to move. Snapshots do not: the customer usually takes only the last one.

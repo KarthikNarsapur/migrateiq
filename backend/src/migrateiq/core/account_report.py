@@ -135,6 +135,8 @@ def _resource(one: Mapping[str, Any]) -> tuple[str, str]:
         return "Whole account", ""
     if kind == "database_class":
         return _database(resource_id), ""
+    if resource_id is None:
+        return _counted(1, kind), ""
     return name or resource_id, resource_id
 
 
@@ -230,6 +232,7 @@ class _DataRow(NamedTuple):
     disks: str
     databases: str
     buckets: str
+    file_systems: str
     total: str
     cost: str
     notes: str
@@ -238,13 +241,18 @@ class _DataRow(NamedTuple):
 
 def _data_row(aws: Mapping[str, Any], one: Mapping[str, Any]) -> _DataRow:
     """What was not read, or has no size, is in no amount. So a 0 is then not a known one."""
-    unread = _unread_parts(aws, one["region"], ("disks", "databases", "buckets"))
+    parts_read = ("disks", "databases", "buckets", "file_systems")
+    unread = _unread_parts(aws, one["region"], parts_read)
     unknown = one["unknown_sizes"]
 
     def size(part: str) -> str:
-        # The result does not say which kind the unknown sizes are of. A disk always has one.
-        unsized = unknown and part != "disks" and aws["counts"][part]
-        amount: str = one[f"{part}_gb"]
+        # The result does not say which kind the unknown sizes are of. These always have one.
+        sized = part in ("disks", "file_systems")
+        unsized = unknown and not sized and aws["counts"][part]
+        # An older file or result has nothing about file systems.
+        amount: str = one.get(f"{part}_gb") or NOT_KNOWN
+        if amount == NOT_KNOWN:
+            return amount
         return NOT_KNOWN if (part in unread or unsized) and _is_zero(amount) else amount
 
     incomplete = bool(unread or unknown)
@@ -265,6 +273,7 @@ def _data_row(aws: Mapping[str, Any], one: Mapping[str, Any]) -> _DataRow:
         size("disks"),
         size("databases"),
         size("buckets"),
+        size("file_systems"),
         NOT_KNOWN if no_size else one["total_gb"],
         cost,
         notes,
@@ -677,9 +686,10 @@ def _csv_move(aws: Mapping[str, Any]) -> Iterator[_Row]:
         yield _Row(section, "Disks", region=row.region, size=row.disks)
         yield _Row(section, "Databases", region=row.region, size=row.databases)
         yield _Row(section, "Buckets", region=row.region, size=row.buckets)
+        yield _Row(section, "File systems", region=row.region, size=row.file_systems)
         yield _Row(
             "Data to move, total",
-            "Disks, databases and buckets",
+            "Disks, databases, buckets and file systems",
             region=row.region,
             size=row.total,
             once=row.cost,
@@ -791,12 +801,13 @@ _BLOCKERS = (
     _Column("Closest alternative", 160, lines=2),
 )
 _DATA = (
-    _Column("From Region", 85),
-    _Column("Disks (GB)", 80, True, 3),
-    _Column("Databases (GB)", 80, True, 3),
-    _Column("Buckets (GB)", 90, True, 3),
-    _Column("Total (GB)", 90, True, 3),
-    _Column("Transfer (USD)", 90, True, 3),
+    _Column("From Region", 75),
+    _Column("Disks (GB)", 70, True, 3),
+    _Column("Databases (GB)", 77, True, 3),
+    _Column("Buckets (GB)", 72, True, 3),
+    _Column("EFS (GB)", 71, True, 3),
+    _Column("Total (GB)", 72, True, 3),
+    _Column("Transfer (USD)", 78, True, 3),
 )
 _ONCE = (
     _Column("Paid once", 150),
@@ -1036,8 +1047,8 @@ def _savings(pages: _Pages, savings: Mapping[str, Any]) -> None:
         _paragraph(
             pages,
             f"{_usd(unmatched['total'], NOT_KNOWN)} of your bill belongs to no server, disk,"
-            " database or bucket in the file. It is in your cost today, and we suggest nothing for"
-            " it.",
+            " database or bucket in the file. It is in your cost today. We have only a few"
+            " suggestions for it, such as things that seem unused.",
         )
         pages.advance(4)
         rows = [
@@ -1143,7 +1154,14 @@ def _data(pages: _Pages, aws: Mapping[str, Any]) -> None:
         rows = []
         for one in _cut(pages, move["data"], len(move["data"]), "first"):
             row = _data_row(aws, one)
-            sizes = (row.disks, row.databases, row.buckets, row.total, row.cost)
+            sizes = (
+                row.disks,
+                row.databases,
+                row.buckets,
+                row.file_systems,
+                row.total,
+                row.cost,
+            )
             rows.append(((row.region, *map(_grouped, sizes)), row.notes))
         _table(pages, _DATA, rows)
     if _buckets_left_out(move):

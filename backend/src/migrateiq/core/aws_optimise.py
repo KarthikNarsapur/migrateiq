@@ -1,4 +1,4 @@
-"""Suggestions that lower the bill of an AWS account, for EC2, EBS, RDS, Aurora and S3.
+"""Suggestions that lower the bill of an AWS account, for its resources.
 
 A saving is the customer's own cost times the ratio of two list prices, so their discounts stay in.
 Each server, database or disk has at most one suggestion in the main total, and commitments are
@@ -15,6 +15,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 from functools import partial
@@ -23,6 +24,7 @@ from typing import NamedTuple
 from migrateiq.core.aws_costs import (
     MIN_HISTORY_HOURS,
     NEARLY,
+    ONE,
     RUNNING,
     ZERO,
     AwsCosts,
@@ -30,15 +32,31 @@ from migrateiq.core.aws_costs import (
     ComputeCost,
     Limit,
     Unmatched,
+    billed_share,
     deployments,
     disk_items,
     family,
     list_disk,
     running_share,
 )
-from migrateiq.core.aws_inventory import AwsInventory, AwsServer, RegionStatus, Usage
+from migrateiq.core.aws_inventory import (
+    AwsInventory,
+    AwsServer,
+    LoadBalancer,
+    NatGateway,
+    RegionStatus,
+    Usage,
+)
+from migrateiq.core.aws_usage import LOAD_BALANCING, dearest, fits, read_usage
 from migrateiq.core.pricing import Architecture
-from migrateiq.core.service_prices import Deployment, Payment, Plan, ServicePrices, Size
+from migrateiq.core.service_prices import (
+    BILLED_ITEMS,
+    Deployment,
+    Payment,
+    Plan,
+    ServicePrices,
+    Size,
+)
 from migrateiq.core.sizing import BURSTABLE_BASELINE_PCT
 
 # After a change, the busy hours (95th percentile of the hourly peaks) use at most this much CPU.
@@ -57,6 +75,9 @@ MIN_GENERATION = 5
 # S3 bills an object in Standard-IA as at least 128 KiB. Small buckets are not worth a test.
 MIN_OBJECT_BYTES = 128 * 1024
 MIN_BUCKET_BYTES = 100 * 2**30
+# As long as the traffic figures of the file.
+MIN_IDLE_DAYS = 14
+_GIB = Decimal(2**30)
 
 _CENT = Decimal("0.01")
 _DUST = Decimal("1e-6")
@@ -82,6 +103,12 @@ class Kind(StrEnum):
     UNATTACHED = "unattached_volume"
     STOPPED = "disks_of_a_stopped_server"
     COLD_STORAGE = "s3_infrequent_access"
+    IDLE_BALANCER = "load_balancer_without_traffic"
+    IDLE_NAT = "nat_gateway_without_traffic"
+    FREE_ADDRESS = "unattached_address"
+    STOPPED_ADDRESS = "address_of_a_stopped_server"
+    OLD_SNAPSHOTS = "snapshots_of_deleted_disks"
+    COLD_FILES = "efs_infrequent_access"
     SAVINGS_PLAN = "savings_plan"
     RESERVATION = "reserved_database"
 
@@ -100,6 +127,7 @@ class SkipReason(StrEnum):
     OTHER_LIFECYCLE = "scheduled_or_capacity_block"
     TENANCY = "dedicated_hardware"
     SPECIAL_HARDWARE = "special_hardware"
+    TRAFFIC_HISTORY = "not_enough_traffic_history"
     # A newer type of the same size can still be suggested.
     CPU_HISTORY = "not_enough_cpu_history"
     # Changes are still suggested, but not in the total.
@@ -125,6 +153,10 @@ class SuggestionNote(StrEnum):
     UNBILLED_SERVERS = "a_new_server_may_use_the_plan"
     COVERED_SERVERS = "a_server_with_a_commitment_may_use_the_plan"
     LIST_PRICE = "at_list_price_because_the_bill_has_no_full_month"
+    ADDRESSES_TOO = "its_public_addresses_are_freed_too"
+    AT_MOST = "at_most"
+    TRAFFIC_ESTIMATED = "aws_only_estimates_its_traffic"
+    OTHER_PRICE = "at_list_price_because_the_bill_has_an_unexpected_price"
 
 
 class NoPlan(StrEnum):
@@ -152,7 +184,8 @@ _UNKNOWN_FIRST = {
 
 @dataclass(frozen=True, slots=True)
 class Resource:
-    # server, disk, database, bucket, account, or database_class for a reservation
+    # server, disk, database, bucket, load_balancer, nat_gateway, address,
+    # snapshots_of_a_region, file_system, account, or database_class for a reservation
     kind: str
     region: str | None = None
     id: str | None = None
@@ -523,6 +556,8 @@ class _Finder:
         self.prices = prices
         self.found: list[Suggestion] = []
         self.skipped: list[Skipped] = []
+        self.usage = read_usage(inventory)
+        self.hours_given: dict[tuple[str, str, str], Decimal] = defaultdict(Decimal)
         self.remaining: list[tuple[AwsServer, ComputeCost, _Remaining]] = []
         self._types: dict[tuple[object, ...], list[_Type]] = {}
         # The lowest price on demand as a share of the list price, by operating system.
@@ -1096,6 +1131,200 @@ class _Finder:
                 upfront=due,
             )
 
+    # -- What the bill has only by Region -----------------------------------
+
+    def paid(self, region: str, service: str, name: str, item: str) -> _Paid | None:
+        """The price of a unit, after the customer's discount. None without a list price.
+
+        The bill has one sum for all kinds of an item. The discount is worked out as if all of it
+        was the dearest kind, so with several kinds it comes out too large and the saving too
+        small, never the other way round."""
+        prices = self.prices.get(region)
+        listed = prices.unit_price(BILLED_ITEMS[service, name][0], item) if prices else None
+        if prices is None or listed is None:
+            return None
+        at_list = listed.cost(ONE)
+        found = self.usage.get((region, service, name))
+        if found is None or found.quantity <= 0:
+            return _Paid(at_list, ZERO, ZERO)
+        if found.amount <= 0:
+            return _Paid(ZERO, found.quantity, ZERO)
+        high = dearest(prices, found)
+        whole = high.cost(found.quantity) if high else ZERO
+        if not whole or not fits(found.amount / whole):
+            return _Paid(at_list, ZERO, ZERO, expected=False)
+        return _Paid(at_list * min(found.amount / whole, ONE), found.quantity, found.amount)
+
+    def by_the_hour(
+        self,
+        kind: Kind,
+        resource: Resource,
+        change: tuple[str, str],
+        billed: tuple[str, str, str],
+        confidence: Confidence,
+        *,
+        all_month: bool = True,
+        option: bool = False,
+        notes: tuple[SuggestionNote, ...] = (),
+    ) -> None:
+        """Something to delete that costs the same in every hour. `billed` is the service, usage
+        type and item. The hours of the bill are given out once, so that the savings of one usage
+        type are never more than its cost. What gets none is an option at list price."""
+        paid = self.paid(resource.region or "", *billed)
+        if paid is None:
+            self.skip(resource, SkipReason.NO_PRICE)
+            return
+        key = (resource.region or "", *billed[:2])
+        month = self.costs.month_hours
+        left = paid.quantity - self.hours_given[key]
+        cost = paid.rate * month
+        in_bill = all_month and left >= month * NEARLY
+        if in_bill:
+            self.hours_given[key] += min(left, month)
+            cost = paid.rate * min(left, month)
+        found = _suggest(kind, resource, change, cost, cost, confidence, in_total=not option,
+                         notes=notes)  # fmt: skip
+        why = SuggestionNote.LIST_PRICE if paid.expected else SuggestionNote.OTHER_PRICE
+        self.found += found if in_bill else [_option(one, why) for one in found]
+
+    def idle(self, resource: Resource, one: LoadBalancer | NatGateway, hours: int) -> bool:
+        """No traffic in two weeks, by at least `hours` hours of data."""
+        age = self.inventory.collected_at - one.created_at
+        if one.traffic is None or age < timedelta(days=MIN_IDLE_DAYS) or one.traffic.hours < hours:
+            # Traffic in few hours is still traffic.
+            if one.traffic is None or not one.traffic.bytes:
+                self.skip(resource, SkipReason.TRAFFIC_HISTORY)
+            return False
+        return not one.traffic.bytes
+
+    def load_balancers(self) -> None:
+        for one in self.inventory.load_balancers:
+            resource = Resource("load_balancer", one.region, one.name)
+            # Without traffic there is no data at all, so no hours are asked for.
+            if one.state != "active" or not self.idle(resource, one, 0):
+                continue
+            # AWS only estimates the traffic of this kind.
+            classic = one.type == "classic"
+            notes = [SuggestionNote.ADDRESSES_TOO] if one.internet_facing else []
+            notes += [SuggestionNote.TRAFFIC_ESTIMATED] if classic else []
+            self.by_the_hour(
+                Kind.IDLE_BALANCER,
+                resource,
+                (one.type, "deleted"),
+                (LOAD_BALANCING, "LoadBalancerUsage", f"{one.type}_hour"),
+                Confidence.LOW if classic else Confidence.MEDIUM,
+                all_month=billed_share(one, self.inventory.cost) >= NEARLY,
+                option=classic,
+                notes=tuple(notes),
+            )
+
+    def nat_gateways(self) -> None:
+        for one in self.inventory.nat_gateways:
+            resource = Resource("nat_gateway", one.region, one.id)
+            if one.state != "available" or not self.idle(resource, one, MIN_HISTORY_HOURS):
+                continue
+            self.by_the_hour(
+                Kind.IDLE_NAT,
+                resource,
+                ("public" if one.public else "private", "deleted"),
+                ("EC2 - Other", "NatGateway-Hours", "hour"),
+                Confidence.MEDIUM,
+                all_month=billed_share(one, self.inventory.cost) >= NEARLY,
+                notes=(SuggestionNote.ADDRESSES_TOO,) if one.public else (),
+            )
+
+    def addresses(self) -> None:
+        stopped = {(s.region, s.id) for s in self.inventory.servers if s.state == "stopped"}
+        billed = ("Amazon Virtual Private Cloud", "PublicIPv4:IdleAddress", "idle_hour")
+        rows = self.inventory.addresses
+        for one in rows:
+            if not one.attached:
+                resource = Resource("address", one.region, one.id)
+                change = ("attached to nothing", "released")
+                self.by_the_hour(Kind.FREE_ADDRESS, resource, change, billed, Confidence.HIGH)
+        for one in rows:
+            if one.server and (one.region, one.server) in stopped:
+                self.by_the_hour(
+                    Kind.STOPPED_ADDRESS,
+                    Resource("address", one.region, one.id),
+                    (f"on the stopped server {one.server}", "released"),
+                    billed,
+                    Confidence.LOW,
+                    option=True,
+                )
+
+    def snapshots(self) -> None:
+        """The list has the size of a disk and not of a snapshot, so the saving is a limit."""
+        for one in self.inventory.snapshots:
+            if not one.unused_count:
+                continue
+            resource = Resource("snapshots_of_a_region", one.region)
+            other = ("EC2 - Other", "EBS:SnapshotUsage", "snapshot_gb_month")
+            paid = self.paid(one.region, *other)
+            archive = self.usage.get((one.region, "EC2 - Other", "EBS:SnapshotArchiveStorage"))
+            if paid is None or not paid.amount:
+                self.skip(resource, SkipReason.NO_COST)
+                continue
+            today = paid.amount + (max(archive.amount, ZERO) if archive else ZERO)
+            names = ", ".join(s.id for s in one.unused[:3])
+            self.found += _suggest(
+                Kind.OLD_SNAPSHOTS,
+                resource,
+                (
+                    f"{one.unused_count:,} of {one.count:,}, oldest: {names}",
+                    "deleted after a check",
+                ),
+                today,
+                min(paid.rate * one.unused_disk_gib, today),
+                Confidence.LOW,
+                in_total=False,
+                notes=(SuggestionNote.AT_MOST,),
+            )
+
+    def file_systems(self) -> None:
+        """All of it in the colder class is the most that this can save."""
+        for one in self.inventory.file_systems:
+            colder = one.infrequent_bytes or one.archive_bytes
+            if colder or one.standard_bytes < MIN_BUCKET_BYTES:
+                continue
+            resource = Resource("file_system", one.region, one.id)
+            zone = one.one_zone
+            usage = "TimedStorage-Z-ByteHrs" if zone else "TimedStorage-ByteHrs"
+            item = "one_zone_gb_month" if zone else "standard_gb_month"
+            paid = self.paid(one.region, "Amazon Elastic File System", usage, item)
+            if zone:
+                cold = "one_zone_ia_gb_month"
+            else:
+                elastic = one.throughput_mode == "elastic"
+                cold = "ia_elastic_gb_month" if elastic else "ia_gb_month"
+            prices = self.prices.get(one.region)
+            now, then = (
+                prices.unit_price("file_system", name) if prices else None for name in (item, cold)
+            )
+            if paid is None or not paid.amount or now is None or then is None:
+                self.skip(resource, SkipReason.NO_COST)
+                continue
+            today = min(paid.rate * one.standard_bytes / _GIB, paid.amount)
+            self.found += _suggest(
+                Kind.COLD_FILES,
+                resource,
+                ("Standard", "Infrequent Access"),
+                today,
+                today * (1 - then.cost(ONE) / now.cost(ONE)),
+                Confidence.LOW,
+                in_total=False,
+                notes=(SuggestionNote.AT_MOST,),
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class _Paid:
+    rate: Decimal
+    # Of the whole usage type. Zero when the bill does not have it.
+    quantity: Decimal
+    amount: Decimal
+    expected: bool = True  # False when the bill does not fit the list price
+
 
 def _replaced(
     always: list[_PlanUse],
@@ -1145,6 +1374,11 @@ def find_savings(
     finder.databases()
     finder.disks()
     finder.buckets()
+    finder.load_balancers()
+    finder.nat_gateways()
+    finder.addresses()
+    finder.snapshots()
+    finder.file_systems()
     no_plan: NoPlan | None = NoPlan.COMMITMENTS_UNREAD
     if Limit.COMMITMENTS_UNREAD not in costs.limits:
         # Nobody should buy a second plan while the first is not used up.

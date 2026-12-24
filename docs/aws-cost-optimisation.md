@@ -42,7 +42,7 @@ not be shown (`CLAUDE.md`, rule 13).
   price, have the note `LIST_PRICE`, and are options outside the total, because today's total does not have that cost.
 - No share is above its list price, because a dearer engine or operating system that is gone may be in the same line.
 - What is left is **unmatched**, with a reason: another service, an unknown usage type, a commitment fee, no resource
-  (deleted, stopped or restarted), or cannot be split. Resources and unmatched parts add up to the bill exactly.
+  (deleted, stopped or restarted), or cannot be split. Data transfer is shown by where it went. Resources and unmatched parts add up to the bill exactly.
 
 **Without a bill:** list prices, 730 hours a month, marked as estimated. Every confidence is one level lower.
 Servers and databases cost the part of the month that they run, and only those that run all the time get a commitment.
@@ -72,6 +72,12 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
 | Graviton | No, instead of the main suggestion | Low |
 | Disks of a stopped server | No: we do not know why it is stopped | Low |
 | S3 Standard to Standard-IA | No: we do not know how often it is read | Low |
+| Load balancer or NAT gateway with no traffic in 14 days | Yes | Medium |
+| The same for a classic load balancer | No: AWS only estimates its traffic | Low |
+| Elastic IP address attached to nothing | Yes | High |
+| Elastic IP address of a stopped server | No: we do not know why it is stopped | Low |
+| Snapshots over 90 days old whose disk is gone | No: the file has the size of the disk, not of the snapshot | Low |
+| EFS Standard to Infrequent Access | No: we do not know how often it is read | Low |
 
 - The saving is **what the customer pays, times the ratio of two list prices**, so their discount stays in.
 - A discount is known for a whole line only. Where it may belong to one way of paying, or to one engine, all of it is
@@ -90,6 +96,21 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
   `docs/aws-assessment-api.md` has their meaning, and what is true for every suggestion of a kind. `upfront` is the
   amount due at the start of a reservation.
 - Servers and databases that are not judged are listed in `skipped` with a reason.
+
+**Load balancers, NAT gateways, addresses, snapshots and EFS** (`core/aws_usage.py`)
+
+- The bill has them by usage type, not by resource. The price of a unit is the list price less the
+  customer's discount. The discount is worked out as if all usage was the dearest kind, so with several kinds of load balancer the
+  saving is too low rather than too high. If the bill is not between 0.2 and 1.25 of the list price, the usage is not what we take it for, or is in another unit.
+  Then the saving is an option at list price (`OTHER_PRICE`). What was free in the bill gets no suggestion.
+- The hours of a usage type are given out once. So all savings of a type together are never more than its cost. What gets no full
+  month is an option at list price (`LIST_PRICE`). Without a bill, all of these are options, and snapshots and EFS get no figure.
+- No traffic means zero bytes, on something at least 14 days old. A NAT gateway also needs 168 hours with data. A load balancer
+  without traffic has no data at all, so there it is not asked for.
+- Only the hourly price is saved. That public addresses are freed too is a note (`ADDRESSES_TOO`).
+- For snapshots the figure is a limit (`AT_MOST`): the size of the disks times the price, at most what all snapshots of the Region
+  cost. For EFS it is as if all of it moves.
+- Their cost stays in the unmatched part (`ONLY_UNUSED`), because the bill does not say which of them costs what.
 
 **Commitments**
 
@@ -181,6 +202,8 @@ When nobody can tell, the cost is for a full month, and changes are options (`HO
 | `COMMITMENT_SHARE` | 80 % | A commitment cannot be undone. This leaves room for the options and later changes. For databases, one in five is left out, rounded down |
 | `MIN_GENERATION` | 5 | AWS still calls `m4` and `t2` current, so its flag is not enough. Both must agree |
 | `MIN_BUCKET_BYTES`, `MIN_OBJECT_BYTES` | 100 GiB, 128 KiB | Standard-IA bills at least 128 KiB for each object |
+| `MIN_IDLE_DAYS` | 14 | As long as the traffic figures of the file |
+| `MIN_PAID_TO_LIST`, `MAX_PAID_TO_LIST` | 0.2 and 1.25 | As for the move (`docs/aws-move.md`) |
 | `MIN_BILLED_SHARE` | 80 % | For the part of the month a disk or database existed, and for the GB-months of a disk type. Down to it, the cost is at most about a fifth too low |
 | `NEARLY` | 98 % | Differences below 2 % between two sources are rounding |
 
@@ -194,9 +217,11 @@ held down, so its use says too little.
 - A new type can be from another processor maker (`m5` to `m6a`). Network and disk speed limits are not compared.
 - Suggestions do not check Auto Scaling groups, or which database class an engine version supports. The contract says
   so for databases.
+- The Cost Explorer names and units of load balancers, NAT gateways, addresses, snapshots and EFS are not confirmed on a real bill. A
+  wrong name loses advice and never invents a cost.
 - An unattached volume's saving does not take off the cost of a snapshot kept first.
 - Not included: Reserved Instances for servers, Database Savings Plans, Aurora Serverless, RDS storage advice, extra IOPS of RDS `gp3`, backups,
-  snapshots and S3 requests. Their cost is in the unmatched part.
+  and S3 requests. Their cost is in the unmatched part.
 - A plan that also pays for Lambda, Fargate or other accounts looks partly unused here, so the savings shown are too low.
 - A server in a Local Zone is not told apart from one in the Region.
 

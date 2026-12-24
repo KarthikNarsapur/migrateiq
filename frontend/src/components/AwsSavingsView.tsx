@@ -177,7 +177,7 @@ function NotAnalysed({
           <>
             <p>
               <strong>{usd(unmatched.total, "Not known")}</strong> of your bill belongs to no server, disk, database or
-              bucket in the file. It is in your cost today, and we suggest nothing for it.
+              bucket in the file. It is in your cost today. We have only a few suggestions for it, such as things that seem unused.
             </p>
             <StackTable
               label="Cost that we did not analyse"
@@ -206,7 +206,7 @@ function NotAnalysed({
         {skipped.length === 0 && (unmatched === null || unmatched.count === 0) && (
           <p>
             {complete && regionsNotPriced.length === 0
-              ? "Nothing: every server, disk, database and bucket was analysed."
+              ? "Nothing: everything in the file was analysed."
               : "Nothing to list."}
           </p>
         )}
