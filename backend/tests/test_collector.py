@@ -297,6 +297,8 @@ NETWORK: dict[str, Stub] = {
                 snapshot(3, Description="Created by CreateImage(i-1) for ami-1 SECRET"),
                 snapshot(4, Description="[Copied snap-1 from eu-west-1] SECRET"),
                 snapshot(5, VolumeId="vol-ffffffff"),
+                snapshot(1),  # again, as pages can overlap
+                snapshot(8, Description="This snapshot is created by the AWS Backup service."),
                 snapshot(6, State="pending"),
                 snapshot(7, StartTime=NOW - timedelta(days=89)),
             ]
@@ -808,7 +810,7 @@ def test_network_and_file_services_are_read(estate: SimpleNamespace) -> None:
         (True, "i-0123456789abcdef0"),
     ]  # and not the customer's own address
     here, there = data["snapshots"]
-    assert (here["count"], here["unused_count"], here["unused_disk_gib"]) == (7, 2, 200)
+    assert (here["count"], here["unused_count"], here["unused_disk_gib"]) == (8, 2, 200)
     unused = [(one["id"][-1], one["full_bytes"], one["archived"]) for one in here["unused"]]
     assert unused == [("1", None, False), ("2", 1024, True)]  # the oldest first
     assert (there["count"], there["unused"]) == (0, [])
@@ -1077,10 +1079,12 @@ def test_nothing_secret_reaches_the_file_or_the_screen(estate: SimpleNamespace, 
         (f"a_{OTHER_ACCOUNT}_b", "a_ACCOUNT_b"),
         (f"a{OTHER_ACCOUNT}b", f"a{OTHER_ACCOUNT}b"),  # part of a longer name, such as a hash
         ("1" * 13, "1" * 13),
+        (f"fs-{ACCOUNT}", "fs-ACCOUNT"),  # looks like an AWS ID, but has no such length
+        ("fs-0123456789abcdef0", "fs-0123456789abcdef0"),
         ("12345\u200b6789012", "ACCOUNT"),
         ("vol-0123456789abcdef0", "vol-0123456789abcdef0"),
         ("i-12345678901234567", "i-12345678901234567"),
-        (f"i-{ACCOUNT}ab", f"i-{ACCOUNT}ab"),
+        (f"i-{ACCOUNT}abcde", f"i-{ACCOUNT}abcde"),
         ("a\tb\x00c\u202ed\u2028e\ud800f", "abcdef"),
         ("\ue000\u0378", "\ue000\u0378"),  # private use and unassigned characters stay
     ],

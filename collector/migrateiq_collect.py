@@ -236,7 +236,7 @@ def visible(text):
 
 # Numbers written as text. A usage of 123456789012 is not an account ID.
 NUMBER_FIELDS = {"amortized", "net_amortized", "usage", "amount", "hourly_commitment"}
-RESOURCE_ID = re.compile(r"(i|vol|snap|nat|eipalloc|fs)-[0-9a-f]{8,17}")
+RESOURCE_ID = re.compile(r"(i|vol|snap|nat|eipalloc|fs)-([0-9a-f]{8}|[0-9a-f]{17})")
 ACCOUNT_NUMBER = re.compile(r"(?<![0-9A-Za-z])[0-9]{12}(?![0-9A-Za-z])")
 
 
@@ -634,13 +634,21 @@ def read_addresses(aws, region):
             "server": one.get("InstanceId") or None,
         }
         for one in aws.call("ec2", "DescribeAddresses", region)["Addresses"]
-        # Others are the customer's own, which cost nothing.
+        # In another pool they can be the customer's own, which cost nothing.
         if one.get("AllocationId") and one.get("PublicIpv4Pool", "amazon") == "amazon"
     ]
 
 
-# A copy has a made-up disk ID. A snapshot of a machine image is needed as long as the image.
-NOT_UNUSED = ("[Copied ", "Copied for ", "Created by CreateImage")
+# A copy has a made-up disk ID. A snapshot of a machine image is needed as long as the image, and
+# AWS Backup deletes its own.
+NOT_UNUSED = (
+    "[Copied ",
+    "Copied for ",
+    "Created by CreateImage",
+    "Created by AWS-VMImport",
+    "Auto-created snapshot for AMI",
+    "This snapshot is created by the AWS Backup service",
+)
 
 
 def read_snapshots(aws, region, disks, now):
@@ -649,11 +657,13 @@ def read_snapshots(aws, region, disks, now):
         raise RuntimeError("cannot tell which disks are gone")
     known = {one["id"] for one in disks}
     before = now - timedelta(days=UNUSED_SNAPSHOT_DAYS)
-    count = 0
+    seen = set()
     unused = []
     for page in aws.pages("ec2", "DescribeSnapshots", region, OwnerIds=["self"], MaxResults=1000):
         for one in page["Snapshots"]:
-            count += 1
+            if one["SnapshotId"] in seen:
+                continue
+            seen.add(one["SnapshotId"])
             disk = one.get("VolumeId") or "vol-ffffffff"
             if (
                 one["State"] == "completed"
@@ -676,7 +686,7 @@ def read_snapshots(aws, region, disks, now):
     return [
         {
             "region": region,
-            "count": count,
+            "count": len(seen),
             "unused_count": len(unused),
             "unused_disk_gib": sum(one["disk_gib"] for one in unused),
             "unused": unused[:MAX_UNUSED_SNAPSHOTS],

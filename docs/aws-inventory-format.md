@@ -127,8 +127,8 @@ whose metrics AWS keeps for each zone). Deleted and failed ones are not listed.
 
 ## `addresses[]` (Elastic IP addresses)
 
-`id` (`eipalloc-...`), `region`, `attached` (true or false), `server` (server id or null). **The address itself is never in the file.** Addresses that
-the customer brought to AWS cost nothing and are not listed. Public addresses that are not Elastic IPs are in the cost only.
+`id` (`eipalloc-...`), `region`, `attached` (true or false), `server` (server id or null). **The address itself is never in the file.** Only addresses
+from Amazon's own pool are listed: those in another pool can be the customer's own, which cost nothing. Public addresses that are not Elastic IPs are in the cost only.
 
 ## `snapshots[]`
 
@@ -143,7 +143,7 @@ One entry for each Region that was read, because daily backups can make tens of 
 | `unused` | The 200 oldest of them: `id` (`snap-...`), `disk_gib`, `full_bytes` (integer or null), `archived` (true or false), `started_at` (time) |
 
 A snapshot looks unused when it is complete, older than 90 days, and its disk no longer exists. Left out are copies, whose disk ID AWS makes
-up, and snapshots that AWS made for a machine image. Both are known from the description, which is not kept. One that somebody made into an
+up, snapshots that AWS made for a machine image, and those of AWS Backup, which deletes its own. These are known from the description, which is not kept. One that somebody made into an
 image by hand is not recognised, so advice has to say "check first". `full_bytes` is everything in the snapshot, which can be shared
 with others; an older boto3 does not give it. When the disks of a Region could not be read, neither are its snapshots.
 
@@ -232,7 +232,8 @@ usage type. AWS can restate a month between two requests, so the reader only add
 
 ## Privacy
 
-No account IDs, ARNs, IP addresses, user names, environment variables, user data or tags other than `Name`.
+Names are written as the customer typed them, apart from account IDs, so one can hold an IP address. Otherwise:
+no account IDs, ARNs, IP addresses, user names, environment variables, user data or tags other than `Name`.
 The collector replaces its own account ID, and any other 12-digit number that stands alone, with `ACCOUNT` in
 every text field, never in number or decimal fields. Two bucket names can become equal that way, so the reader does
 not require unique bucket names. The reader does not trust the redaction: it does the same again.

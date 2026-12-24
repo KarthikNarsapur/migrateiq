@@ -80,6 +80,9 @@ already). They are refreshed for all 35 Regions, which also moves the refresh du
 
 ## Not checked yet
 
+- For a classic load balancer the traffic figure is an estimate by AWS. Step 3 gives it low confidence and keeps it out of the total.
+- The texts by which snapshots of machine images and of AWS Backup are recognised come from experience, not from a contract of AWS. The
+  advice says "check first", and no amount is in the total.
 - The names of these costs in Cost Explorer have not been compared with a bill that has all six services. An unknown name shows as
   "not analysed", so a wrong name can lose advice but not invent a cost.
 - Nothing here has run against a real account other than the owner's first inventory file.

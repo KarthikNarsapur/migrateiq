@@ -37,7 +37,7 @@ If something cannot be read, the script says so, marks it in the file, and conti
 - It changes nothing, and sends nothing anywhere. It can only make the calls in `ALLOWED_CALLS`, at the top of the
   script. A test checks that there is no other way to call AWS or the network.
 - It does not write passwords, user data, environment variables, IP addresses, file contents, or tags other than
-  `Name`. Account IDs are replaced with `ACCOUNT`.
+  `Name`. Names are written as you typed them. Account IDs are replaced with `ACCOUNT`.
 - Of an Elastic IP it writes the AWS ID and whether it is used, never the address. Of snapshots it writes how many there are, and
   details only of old ones whose disk is gone.
 - It does not list DocumentDB and Neptune. They appear in the costs only.
