@@ -1,7 +1,7 @@
 # Stage 5, wave 2: load balancers, NAT gateways, addresses, snapshots, EFS and data transfer
 
-Status: **the owner approved the six services and the five new read permissions on 2026-12-24. The design below
-waits for the owner's answer.** Phase-1 plan: `phase-1-plan.md`.
+Status: **approved by the owner on 2026-12-24: the six services, the five new read permissions and the design
+below.** Phase-1 plan: `phase-1-plan.md`.
 
 ## What the customer gets
 
