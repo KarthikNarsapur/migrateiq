@@ -56,6 +56,7 @@ def aws_account_document(assessment_id: str, inventory: AwsInventory) -> dict[st
                 "databases": summary.databases,
                 "buckets": summary.buckets,
                 "commitments": summary.commitments,
+                **(summary.network or {}),
             },
             "cost": {
                 "status": inventory.cost.status,

@@ -54,7 +54,7 @@ const PERMISSIONS = {
 
 describe("the role", () => {
   it("allows 13 read calls, sorted and without a wildcard", () => {
-    expect(READ_ACTIONS).toHaveLength(13);
+    expect(READ_ACTIONS).toHaveLength(18);
     expect(READ_ACTIONS).toEqual([...new Set(READ_ACTIONS)].sort());
     for (const action of READ_ACTIONS) expect(action).toMatch(/^[a-z0-9]+:(Describe|Get|List)[A-Za-z]+$/);
   });

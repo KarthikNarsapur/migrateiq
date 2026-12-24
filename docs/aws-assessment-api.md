@@ -56,7 +56,8 @@ instead.** Sums are made on exact values and rounded once.
     "collected_at": "2026-12-22T10:00:00Z",
     "complete": false,
     "unread": [{"region": "eu-north-1", "parts": ["databases"]}],
-    "counts": {"servers": 1, "disks": 2, "databases": 0, "buckets": 3, "commitments": 0},
+    "counts": {"servers": 1, "disks": 2, "databases": 0, "buckets": 3, "commitments": 0,
+               "load_balancers": 1, "nat_gateways": 1, "addresses": 2, "snapshots": 40, "file_systems": 0},
     "cost": {
       "status": "available",
       "month": "2026-11",
@@ -87,6 +88,7 @@ instead.** Sums are made on exact values and rounded once.
   null, or an empty list.
 - `by_service` and `by_region` are sorted by amount, largest first, at most 50 rows. Any others are added up in a
   last row named `Other`.
+- `counts` has the five from `load_balancers` on only for an inventory file of version 3 or later. Missing means not known.
 - `servers` holds at most 500, sorted by Region, then name, then id. `counts.servers` is the full number.
   CPU fields are null when there is no data.
 - `kind` is absent for a server list assessment, whose body does not change.

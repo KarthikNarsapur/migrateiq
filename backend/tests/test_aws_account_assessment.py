@@ -442,6 +442,11 @@ class TestResult:
                     "databases": 1,
                     "buckets": 1,
                     "commitments": 1,
+                    "load_balancers": 1,
+                    "nat_gateways": 1,
+                    "addresses": 1,
+                    "snapshots": 9,
+                    "file_systems": 1,
                 },
                 "cost": {
                     "status": "available",
@@ -809,7 +814,7 @@ class TestWorker:
             (b"SECRET-CONTENT", "file:malformed_json"),
             (b"{}", "file:not_an_inventory"),
             (encode(valid() | {"SECRET-CONTENT": 1}), "file:unknown_field"),
-            (encode(valid() | {"version": 3}), "file:unsupported_version"),
+            (encode(valid() | {"version": 4}), "file:unsupported_version"),
         ],
     )
     def test_a_bad_file_is_invalid_with_the_code_only(

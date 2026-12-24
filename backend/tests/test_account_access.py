@@ -137,7 +137,12 @@ class TestTheListOfCalls:
         assert spec and spec.loader
         collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(collector)
-        other_names = {"s3:ListBuckets": "s3:ListAllMyBuckets"}
+        other_names = {
+            "s3:ListBuckets": "s3:ListAllMyBuckets",
+            "elb:DescribeLoadBalancers": "elasticloadbalancing:DescribeLoadBalancers",
+            "elbv2:DescribeLoadBalancers": "elasticloadbalancing:DescribeLoadBalancers",
+            "efs:DescribeFileSystems": "elasticfilesystem:DescribeFileSystems",
+        }
         calls = {f"{service}:{name}" for service, name in collector.ALLOWED_CALLS}
         needed = {other_names.get(call, call) for call in calls - {"sts:GetCallerIdentity"}}
         assert needed == set(READ_ACTIONS)

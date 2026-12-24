@@ -7,7 +7,7 @@ import json
 import random
 import time
 import tracemalloc
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -128,11 +128,77 @@ def payment(**changes: Any) -> dict[str, Any]:
     } | changes
 
 
+def network() -> dict[str, Any]:
+    """The lists that came with version 3."""
+    created = {"region": "ap-south-1", "created_at": "2025-03-01T08:30:00Z"}
+    return {
+        "load_balancers": [
+            {
+                "name": "web",
+                "type": "application",
+                "internet_facing": True,
+                "state": "active",
+                "traffic": {"hours": 336, "bytes": 5_000_000},
+                **created,
+            }
+        ],
+        "nat_gateways": [
+            {
+                "id": "nat-0ccccccccccccccc1",
+                "public": True,
+                "regional": False,
+                "state": "available",
+                "traffic": None,
+                **created,
+            }
+        ],
+        "addresses": [
+            {
+                "id": "eipalloc-0ddddddddddddddd1",
+                "region": "ap-south-1",
+                "attached": True,
+                "server": SERVER_A,
+            }
+        ],
+        "snapshots": [
+            {
+                "region": "ap-south-1",
+                "count": 9,
+                "unused_count": 1,
+                "unused_disk_gib": 100,
+                "unused": [
+                    {
+                        "id": "snap-0eeeeeeeeeeeeeee1",
+                        "disk_gib": 100,
+                        "full_bytes": None,
+                        "archived": False,
+                        "started_at": "2025-03-01T08:30:00Z",
+                    }
+                ],
+            }
+        ],
+        "file_systems": [
+            {
+                "id": "fs-0fffffffffffffff1",
+                "name": "shared",
+                "one_zone": False,
+                "standard_bytes": 1000,
+                "infrequent_bytes": 0,
+                "archive_bytes": 0,
+                "throughput_mode": "elastic",
+                "provisioned_mibps": None,
+                **created,
+            }
+        ],
+    }
+
+
 def valid() -> dict[str, Any]:
     return {
         "format": "migrateiq-aws-inventory",
-        "version": 2,
-        "collector_version": "1.1.0",
+        "version": 3,
+        **network(),
+        "collector_version": "1.2.0",
         "label": "Shop production",
         "collected_at": "2026-12-22T10:00:00Z",
         "regions": [
@@ -267,19 +333,101 @@ def test_legitimate_values_are_accepted(path: tuple[Any, ...], value: Any) -> No
     accept(changed(*path, to=value))
 
 
+def version_2() -> dict[str, Any]:
+    document = valid() | {"version": 2}
+    for name in network():
+        del document[name]
+    return document
+
+
 def version_1() -> dict[str, Any]:
-    document = valid() | {"version": 1}
+    document = version_2() | {"version": 1}
     del document["disks"][0]["created_at"], document["databases"][0]["created_at"]
     return document
 
 
 def test_a_file_of_version_1_has_no_creation_dates_and_is_still_read() -> None:
-    old, new = accept(version_1()), accept(valid())
+    old, new = accept(version_1()), accept(version_2())
     assert (old.disks[0].created_at, old.databases[0].created_at) == (None, None)
     assert old.servers == new.servers and old.cost == new.cost
-    unknown = valid()
+    unknown = version_2()
     unknown["disks"][0]["created_at"] = unknown["databases"][0]["created_at"] = None
-    assert accept(unknown) == old
+    assert replace(accept(unknown), version=1) == old
+
+
+def test_a_file_of_version_2_says_nothing_about_the_newer_services() -> None:
+    old, new = accept(version_2()), accept(valid())
+    assert (old.has_network, new.has_network) == (False, True)
+    assert old.load_balancers == old.snapshots == ()
+    assert old.servers == new.servers and old.cost == new.cost
+    assert summarise(old).network is None  # which is not the same as none
+    counts = {"load_balancers": 1, "nat_gateways": 1, "addresses": 1, "snapshots": 9}
+    assert summarise(new).network == counts | {"file_systems": 1}
+
+
+@pytest.mark.parametrize("name", list(network()))
+def test_the_newer_lists_are_in_version_3_only(name: str) -> None:
+    new = valid()
+    del new[name]
+    assert refuse(encode(new)).code == "missing_field"
+    assert refuse(encode(version_2() | {name: []})).code == "unknown_field"
+
+
+@pytest.mark.parametrize("part", sorted(aws_inventory.MORE_PARTS))
+def test_the_newer_parts_are_in_version_3_only(part: str) -> None:
+    accept(changed("regions", 0, "unread", to=[part]))
+    old = version_2()
+    old["regions"][0]["unread"] = [part]
+    assert refuse(encode(old)).code == "invalid_value"
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("load_balancers", 0, "type"), "other"),
+        (("load_balancers", 0, "name"), ""),
+        (("load_balancers", 0, "name"), "x" * 65),
+        (("load_balancers", 0, "traffic", "hours"), 337),
+        (("load_balancers", 0, "traffic", "bytes"), -1),
+        (("load_balancers", 0, "traffic", "bytes"), 1.5),
+        (("load_balancers", 0, "created_at"), None),
+        (("nat_gateways", 0, "id"), "nat-1"),
+        (("nat_gateways", 0, "state"), "deleted"),
+        (("nat_gateways", 0, "public"), "yes"),
+        (("addresses", 0, "id"), "203.0.113.7"),
+        (("addresses", 0, "server"), "web"),
+        (("addresses", 0, "attached"), False),  # but on a server
+        (("snapshots", 0, "unused_count"), 2),  # but one is named
+        (("snapshots", 0, "count"), 0),
+        (("snapshots", 0, "unused_disk_gib"), 99),
+        (("snapshots", 0, "unused", 0, "disk_gib"), 0),
+        (("file_systems", 0, "id"), "fs-x"),
+        (("file_systems", 0, "throughput_mode"), "fast"),
+        (("file_systems", 0, "standard_bytes"), -1),
+        (("file_systems", 0, "provisioned_mibps"), -1),
+        (("file_systems", 0, "region"), "eu-west-1"),  # not in the list of Regions
+    ],
+)
+def test_wrong_values_in_the_newer_lists_are_refused(path: tuple[Any, ...], value: Any) -> None:
+    error = refuse(encode(changed(*path, to=value)))
+    assert error.where is not None and error.where.startswith(path[0])
+
+
+@pytest.mark.parametrize("name", list(network()))
+def test_the_newer_lists_have_no_repeats_and_no_other_fields(name: str) -> None:
+    twice = valid()
+    twice[name] = twice[name] * 2
+    refuse(encode(twice))
+    more = valid()
+    more[name][0]["ip"] = "203.0.113.7"
+    assert refuse(encode(more)).code == "unknown_field"
+
+
+def test_a_snapshot_is_named_once() -> None:
+    document = valid()
+    one = document["snapshots"][0]
+    one |= {"unused": one["unused"] * 2, "unused_count": 2, "unused_disk_gib": 200}
+    refuse(encode(document))
 
 
 @pytest.mark.parametrize("name", ["disks", "databases"])
@@ -375,10 +523,10 @@ def raw(old: str, new: str) -> bytes:
         (b"null", "not_an_inventory"),
         (b"{}", "not_an_inventory"),
         (raw('"format": "migrateiq-aws-inventory"', '"format": []'), "not_an_inventory"),
-        (raw('"version": 2', '"version": 3'), "unsupported_version"),
-        (raw('"version": 2', '"version": true'), "unsupported_version"),
-        (raw('"version": 2', '"version": 2.0'), "unsupported_version"),
-        (raw('"version": 2', '"version": 2, "version": 2'), "duplicate_field"),
+        (raw('"version": 3', '"version": 4'), "unsupported_version"),
+        (raw('"version": 3', '"version": true'), "unsupported_version"),
+        (raw('"version": 3', '"version": 3.0'), "unsupported_version"),
+        (raw('"version": 3', '"version": 3, "version": 3'), "duplicate_field"),
         (raw('"size_gib": 100', '"size_gib": 1, "size_gib": 1'), "duplicate_field"),
         (raw('"size_gib": 100', '"size_gib": NaN'), "invalid_number"),
         (raw('"size_gib": 100', '"size_gib": -Infinity'), "invalid_number"),

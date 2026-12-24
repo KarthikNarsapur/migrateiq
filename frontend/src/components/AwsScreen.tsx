@@ -270,7 +270,8 @@ export function AwsScreen({
             <Points
               items={[
                 "Servers, disks, databases, S3 buckets, Savings Plans and Reserved Instances: names, types and sizes",
-                "CPU and memory use of the last 14 days, where AWS has it",
+                "Load balancers, NAT gateways, Elastic IP addresses, snapshots and file systems (EFS): what they are and how large, never the IP address",
+                "CPU use, memory use and network traffic of the last 14 days, where AWS has them",
                 "Last month's cost, by service and Region",
               ]}
             />
