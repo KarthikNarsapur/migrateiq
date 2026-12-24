@@ -139,6 +139,10 @@ DOCUMENT: dict[str, Any] = {
             "TimedStorage-SIA-ByteHrs": flat("0.0125"),
         },
         "transfer": {},
+        "load_balancer": {},
+        "nat_gateway": {},
+        "public_address": {},
+        "file_system": {},
     },
 }
 
@@ -149,7 +153,7 @@ def price_file(
     """`m8i` is the price of m8i.xlarge."""
     types = {**document["ec2"], "m8i.xlarge": ec2("4 16 x86_64 yes", m8i)}
     now = datetime.now(UTC)
-    offers = ("AWSDataTransfer", "AmazonRDS", "AmazonS3", "AmazonS3GlacierDeepArchive")
+    offers = ("AWSDataTransfer", "AWSELB", "AmazonEFS", "AmazonRDS", "AmazonS3", "AmazonVPC")
     return parse_service_prices(
         seal(
             {
@@ -161,7 +165,9 @@ def price_file(
                 "region": region,
                 "currency": "USD",
                 "columns": {"ec2": list(EC2_COLUMNS), "databases": list(DATABASE_COLUMNS)},
-                "offer_versions": dict.fromkeys((*offers, "SavingsPlans"), "20261201000000"),
+                "offer_versions": dict.fromkeys(
+                    (*offers, "AmazonS3GlacierDeepArchive", "SavingsPlans"), "20261201000000"
+                ),
                 **document,
                 "ec2": types,
             }
