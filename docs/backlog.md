@@ -87,7 +87,9 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P1-6 | Stage 4, connecting an account directly: design in `aws-connect-design.md` | done, live. Security test without a sign-in passed (`ftr/evidence/security-2026-12-24.md`). **Open: the real run on a second account.** The owner postponed it on 2026-12-24 (no second account yet). The feature is not offered to customers before it passes | #94, #95, #96 |
 | P1-7 | Stage 5, wave 2: load balancers, NAT gateways, addresses, snapshots, EFS, data transfer. Design in `aws-wave-2-design.md` | done 2026-12-24 in three pull requests. Not yet compared with a real bill that has these services | - |
 | P1-9 | Stage 5, wave 3, and stage 6 (accuracy check with a real bill) | open, after Phase-2 has started: the owner's order of 2026-12-24 is wave 2, then Phase-2 | - |
-| P2-1 | Phase-2, Azure to AWS: decisions and design | next | - |
+| P2-1 | Phase-2, Azure to AWS: decisions and plan (`phase-2-plan.md`) | done, approved 2026-12-24 | - |
+| P2-2 | Azure stage 1: file format, strict reader, read-only script | being built | - |
+| P2-3 | A personal Azure account for the real test, with resources running before 31 December so that a cost month exists | with the owner | - |
 | P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
 
 Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). The plan for AWS to AWS is `docs/phase-1-plan.md` (approved 2026-12-22, stage 1 in progress). Azure and GCP come later and still need an inventory tool chosen.
