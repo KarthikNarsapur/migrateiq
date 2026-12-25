@@ -1,6 +1,7 @@
-/** The parts of a page that explains steps to do in AWS. */
+/** The parts of a page that explains steps to do in AWS or Azure. */
 
 import { Fragment, useState, type ReactNode } from "react";
+import { CheckIcon, ScanIcon } from "../landing/icons";
 
 export function Step({ number, title, children }: { readonly number: number; readonly title: string; readonly children: ReactNode }) {
   return (
@@ -18,6 +19,28 @@ export function Step({ number, title, children }: { readonly number: number; rea
     </li>
   );
 }
+
+export function Points({ items }: { readonly items: readonly ReactNode[] }) {
+  return (
+    <ul className="check-list">
+      {items.map((item, index) => (
+        <li key={index}>
+          <CheckIcon className="icon icon-sm" />
+          <span>{item}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** What happens to the file of a script. */
+export const ScanNote = () => (
+  <p className="scan-note">
+    <ScanIcon className="icon icon-sm" />
+    Your file is scanned for malware before it is read. The uploaded file is not kept: it is usually gone
+    within 2 days after the assessment has ended, and otherwise within about 9 days after the upload.
+  </p>
+);
 
 /** A command, or a block of text of several lines, to copy. It can be selected too, where the browser does not allow copying. */
 export function Command({

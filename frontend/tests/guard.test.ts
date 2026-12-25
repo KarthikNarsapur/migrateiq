@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  AWS_INVENTORY_TYPES,
+  SCRIPT_FILE_TYPES,
   CSV_TYPE,
   JSON_TYPE,
   MAX_CSV_BYTES,
@@ -67,7 +67,7 @@ describe("checkFile for the file of the AWS script", () => {
 
   it.each(["", "application/json", "text/plain"])("accepts .json reported as '%s'", async (type) => {
     const file = fakeFile("migrateiq-aws-inventory.JSON", MAX_JSON_BYTES, type, JSON_HEAD);
-    await expect(checkFile(file, AWS_INVENTORY_TYPES)).resolves.toEqual({
+    await expect(checkFile(file, SCRIPT_FILE_TYPES)).resolves.toEqual({
       ok: true,
       contentType: JSON_TYPE,
       fileName: "migrateiq-aws-inventory.JSON",
@@ -87,7 +87,7 @@ describe("checkFile for the file of the AWS script", () => {
     ["rv.xlsx", 100, XLSX_TYPE, ZIP, "unsupported_type"],
     ["=a.json", 100, JSON_TYPE, JSON_HEAD, "invalid_file_name"],
   ])("rejects %s (size %i, type %s)", async (name, size, type, head, reason) => {
-    await expect(checkFile(fakeFile(name, size, type, head), AWS_INVENTORY_TYPES)).resolves.toEqual({ ok: false, reason });
+    await expect(checkFile(fakeFile(name, size, type, head), SCRIPT_FILE_TYPES)).resolves.toEqual({ ok: false, reason });
   });
 
   it("is refused where a server list is expected", async () => {

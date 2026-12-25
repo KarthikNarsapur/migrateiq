@@ -11,20 +11,19 @@ import {
   useState,
   type Dispatch,
   type FormEvent,
-  type ReactNode,
   type SetStateAction,
 } from "react";
 import READ_ACTIONS from "../connect/readActions.json";
-import { AlertIcon, ArrowRightIcon, CheckIcon, DownloadIcon, ScanIcon } from "../landing/icons";
+import { AlertIcon, ArrowRightIcon, DownloadIcon } from "../landing/icons";
 import { AWS_GUARD_MESSAGES } from "../messages";
 import { RouteLink } from "../shell/RouteLink";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
-import { AWS_INVENTORY_TYPES, JSON_TYPE } from "../upload/guard";
+import { SCRIPT_FILE_TYPES, JSON_TYPE } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
 import { FileField } from "./FileField";
 import { MoveFields, NO_MOVE, readMove, type MoveDraft, type MoveProblem } from "./MoveFields";
 import { RunningPanel } from "./RunningPanel";
-import { Command, Step } from "./Steps";
+import { Command, Points, ScanNote, Step } from "./Steps";
 import { useUpload } from "./useUpload";
 
 /** Set by collector.plugin.ts: the address of the script on this site, and its SHA-256. */
@@ -33,19 +32,6 @@ declare const __COLLECTOR_SHA256__: string;
 
 const SCRIPT = "migrateiq_collect.py";
 const RESULT = "migrateiq-aws-inventory.json";
-
-function Points({ items }: { readonly items: readonly ReactNode[] }) {
-  return (
-    <ul className="check-list">
-      {items.map((item, index) => (
-        <li key={index}>
-          <CheckIcon className="icon icon-sm" />
-          <span>{item}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 /** What is filled in but not submitted. The App holds it, so it outlives a visit to another page. */
 export interface AwsDraft {
@@ -96,7 +82,7 @@ export function AwsScreen({
       setMoveProblem(input);
       return;
     }
-    const failure = await upload(file, AWS_INVENTORY_TYPES, "aws-to-aws", input);
+    const failure = await upload(file, SCRIPT_FILE_TYPES, "aws-to-aws", input);
     if (failure !== null) setProblem(AWS_GUARD_MESSAGES[failure]);
   }
 
@@ -281,12 +267,7 @@ export function AwsScreen({
               start-up scripts (user data). IP addresses and tags other than Name are not written to the
               file, and account IDs are replaced. DocumentDB and Neptune appear in the costs only.
             </p>
-            <p className="scan-note">
-              <ScanIcon className="icon icon-sm" />
-              Your file is scanned for malware before it is read. The uploaded file is not kept: it is
-              usually gone within 2 days after the assessment has ended, and otherwise within about 9 days
-              after the upload.
-            </p>
+            <ScanNote />
           </section>
           <section className="lp-card" aria-labelledby="explorer-heading">
             <h2 id="explorer-heading">Never opened Cost Explorer?</h2>

@@ -3,12 +3,10 @@
  * plain strings: the page has a neutral sentence for one it does not know (components/awsWords.ts).
  */
 
-import { check, count, isUtcTimestamp, list, money, oneOf, orNull, percent, record, SHORT_TEXT, text } from "./check";
+import { check, code, count, countOf, date, isUtcTimestamp, list, MAX_CODES, money, oneOf, orNull, percent, record, text, texts } from "./check";
 
 /** The rows of a long list. The `_count` beside it is the full number. */
 const MAX_ROWS = 500;
-const MAX_CODES = 50;
-const DATE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const HOURLY = /^[0-9]{1,15}(\.[0-9]{1,30})?$/;
 
 /** Money is a decimal string with two decimals. Null when it is not known, never zero instead. */
@@ -164,25 +162,7 @@ export interface AwsAdvice {
   readonly moveUnavailable: string | null;
 }
 
-const code = (value: unknown): string => text(value, SHORT_TEXT);
 const cost = (value: unknown): Money => orNull(value, money);
-
-function texts(value: unknown, max = MAX_CODES): string[] {
-  check(Array.isArray(value) && value.length <= max);
-  return value.map((one) => text(one));
-}
-
-function date(value: unknown): string {
-  check(typeof value === "string" && DATE.test(value) && isUtcTimestamp(`${value}T00:00:00Z`));
-  return value;
-}
-
-/** The number of all rows, of which `shown` are in the list. */
-function countOf(value: unknown, shown: readonly unknown[]): number {
-  const all = count(value);
-  check(all >= shown.length);
-  return all;
-}
 
 function suggestions(value: unknown): Suggestion[] {
   return list(value, MAX_ROWS, (one) => {

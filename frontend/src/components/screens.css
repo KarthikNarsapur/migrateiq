@@ -202,6 +202,18 @@
   font-weight: var(--mq-font-weight-medium);
 }
 
+/* The same label on an ordinary background. */
+.app-shell .preview-badge {
+  display: inline-block;
+  margin-right: var(--mq-space-2);
+  padding: 0.125rem var(--mq-space-3);
+  border: var(--mq-border-width) solid currentcolor;
+  border-radius: var(--mq-radius-pill);
+  color: var(--mq-color-link);
+  font-size: var(--mq-font-size-sm);
+  font-weight: var(--mq-font-weight-medium);
+}
+
 .planned-card {
   display: grid;
   justify-items: start;

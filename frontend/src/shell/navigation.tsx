@@ -63,9 +63,11 @@ export const NAV_OPTIONS: readonly NavOption[] = [
     label: "Azure to AWS",
     icon: <AzureToAwsIcon />,
     overview: { name: "azure-to-aws" },
-    plannedSource: "existing Azure",
-    entries: COMING_SOON,
-    routes: ["azure-to-aws"],
+    entries: [
+      { label: "New assessment", route: { name: "azure-to-aws" } },
+      { label: "History", route: { name: "azure-history" } },
+    ],
+    routes: ["azure-to-aws", "azure-history"],
   },
   {
     id: "gcp-to-aws",

@@ -7,7 +7,9 @@
  *   /aws-to-aws           collect and upload the inventory of an AWS account
  *   /aws-to-aws/history   the AWS account assessments of the last 7 days
  *   /aws-to-aws/connect   connect an AWS account (App.tsx shows the overview while that is off)
- *   /azure-to-aws, /gcp-to-aws   the options that are not available yet
+ *   /azure-to-aws         collect and upload the inventory of an Azure estate
+ *   /azure-to-aws/history the Azure assessments of the last 7 days
+ *   /gcp-to-aws           the option that is not available yet
  *   /assessments/<uuid>   one assessment
  *
  * Any other path shows the overview: nothing from the URL is used unless it matches exactly.
@@ -22,6 +24,7 @@ const UPLOAD_PATH = "/on-prem/new";
 const HISTORY_PATH = "/on-prem/history";
 const AWS_HISTORY_PATH = "/aws-to-aws/history";
 const AWS_CONNECT_PATH = "/aws-to-aws/connect";
+const AZURE_HISTORY_PATH = "/azure-to-aws/history";
 
 /** The other options. The route name is also the path. */
 const OPTIONS = ["aws-to-aws", "azure-to-aws", "gcp-to-aws"] as const;
@@ -33,6 +36,7 @@ export type Route =
   | { readonly name: "history" }
   | { readonly name: "aws-history" }
   | { readonly name: "aws-connect" }
+  | { readonly name: "azure-history" }
   | { readonly name: "assessment"; readonly assessmentId: string };
 
 export function parseRoute(pathname: string): Route {
@@ -43,6 +47,7 @@ export function parseRoute(pathname: string): Route {
   if (pathname === UPLOAD_PATH) return { name: "upload" };
   if (pathname === AWS_HISTORY_PATH) return { name: "aws-history" };
   if (pathname === AWS_CONNECT_PATH) return { name: "aws-connect" };
+  if (pathname === AZURE_HISTORY_PATH) return { name: "azure-history" };
   return { name: pathname === HISTORY_PATH ? "history" : "overview" };
 }
 
@@ -58,6 +63,8 @@ export function pathFor(route: Route): string {
       return AWS_HISTORY_PATH;
     case "aws-connect":
       return AWS_CONNECT_PATH;
+    case "azure-history":
+      return AZURE_HISTORY_PATH;
     case "assessment":
       return `/assessments/${route.assessmentId}`;
     default:

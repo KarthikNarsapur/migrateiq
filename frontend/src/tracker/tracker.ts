@@ -28,6 +28,7 @@ import {
   type History,
   type HistoryRow,
   type StartInput,
+  type UploadDetails,
 } from "../api/assessments";
 import { ApiError } from "../api/client";
 import { abortableSleep, FAST_INTERVAL_MS, isFinal, pollAssessment, type PollOutcome } from "../api/poller";
@@ -74,12 +75,12 @@ export interface TrackedAssessment {
   readonly state: AssessmentState | null;
   /** The final status, once known. */
   readonly final: Status | null;
-  /** Why the polling stopped (phase `failed`). */
+  /** Why the polling stopped (phase `failed`), or why an Azure estate needs a Region (phase `needs_cost`). */
   readonly error: unknown;
 }
 
-/** `needs_cost`: it was running, and the service put it back. */
-type NewsKind = "complete" | "incomplete" | "slow" | "unknown" | "needs_cost";
+/** `needs_cost`: it was running, and the service put it back. `needs_region`: the same for an Azure estate. */
+type NewsKind = "complete" | "incomplete" | "slow" | "unknown" | "needs_cost" | "needs_region";
 
 export type TrackerNotice =
   | {
@@ -129,6 +130,12 @@ interface Entry {
   /** The user was told that it is slow or could not be checked, and nothing was heard since. */
   told: boolean;
 }
+
+const OPTION_OF: Readonly<Record<HistoryRow["kind"], OptionId>> = {
+  servers: "on-prem-to-aws",
+  aws_account: "aws-to-aws",
+  azure_estate: "azure-to-aws",
+};
 
 /** An address does not say what its assessment is. The list says it, together with the file name. */
 export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !== null;
@@ -224,7 +231,8 @@ export class AssessmentTracker {
     entry.live = live;
     this.publish();
     onEntry(entry.view.key);
-    return this.upload(entry, live.signal, { fileName, size: file.size, contentType }, file, onTicket);
+    const details = { fileName, size: file.size, contentType, ...(option === "azure-to-aws" && { source: "azure" as const }) };
+    return this.upload(entry, live.signal, details, file, onTicket);
   }
 
   /** A connected account is being read: follow it like an upload that has arrived. */
@@ -247,7 +255,7 @@ export class AssessmentTracker {
   private async upload(
     entry: Entry,
     signal: AbortSignal,
-    details: { readonly fileName: string; readonly size: number; readonly contentType: UploadContentType },
+    details: UploadDetails,
     file: Blob,
     onTicket: () => void,
   ): Promise<string> {
@@ -420,7 +428,7 @@ export class AssessmentTracker {
     let resumed = 0;
     for (const row of rows) {
       const { assessmentId, fileName, status, connected } = row;
-      const option: OptionId = row.kind === "aws_account" ? "aws-to-aws" : "on-prem-to-aws";
+      const option = OPTION_OF[row.kind];
       this.listed.set(assessmentId, { option, fileName, connected });
       const known = this.find(assessmentId);
       if (known !== undefined && !kindKnown(known.view)) {
@@ -532,7 +540,7 @@ export class AssessmentTracker {
     // The poller stops right after this one: it asks for the cost and the Region.
     if (state.status === "PENDING" && entry.input === null) return;
     this.heard(entry);
-    if (state.status === "COMPLETED" && state.result?.kind === "aws_account") this.set(entry, { option: "aws-to-aws" });
+    if (state.status === "COMPLETED" && state.result?.kind !== undefined) this.set(entry, { option: OPTION_OF[state.result.kind] });
     const known = entry.view.state;
     const waiting = !isFinal(state);
     if (known?.status === state.status && waiting) return;
@@ -549,24 +557,36 @@ export class AssessmentTracker {
       if (wasRunning) this.tell(entry, state.status === "COMPLETED" ? "complete" : "incomplete");
     } else if (
       outcome.kind === "needs_cost" &&
-      (entry.view.connected || (wasRunning && entry.view.option === "aws-to-aws"))
+      (entry.view.connected || (wasRunning && entry.view.option !== "on-prem-to-aws"))
     ) {
       // A connected account has been read, or the service put a queued one back. The file is there, and the
-      // service keeps a move that it knows: start it.
-      entry.input ??= "aws_account";
+      // service keeps a move or a Region that it knows: start it.
+      entry.input ??= entry.view.option === "azure-to-aws" ? "azure_estate" : "aws_account";
       this.poll(entry);
     } else if (outcome.kind === "needs_cost") {
-      this.set(entry, { phase: "needs_cost", running: false, state: { status: "PENDING" } });
-      if (entry.view.tracked && entry.expiry === null) this.expireIn(entry, PENDING_MAX_AGE_MS);
-      if (wasRunning) this.tell(entry, "needs_cost");
+      this.askUser(entry, "needs_cost");
     } else {
       this.set(entry, { phase: "timed_out", running: false });
       this.tell(entry, "slow");
     }
   }
 
+  /** Only the user can say what it needs before it can go on. */
+  private askUser(entry: Entry, news: "needs_cost" | "needs_region", error: unknown = null): void {
+    const wasRunning = entry.view.running;
+    this.set(entry, { phase: "needs_cost", running: false, state: { status: "PENDING" }, error });
+    if (entry.view.tracked && entry.expiry === null) this.expireIn(entry, PENDING_MAX_AGE_MS);
+    if (wasRunning) this.tell(entry, news);
+  }
+
   private failed(entry: Entry, error: unknown): void {
     entry.live = null;
+    if (entry.view.option === "azure-to-aws" && entry.input !== null && error instanceof ApiError && error.status === 400) {
+      // The service has no Region for it, or does not offer that one any more.
+      entry.input = null;
+      this.askUser(entry, "needs_region", error);
+      return;
+    }
     const gone = error instanceof ApiError && (error.status === 404 || error.status === 410);
     if (gone && !this.shown(entry)) {
       this.remove(entry);
@@ -638,7 +658,7 @@ export class AssessmentTracker {
     entry.told = false;
     entry.owed = false;
     const refuted = (n: TrackerNotice): boolean =>
-      (n.kind === "unknown" || n.kind === "needs_cost") && n.assessmentId === entry.view.assessmentId;
+      (n.kind === "unknown" || n.kind === "needs_cost" || n.kind === "needs_region") && n.assessmentId === entry.view.assessmentId;
     if (!this.notices.some(refuted)) return;
     this.notices = this.notices.filter((n) => !refuted(n));
     this.publish();
