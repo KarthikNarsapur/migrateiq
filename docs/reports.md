@@ -168,6 +168,22 @@ report key. Age decides rather than S3 because, once the lifecycle has removed t
 `HeadObject` answers `AccessDenied` (no `s3:ListBucket`), which must stay a 500. The helpers are
 shared with `assessment_get` (`past_ttl`, `past_retention` in `services/models.py`).
 
+## Azure to AWS assessments
+
+`core/azure_report.py` builds the PDF and the CSV from the stored document of `docs/azure-assessment-api.md`, with the writer and
+the escaping described above. `core/azure_words.py` has the sentence for each code. A code from a newer document gets a general
+sentence, never an error.
+
+- **Refusal (rule 13):** nothing is built unless `kind` is `azure_estate`, `customer_presentable` is exactly `True`, `pricing_source` is
+  `azure-cost-management` and, when `move` is not null, `advice_pricing_source` is `aws-price-list`.
+- **Order of the PDF:** the note that this is a preview, today's cost for each currency, the comparison with its limits, what is not compared
+  and why, what is not analysed, the items, what was read from Azure, the data to move, what is not priced, and the cost by service.
+- **Amounts:** null reads "Not known" or "Not priced", never zero. Currencies are never added up. A saving below zero reads
+  "AWS costs USD ... more". Size 0 of something that was not read is "Not known".
+- **Long lists:** the PDF shows 50 rows of items, reasons and subscriptions, and says how many it leaves out. Subscriptions with an
+  unread part or a warning come first. The CSV has every row of the document, one line for each, with the section in the first column.
+- **Size:** 5,000 items and 100 subscriptions take less than a second and about 6 MiB of memory on a developer machine.
+
 ## IAM
 
 | Function | Needs |
