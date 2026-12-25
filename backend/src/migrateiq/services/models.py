@@ -9,6 +9,7 @@ from typing import Any
 
 from migrateiq.common.errors import InternalError
 from migrateiq.common.tenancy import TTL_ATTRIBUTE
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_COST_SOURCE, COST_EXPLORER_SOURCE
 
 CSV_TYPE = "text/csv"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -17,6 +18,19 @@ EXTENSIONS = {CSV_TYPE: ".csv", XLSX_TYPE: ".xlsx", JSON_TYPE: ".json"}
 
 KIND_SERVERS = "servers"
 KIND_AWS_ACCOUNT = "aws_account"
+KIND_AZURE_ESTATE = "azure_estate"
+
+# The item attribute and the only value of the field `source` of an upload request. A JSON file
+# without it is an AWS account.
+SOURCE_ATTRIBUTE = "source"
+SOURCE_AZURE = "azure"
+
+# Where the figures of each kind must come from before a customer may see them (rule 13).
+_PRICING_SOURCES = {
+    KIND_SERVERS: AWS_PRICE_LIST_SOURCE,
+    KIND_AWS_ACCOUNT: COST_EXPLORER_SOURCE,
+    KIND_AZURE_ESTATE: AZURE_COST_SOURCE,
+}
 
 # The field of the stored result with the source of the prices for its savings and move.
 ADVICE_SOURCE = "advice_pricing_source"
@@ -47,7 +61,8 @@ REPORT_FORMATS = frozenset(REPORT_KEY_ATTRIBUTES)
 # The item attribute with the AWS Region whose prices the assessment uses, set when it is queued.
 PRICING_REGION_ATTRIBUTE = "pricing_region"
 
-# The move that an AWS account assessment compares, as in the start body, or None.
+# The move that is compared, as in the start body: of an AWS account assessment (or None), or the
+# Region for an Azure estate.
 MOVE_ATTRIBUTE = "move"
 
 # The connection that an assessment was read through. Not there for an uploaded file.
@@ -92,8 +107,28 @@ def assessment_id_of(sk: str) -> str:
 
 
 def kind_of(item: dict[str, Any]) -> str:
-    """Decided by the content type stored when the upload link was issued, never by a request."""
-    return KIND_AWS_ACCOUNT if item.get("content_type") == JSON_TYPE else KIND_SERVERS
+    """Decided by what was stored when the upload link was issued, never by a later request."""
+    if item.get("content_type") != JSON_TYPE:
+        return KIND_SERVERS
+    return KIND_AZURE_ESTATE if item.get(SOURCE_ATTRIBUTE) == SOURCE_AZURE else KIND_AWS_ACCOUNT
+
+
+def presentable(kind: str, stored: dict[str, Any]) -> bool:
+    """CLAUDE.md rule 13, for an item or a document: exactly True, and exactly the source of its
+    kind."""
+    return (
+        stored.get("customer_presentable") is True
+        and stored.get("pricing_source") == _PRICING_SOURCES[kind]
+    )
+
+
+def presentable_item(item: dict[str, Any]) -> bool:
+    """The check of a completed item before its result or a report is touched. That of an Azure
+    estate also names the source of the AWS prices, or None without a move."""
+    kind = kind_of(item)
+    return presentable(kind, item) and (
+        kind != KIND_AZURE_ESTATE or item.get(ADVICE_SOURCE, "") in (None, AWS_PRICE_LIST_SOURCE)
+    )
 
 
 def upload_prefix(tenant_id: str, assessment_id: str) -> str:

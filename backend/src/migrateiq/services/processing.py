@@ -19,9 +19,10 @@ Results are stored as a new S3 object per attempt, and the conditional status tr
 which attempt counts, so redelivery and concurrent deliveries are idempotent: the loser reports
 whatever the winner stored.
 
-An AWS account assessment (docs/aws-assessment-api.md) takes the same path up to the bytes, with no
-price provider: only its savings and move need prices, and they are left out when there are none.
-Its uploaded file is deleted once the assessment is COMPLETED or INVALID.
+An AWS account assessment (docs/aws-assessment-api.md) and an Azure estate
+(docs/azure-assessment-api.md) take the same path up to the bytes. Only their savings and move need
+prices, and those are left out when there are none. The uploaded file is deleted once the
+assessment is COMPLETED or INVALID.
 """
 
 from __future__ import annotations
@@ -54,11 +55,11 @@ from migrateiq.common.tenancy import (
 from migrateiq.core import inventory
 from migrateiq.core.account_report import build_account_reports
 from migrateiq.core.aws_inventory import AwsInventoryError, parse_aws_inventory
+from migrateiq.core.azure_inventory import AzureInventoryError, parse_azure_inventory
 from migrateiq.core.estimate import estimate_documents
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import (
     AWS_PRICE_LIST_SOURCE,
-    COST_EXPLORER_SOURCE,
     PricingProvider,
 )
 from migrateiq.core.regions import LEGACY_REGION
@@ -79,6 +80,7 @@ from migrateiq.services.aws_advice import (
     advice,
     no_advice,
 )
+from migrateiq.services.azure_estate import azure_document, shorten_items
 from migrateiq.services.models import (
     ADVICE_SOURCE,
     CONNECTED_FAILURE,
@@ -89,6 +91,8 @@ from migrateiq.services.models import (
     GUARDDUTY_TAG,
     JSON_TYPE,
     KIND_AWS_ACCOUNT,
+    KIND_AZURE_ESTATE,
+    KIND_SERVERS,
     MAX_ERROR_CODES,
     MAX_RESULT_BYTES,
     MOVE_ATTRIBUTE,
@@ -97,6 +101,7 @@ from migrateiq.services.models import (
     REPORT_KEY_ATTRIBUTES,
     SCAN_CLEAN,
     SECONDS_PER_DAY,
+    SOURCE_ATTRIBUTE,
     TERMINAL,
     VERSION_UNAVAILABLE_EVENT,
     XLSX_TYPE,
@@ -109,7 +114,11 @@ from migrateiq.services.models import (
     result_prefix,
     upload_prefix,
 )
-from migrateiq.services.pricing_source import available_regions, get_service_prices
+from migrateiq.services.pricing_source import (
+    available_regions,
+    get_service_prices,
+    service_price_regions,
+)
 from migrateiq.services.validation import MoveRequest, size_limit, validate_move
 
 _NOT_THERE = {"NoSuchKey", "NoSuchVersion", "404"}
@@ -339,10 +348,10 @@ def process_assessment(
         logger.warning("assessment_missing")
         return None
     status = item.get(STATUS_ATTRIBUTE)
-    aws_account = kind_of(item) == KIND_AWS_ACCOUNT
+    kind = kind_of(item)
     if status in TERMINAL:
         outcome = outcome_from_item(item)  # a duplicate or lost delivery: report what is stored
-        if aws_account:
+        if kind != KIND_SERVERS:
             # The delivery that finished may have stopped before it deleted the file.
             _delete_upload(
                 tenant,
@@ -376,13 +385,26 @@ def process_assessment(
     provider: PricingProvider | None = None
     move: MoveRequest | None = None
     move_refused = False
-    if aws_account:
+    target_region = ""
+    if kind == KIND_AWS_ACCOUNT:
         try:
             move = _stored_move(item.get(MOVE_ATTRIBUTE))
         except ValidationError:
             # Such as a Region that is no longer offered. The rest of the result does not need it.
             logger.error("aws_stored_move_refused")
             move_refused = True
+    elif kind == KIND_AZURE_ESTATE:
+        stored = item.get(MOVE_ATTRIBUTE)
+        region = stored.get("target_region") if isinstance(stored, dict) else None
+        if not isinstance(region, str):
+            logger.error("assessment_failed", reason="stored_region")
+            return settle(
+                repo, sk, AssessmentStatus.FAILED, {"failed_reason": "stored_region"}, settings
+            )
+        if region not in service_price_regions():
+            # No longer offered: the assessment completes without the comparison.
+            logger.error("azure_stored_region_refused")
+        target_region = region
     else:
         try:
             current_monthly_cost = parse_monthly_cost(item.get("current_monthly_cost"))
@@ -437,7 +459,7 @@ def process_assessment(
     try:
         if response.get("VersionId") != version_id:
             raise InternalError("version_mismatch")
-        limit = size_limit(content_type)
+        limit = size_limit(content_type, item.get(SOURCE_ATTRIBUTE))
         length = response.get("ContentLength")
         if (
             not isinstance(length, int)
@@ -460,8 +482,14 @@ def process_assessment(
     deadline.check()
 
     if provider is None:
-        outcome = _finish_aws_account(
-            data, move, move_refused, tenant, assessment_id, repo, s3, settings, deadline, logger
+        if kind == KIND_AZURE_ESTATE:
+            built = _azure_estate(
+                data, target_region, assessment_id, provider_factory, deadline, logger
+            )
+        else:
+            built = _aws_account(data, move, move_refused, assessment_id, deadline, logger)
+        outcome = _finish_file(
+            kind, built, tenant, assessment_id, repo, s3, settings, deadline, logger
         )
         _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger, correlation_id)
         return outcome
@@ -541,10 +569,72 @@ def _stored_move(value: object) -> MoveRequest | None:
     return validate_move(value)
 
 
-def _finish_aws_account(
+@dataclass(frozen=True, slots=True)
+class _Built:
+    """The result of an inventory file, ready to store."""
+
+    document: dict[str, Any]
+    payload: bytes
+    servers: int
+
+
+def _encode(document: dict[str, Any]) -> bytes:
+    return json.dumps(document, separators=(",", ":")).encode("utf-8")
+
+
+def _aws_account(
     data: bytes,
     move: MoveRequest | None,
     move_refused: bool,
+    assessment_id: str,
+    deadline: Deadline,
+    logger: Any,
+) -> _Built | AwsInventoryError:
+    parsed = parse_aws_inventory(data)
+    deadline.check()
+    if isinstance(parsed, AwsInventoryError):
+        return parsed
+    document = aws_account_document(assessment_id, parsed)
+    # Checked again before savings or a move are shown (services/results.py).
+    document[ADVICE_SOURCE] = AWS_PRICE_LIST_SOURCE
+    refused = {"move_unavailable": STORED_MOVE_NOT_VALID} if move_refused else {}
+    document["aws"] |= advice(parsed, move, get_service_prices, logger) | refused
+    deadline.check()
+    payload = _encode(document)
+    if len(payload) > MAX_RESULT_BYTES:
+        logger.warning("aws_advice_left_out")
+        document["aws"] |= no_advice(RESULT_TOO_LARGE, move) | refused
+        payload = _encode(document)
+    return _Built(document, payload, len(parsed.servers))
+
+
+def _azure_estate(
+    data: bytes,
+    target_region: str,
+    assessment_id: str,
+    load_sizes: Callable[[str], PricingProvider],
+    deadline: Deadline,
+    logger: Any,
+) -> _Built | AzureInventoryError:
+    parsed = parse_azure_inventory(data)
+    deadline.check()
+    if isinstance(parsed, AzureInventoryError):
+        return parsed
+    document = azure_document(
+        assessment_id, parsed, target_region, get_service_prices, load_sizes, logger
+    )
+    deadline.check()
+    payload = _encode(document)
+    if len(payload) > MAX_RESULT_BYTES:
+        logger.warning("azure_items_left_out")
+        shorten_items(document, len(payload) - MAX_RESULT_BYTES)
+        payload = _encode(document)
+    return _Built(document, payload, len(parsed.servers))
+
+
+def _finish_file(
+    kind: str,
+    built: _Built | AwsInventoryError | AzureInventoryError,
     tenant: TenantContext,
     assessment_id: str,
     repo: TenantRepository,
@@ -553,27 +643,15 @@ def _finish_aws_account(
     deadline: Deadline,
     logger: Any,
 ) -> Outcome:
-    """Read the scanned bytes, store the result and end the assessment."""
+    """Store the result of an inventory file and end the assessment."""
     sk = assessment_sk(assessment_id)
-    parsed = parse_aws_inventory(data)
-    deadline.check()
-    if isinstance(parsed, AwsInventoryError):
+    if not isinstance(built, _Built):
         logger.warning("assessment_invalid", error_count=1)
         return settle(
-            repo, sk, AssessmentStatus.INVALID, {"error_codes": [f"file:{parsed.code}"]}, settings
+            repo, sk, AssessmentStatus.INVALID, {"error_codes": [f"file:{built.code}"]}, settings
         )
-    document = aws_account_document(assessment_id, parsed)
-    # Checked again before savings or a move are shown (services/results.py).
-    document[ADVICE_SOURCE] = AWS_PRICE_LIST_SOURCE
-    refused = {"move_unavailable": STORED_MOVE_NOT_VALID} if move_refused else {}
-    document["aws"] |= advice(parsed, move, get_service_prices, logger) | refused
-    deadline.check()
-    payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
-    if len(payload) > MAX_RESULT_BYTES:
-        logger.warning("aws_advice_left_out")
-        document["aws"] |= no_advice(RESULT_TOO_LARGE, move) | refused
-        payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
-    if len(payload) > MAX_RESULT_BYTES:
+    document = built.document
+    if len(built.payload) > MAX_RESULT_BYTES:
         logger.warning("assessment_invalid", error_count=1)
         return settle(
             repo, sk, AssessmentStatus.INVALID, {"error_codes": ["file:result_too_large"]},
@@ -582,8 +660,11 @@ def _finish_aws_account(
     deadline.check()
     stem = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}"
     result_key = f"{stem}.json"
-    _store(s3, settings, result_key, payload, "application/json")
-    report_keys = _account_reports(document, stem, s3, settings, deadline, logger)
+    _store(s3, settings, result_key, built.payload, "application/json")
+    build = build_account_reports if kind == KIND_AWS_ACCOUNT else None  # not for Azure yet
+    report_keys = (
+        _file_reports(build, document, stem, s3, settings, deadline, logger) if build else {}
+    )
     outcome = settle(
         repo,
         sk,
@@ -591,17 +672,19 @@ def _finish_aws_account(
         {
             "result_key": result_key,
             **report_keys,
-            "summary": {"servers_total": len(parsed.servers)},
-            "customer_presentable": True,
-            "pricing_source": COST_EXPLORER_SOURCE,
+            "summary": {"servers_total": built.servers},
+            "customer_presentable": document["customer_presentable"],
+            "pricing_source": document["pricing_source"],
+            ADVICE_SOURCE: document.get(ADVICE_SOURCE),
         },
         settings,
     )
-    logger.info("assessment_completed", servers=len(parsed.servers))
+    logger.info("assessment_completed", servers=built.servers)
     return outcome
 
 
-def _account_reports(
+def _file_reports(
+    build: Callable[..., Reports],
     document: dict[str, Any],
     stem: str,
     s3: Any,
@@ -617,9 +700,7 @@ def _account_reports(
     keys: dict[str, str] = {}
     try:
         deadline.check()
-        reports = build_account_reports(
-            document, generated_at=datetime.now(UTC), on_progress=deadline.check
-        )
+        reports = build(document, generated_at=datetime.now(UTC), on_progress=deadline.check)
         _store_reports(s3, settings, stem, document["assessment_id"], reports, keys)
     except Exception as error:
         # Only the type: the message can hold values of the file.
@@ -637,7 +718,7 @@ def _delete_upload(
     logger: Any,
     correlation_id: str,
 ) -> None:
-    """Delete the file of an ended AWS account assessment. Never raises: the result is stored.
+    """Delete the inventory file of an ended assessment. Never raises: the result is stored.
 
     The bucket is versioned and the permissions boundary allows no DeleteObjectVersion, so this
     adds a delete marker and the lifecycle removes the bytes (docs/aws-assessment-api.md).

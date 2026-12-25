@@ -20,7 +20,7 @@ def money(value: Decimal | None) -> str | None:
     return None if value is None else str(value.quantize(_CENT, rounding=ROUND_HALF_UP) + 0)
 
 
-def _cost_rows(totals: Mapping[str, Decimal]) -> list[dict[str, Any]]:
+def cost_rows(totals: Mapping[str, Decimal]) -> list[dict[str, Any]]:
     """`totals` is sorted, largest first."""
     rows = list(totals.items())
     shown, others = rows[:MAX_COST_ROWS], rows[MAX_COST_ROWS:]
@@ -65,8 +65,8 @@ def aws_account_document(assessment_id: str, inventory: AwsInventory) -> dict[st
                 "total": money(summary.monthly_cost),
                 "net_total": money(summary.net_monthly_cost),
                 "credits": money(summary.credits),
-                "by_service": _cost_rows(summary.cost_by_service),
-                "by_region": _cost_rows(summary.cost_by_region),
+                "by_service": cost_rows(summary.cost_by_service),
+                "by_region": cost_rows(summary.cost_by_region),
             },
             "servers": [
                 {

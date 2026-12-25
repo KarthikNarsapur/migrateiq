@@ -5,15 +5,17 @@ the heavy work is left to the worker (services/processing.py). That keeps the AP
 however large the workbook is.
 
 1. The stored assessment must exist for this tenant, the body must be the one for its stored file
-   type (400 otherwise), and it must be READING or UPLOAD_PENDING (or already QUEUED or finished,
-   in which case the stored state is returned and no work is queued twice).
+   type and source (400 otherwise), and it must be READING or UPLOAD_PENDING (or already QUEUED or
+   finished, in which case the stored state is returned and no work is queued twice).
 2. For a server list, the chosen Region's prices must be available. If they are not, the answer is
    a 503 and nothing is queued, because the work could not produce a presentable result (CLAUDE.md
-   rule 13). An AWS account assessment has a result without prices as well.
+   rule 13). An AWS account and an Azure estate have a result without prices as well.
 3. A move is stored before the scan result is known, because the client may ask again without it,
    such as after a page reload. It replaces an earlier one only while the assessment is READING
    or UPLOAD_PENDING and nobody else changed it since it was read. A call without a move leaves
    what is stored. For a connected account that is still READING this is all that a start does.
+   The target Region of an Azure estate is stored in the same way. It always needs one, so a call
+   without it is a 400 when none is stored.
 4. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
    any value but the exact clean one is rejected. The worker re-checks this on the exact
    version before it reads a byte.
@@ -48,6 +50,8 @@ from migrateiq.services.models import (
     GUARDDUTY_TAG,
     JSON_TYPE,
     KIND_AWS_ACCOUNT,
+    KIND_AZURE_ESTATE,
+    KIND_SERVERS,
     MOVE_ATTRIBUTE,
     PRICING_REGION_ATTRIBUTE,
     REJECTED_EVENT,
@@ -68,11 +72,21 @@ from migrateiq.services.processing import (
     require_fresh_prices,
     settle,
 )
-from migrateiq.services.validation import MoveRequest, StartRequest
+from migrateiq.services.validation import (
+    AnyStartRequest,
+    AzureMoveRequest,
+    MoveRequest,
+    StartRequest,
+)
 from migrateiq.services.work_queue import WorkQueue
 
 _NOT_THERE = {"NoSuchKey", "NoSuchVersion", "404"}
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
+_BODIES: dict[str, tuple[type, ...]] = {
+    KIND_SERVERS: (StartRequest,),
+    KIND_AWS_ACCOUNT: (MoveRequest, type(None)),
+    KIND_AZURE_ESTATE: (AzureMoveRequest, type(None)),
+}
 
 
 def _error_code(error: ClientError) -> str:
@@ -93,7 +107,7 @@ def start_assessment(
     *,
     tenant: TenantContext,
     assessment_id: str,
-    request: StartRequest | MoveRequest | None,
+    request: AnyStartRequest,
     repo: TenantRepository,
     s3: Any,
     queue: WorkQueue,
@@ -109,8 +123,11 @@ def start_assessment(
         raise NotFoundError("assessment_not_found")
     if past_ttl(item, utc_now()):
         raise NotFoundError("assessment_past_ttl")
-    if isinstance(request, StartRequest) == (kind_of(item) == KIND_AWS_ACCOUNT):
+    kind = kind_of(item)
+    if not isinstance(request, _BODIES[kind]):
         raise ValidationError("body_does_not_match_file_type")
+    if kind == KIND_AZURE_ESTATE and request is None and item.get(MOVE_ATTRIBUTE) is None:
+        raise ValidationError("target_region_missing")
     status = item.get(STATUS_ATTRIBUTE)
     if status in TERMINAL:
         return outcome_from_item(item)

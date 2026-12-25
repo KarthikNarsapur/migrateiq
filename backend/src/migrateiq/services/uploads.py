@@ -10,6 +10,7 @@ from migrateiq.common.auth import TenantContext
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, TenantRepository
 from migrateiq.services.models import (
+    SOURCE_ATTRIBUTE,
     UPLOAD_EXPIRY_SECONDS,
     AssessmentStatus,
     assessment_sk,
@@ -59,6 +60,7 @@ def create_upload(
             STATUS_ATTRIBUTE: AssessmentStatus.UPLOAD_PENDING.value,
             "file_name": request.file_name,
             "content_type": request.content_type,
+            **({SOURCE_ATTRIBUTE: request.source} if request.source else {}),
             "declared_size": request.size,
             "upload_key": key,
             "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),

@@ -12,10 +12,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from migrateiq.core.aws_move import MAX_BOTH_SIDES_DAYS
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.services import account_access, account_reading
-from migrateiq.services.models import EXTENSIONS
+from migrateiq.services.models import EXTENSIONS, JSON_TYPE, SOURCE_ATTRIBUTE, SOURCE_AZURE
 from migrateiq.services.validation import (
     _MOVE_FIELDS,
     _START_FIELDS,
@@ -320,17 +322,19 @@ def test_request_models_accept_exactly_what_the_backend_requires() -> None:
     """The gateway refuses a body before the Lambda sees it, so a difference breaks every call."""
     upload = _model_schema("upload_request")
     assert upload["type"] == "object" and upload["additionalProperties"] is False
-    assert set(upload["required"]) == set(upload["properties"]) == _UPLOAD_FIELDS
+    assert set(upload["required"]) == _UPLOAD_FIELDS
+    assert set(upload["properties"]) == _UPLOAD_FIELDS | {SOURCE_ATTRIBUTE}
+    assert upload["properties"][SOURCE_ATTRIBUTE] == {"type": "string", "enum": [SOURCE_AZURE]}
     assert upload["properties"]["content_type"] == {"type": "string", "enum": list(EXTENSIONS)}
     assert upload["properties"]["size"] == {
         "type": "integer",
         "minimum": 1,
-        "maximum": max(map(size_limit, EXTENSIONS)),
+        "maximum": max(*map(size_limit, EXTENSIONS), size_limit(JSON_TYPE, SOURCE_AZURE)),
     }
 
     start = _model_schema("start_request")
     assert set(start) == {"$schema", "title", "oneOf"}
-    servers, aws_account = start["oneOf"]
+    servers, aws_account, azure = start["oneOf"]
     assert servers["type"] == "object" and servers["additionalProperties"] is False
     assert set(servers["required"]) == set(servers["properties"]) == _START_FIELDS
     # {} or {"move": {...}}. It lacks the fields the first requires, so only one can match.
@@ -347,11 +351,36 @@ def test_request_models_accept_exactly_what_the_backend_requires() -> None:
     regions = move["properties"]["source_regions"]
     assert (regions["type"], regions["uniqueItems"]) == ("array", True)
     assert (regions["minItems"], regions["maxItems"]) == (1, len(REGION_NAMES))
-    for region in (regions["items"], move["properties"]["target_region"]):
+    assert azure["type"] == "object" and azure["additionalProperties"] is False
+    assert azure["required"] == list(azure["properties"]) == ["target_region"]
+    region_fields = (move["properties"], azure["properties"])
+    for region in (regions["items"], *(one["target_region"] for one in region_fields)):
         assert region["type"] == "string"
         assert region["minLength"] <= min(map(len, REGION_NAMES))
         assert region["maxLength"] >= max(map(len, REGION_NAMES))
     assert validate_start_request({}) is None
+
+
+@pytest.mark.parametrize(
+    ("body", "forms"),
+    [
+        ({}, 1),
+        ({"move": {}}, 1),
+        ({"target_region": "ap-south-1"}, 1),
+        ({"current_monthly_cost": "1", "region": "ap-south-1"}, 1),
+        ({"target_region": "ap-south-1", "move": {}}, 0),
+        ({"target_region": "ap-south-1", "region": "ap-south-1"}, 0),
+        ({"region": "ap-south-1"}, 0),
+    ],
+)
+def test_a_start_body_matches_exactly_one_form_or_none(body: dict[str, Any], forms: int) -> None:
+    """`oneOf` refuses a body that matches two. Every form is closed, so the names decide."""
+    matching = [
+        form
+        for form in _model_schema("start_request")["oneOf"]
+        if set(form.get("required", [])) <= set(body) <= set(form["properties"])
+    ]
+    assert len(matching) == forms
 
 
 def test_waf_acl_is_regional_with_managed_rules_rate_limit_and_association() -> None:

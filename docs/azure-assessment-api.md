@@ -43,10 +43,10 @@ a month. `today` is last month's cost in `currency`.
       "prices_as_of": "2026-12-22",
       "totals": [
         {"currency": "INR", "total": "9120.00", "compared": "8000.00", "not_compared": "1000.00", "not_analysed": "120.00",
-         "compared_share": "0.89"}
+         "compared_share": "0.88"}
       ],
       "comparison": {
-        "items": 1, "today_usd": "95.00", "low_confidence_usd": "0.00",
+        "items": 1, "today_usd": "95.00", "low_confidence_usd": "95.00",
         "aws_on_demand": "70.00", "aws_savings_plan": "52.00",
         "saving_on_demand": "25.00", "saving_savings_plan": "43.00", "no_saving": null
       },
@@ -66,8 +66,8 @@ a month. `today` is last month's cost in `currency`.
       "items_count": 3,
       "not_compared": [{"kind": "disks", "reason": "zone_copies", "items": 1}],
       "not_analysed": [{"currency": "INR", "category": "Bandwidth", "amount": "120.00"}],
-      "data": {"disks_gb": "137.44", "databases_gb": "0.00", "blobs_gb": "12.00", "total_gb": "149.44", "unknown_sizes": 0},
-      "not_priced": ["snapshots"]
+      "data": {"disks_gb": "128.00", "databases_gb": "0.00", "blobs_gb": "12.00", "total_gb": "140.00", "unknown_sizes": 0},
+      "not_priced": ["snapshots_and_images"]
     },
     "move_unavailable": null
   }
@@ -77,15 +77,16 @@ a month. `today` is last month's cost in `currency`.
 - `reports` is true when both reports can be downloaded.
 - `complete` is false when a subscription has something in `unread`. `cost_status` and the codes of `unread` are those of the file format, the codes
   of `warnings` those of `core/azure_inventory.py`. `month` is null when no subscription has a cost.
-- `cost` has one entry for each currency, by its code. `by_service` has at most 50 rows, largest first; the others are added up in `Other`. It is an empty list without cost.
-- `kind`, `reasons`, `notes`, `no_saving` and `not_priced` hold the values of the enums in `core/azure_move.py`. `confidence` is `high`, `medium` or `low`.
+- `cost` has one entry for each currency, by its code. `by_service` has at most 50 rows, largest first, and then one row `Other` with the rest added up. It is an empty list without cost.
+- `kind`, `reasons`, `notes`, `no_saving` and `not_priced` hold the values of the enums in `core/azure_move.py`. `confidence` is `normal` or `low`.
 - An item is compared exactly when `reasons` is empty. A saving below zero means that AWS costs more. With no saving to state, both are
   null and `no_saving` has the reason.
-- `compared_share` is from 0 to 1 with two decimals and never rounded up, or null without an analysed cost.
+- `compared_share` is `compared` / (`compared` + `not_compared`), from 0 to 1 with two decimals and never rounded up, or null without an analysed cost.
+  A refund never makes it higher.
 - `items` is sorted by `today_usd`, highest first, then `today`, then `id` and `kind`. Items without a cost come last. The answer has at most 500, the CSV at most
   5,000. `items_count` is the full number. `resources` holds at most 20, `resources_count` the full number.
 - Items with several reasons count once for each in `not_compared`. Sorted by `items`, highest first.
-- `not_analysed` has at most 50 rows for each currency, the rest added up in `Other`.
+- `not_analysed` has at most 50 rows for each currency, and then one row `Other` with the rest added up.
 
 `move` is null with a code in `move_unavailable` in these cases. Everything else is then still right:
 
