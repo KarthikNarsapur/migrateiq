@@ -48,7 +48,8 @@ function sharePercent(share: string, compared: string): string {
 
 function Today({ estate: { cost, month, subscriptions } }: { readonly estate: AzureEstate }) {
   const name = month === null ? "" : MONTH.format(new Date(`${month}-01T00:00:00Z`));
-  const without = subscriptions.filter(({ costStatus }) => costStatus !== "available");
+  // "no_data" is known: there were no costs.
+  const without = subscriptions.filter(({ costStatus }) => costStatus !== "available" && costStatus !== "no_data");
   const warnings = [
     ...(cost.length > 0 && without.length > 0
       ? [
@@ -64,7 +65,7 @@ function Today({ estate: { cost, month, subscriptions } }: { readonly estate: Az
         <Notice>
           <p>
             <strong>Your cost on Azure is not known.</strong>{" "}
-            {sayAll(without.map((one) => one.costStatus), COST_STATUS, OTHER_COST_STATUS).join(" ")}
+            {sayAll(subscriptions.map((one) => one.costStatus), COST_STATUS, OTHER_COST_STATUS).join(" ")}
           </p>
         </Notice>
       ) : (
@@ -211,7 +212,7 @@ function NotCompared({ move }: { readonly move: AzureMove }) {
             />
             <p className="muted">
               This total adds up the cost of each resource. It can differ a little from the total above, which adds up the
-              cost of each service.
+              cost of each service. Each amount is rounded to cents, so a sum can differ by a few cents.
             </p>
           </>
         )}

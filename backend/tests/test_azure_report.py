@@ -497,7 +497,15 @@ class TestContent:
         assert "with an unsure AWS price USD 38.00, 40.0% of it" in text
         assert "INR 9,120.00 8,000.00 1,000.00 120.00 88%" in text
         rows = {row["Item"]: row for row in rows_of(build(document()), "Comparison")}
-        assert rows["Compared items"]["Saving on demand (USD a month)"] == "25.00"
+        compared = rows["Compared items"]
+        amounts = {name: compared[name] for name in compared if "USD" in name}
+        assert amounts == {
+            "Today (last month, USD)": "95.00",
+            "AWS on demand (USD a month)": "70.00",
+            "AWS with Savings Plan (USD a month)": "52.00",
+            "Saving on demand (USD a month)": "25.00",
+            "Saving with Savings Plan (USD a month)": "43.00",
+        }
         unsure = rows["Part of today's cost with an unsure AWS price"]
         assert unsure["Today (last month, USD)"] == "38.00"
 
@@ -687,6 +695,19 @@ class TestMissing:
         sizes = {row["Item"]: row["Size (GB)"] for row in rows_of(reports, "Data to move")}
         assert (sizes["Blobs"], sizes["Total"]) == ("Not known", "Not known")
         in_both(reports, "Without 1 item of unknown size.")
+
+    def test_a_subscription_without_costs_is_not_called_unknown(self) -> None:
+        made = document()
+        base = made["azure"]["subscriptions"][0]
+        made["azure"]["subscriptions"].append(base | {"key": "s2", "cost_status": "no_data"})
+        reports = build(made)
+        assert "whose cost is not known" not in text_of(reports)
+        in_both(reports, azure_words.COST_STATUS["no_data"])
+
+    def test_a_little_is_not_a_share_of_zero(self) -> None:
+        made = document()
+        made["azure"]["move"]["totals"][0] |= {"compared": "9.00", "compared_share": "0.00"}
+        in_both(build(made), "less than 1%")
 
     def test_a_subscription_without_a_cost_is_named_beside_the_total(self) -> None:
         made = document()

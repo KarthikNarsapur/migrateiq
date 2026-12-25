@@ -301,7 +301,7 @@ def test_names_that_look_like_a_formula_are_kept_as_they_are(name: str) -> None:
         ((*COST, "resources", 0), resource(list="scale_sets", id="s1/shop-rg/workers")),
         ((*COST, "resources", 0), resource(list="disks", id="s1/shop-rg/web-1-os")),
         ((*COST, "resources", 0), resource(list="databases", id=DATABASE_A)),
-        (COST, cost(lines=[], charges=[], resources=[])),
+        (COST, cost(charges=[], resources=[])),
         (COST, without_cost("no_data")),
     ],
 )
@@ -758,6 +758,7 @@ def test_a_hundred_subscriptions_are_read() -> None:
         (("subscriptions", 1, "unread"), [], "inconsistent", "subscriptions[1]"),
         (("subscriptions", 0, "unread"), ["cost"], "inconsistent", "subscriptions[0]"),
         ((*COST, "status"), "no_data", "inconsistent", "subscriptions[0].cost"),
+        ((*COST, "lines"), [], "inconsistent", "subscriptions[0].cost"),
         ((*COST, "month"), None, "inconsistent", "subscriptions[0].cost"),
         ((*COST, "currency"), None, "inconsistent", "subscriptions[0].cost"),
         ((*COST, "month"), "2026-12", "inconsistent", "subscriptions[0].cost.month"),
@@ -1013,10 +1014,6 @@ def test_missing_cost_stays_missing() -> None:
     assert summary.cost_by_currency == summary.cost_by_service == {}
     assert summary.without_cost == ("s1", "s2")
     assert "s1" not in summary.unread
-    # Available, but without a single line: there is no figure to show either.
-    summary = summarise(accept(changed(*COST, to=cost(lines=[], charges=[], resources=[]))))
-    assert summary.cost_by_currency == {}
-    assert summary.without_cost == ("s1", "s2")
 
 
 def test_a_cost_of_zero_is_a_real_cost() -> None:

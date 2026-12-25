@@ -159,7 +159,8 @@ The last full calendar month, before tax, from Cost Management, with reservation
 | `charges` | List, at most 200 |
 | `resources` | List, at most 50,000 |
 
-With any status but `available`, `month` and `currency` are null and the lists are empty. With `available`, both are present.
+With any status but `available`, `month` and `currency` are null and the lists are empty. With `available`, both are present
+and `lines` is not empty.
 
 - **`lines[]`** add up to the whole cost of the subscription: `service` and `region_name` (Azure's own texts, at most 256, empty
   text becomes `unassigned`), `amount`, `usd`. Each pair of service and region name occurs once.

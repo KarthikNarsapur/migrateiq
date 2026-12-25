@@ -154,8 +154,8 @@ export function AzureScreen({
                 <Command label="the command for some subscriptions" text={`${RUN} --subscription "Shop" --subscription "Shop test"`} />
                 <p>
                   Only the tenant that you are signed in to is read. For another one, run{" "}
-                  <code>az login --tenant</code> with its name, and then the script again. Each run gives its
-                  own file.
+                  <code>az login --tenant</code> with its name, and then the script again. Each run
+                  writes a file with the same name in the same folder, so download the first one before.
                 </p>
               </details>
               <details className="more">
@@ -250,6 +250,11 @@ export function AzureScreen({
                   <strong>If it is cut off, run the same command again.</strong> For 24 hours, but not beyond the
                   end of the month, it reads only what is missing. A session without storage (ephemeral) loses
                   its files, so choose one with a storage account for many subscriptions.
+                </>,
+                <>
+                  <strong>Got more rights since the last run?</strong> Delete the folder{" "}
+                  <code>.migrateiq-azure-collector-cache</code> first. Otherwise the short lists from before are used
+                  again.
                 </>,
                 <>
                   <strong>Microsoft usually charges nothing for it.</strong> The first 1,000,000 requests for

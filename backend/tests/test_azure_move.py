@@ -216,9 +216,11 @@ def paid(
 
 def costs(rows: Iterable[dict[str, Any]], currency: str = "USD") -> dict[str, Any]:
     rows = list(rows)
-    empty: dict[str, Any] = {"lines": [], "charges": []}
+    # The calculation uses the resources only, and the file needs a line.
+    usd = None if any(row["usd"] is None for row in rows) else "0"
+    line = {"service": "Any", "region_name": "Any", "amount": "0", "usd": usd}
     head = {"status": "available", "month": "2026-11", "currency": currency}
-    return {**head, **empty, "resources": rows}
+    return {**head, "lines": [line], "charges": [], "resources": rows}
 
 
 def no_dollars(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

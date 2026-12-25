@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -851,9 +851,14 @@ class TestWorker:
 
 class TestDocument:
     def test_without_resources_there_is_only_the_bill(self) -> None:
-        found = built(estate(**EMPTY, subscriptions=[subscription("s1", costs([]))]))
+        found = built(
+            estate(
+                **EMPTY,
+                subscriptions=[subscription("s1", costs([paid(None, None, "Bandwidth", "5")]))],
+            )
+        )
         assert (found["move"], found["move_unavailable"]) == (None, "no_resources")
-        assert found["cost"] == [] and found["month"] == "2026-11"
+        assert found["cost"][0]["total"] == "0.00" and found["month"] == "2026-11"
 
     def test_an_unknown_cost_is_null_and_never_zero(self) -> None:
         found = built(estate(subscriptions=[subscription("s1", without_cost("denied"), ("cost",))]))
@@ -926,11 +931,20 @@ class TestDocument:
         assert [one["today"] for one in move["items"]] == ["500.00", "30.00"]
         assert move["items_count"] == 3
 
+    @pytest.mark.parametrize("older", [0, 1])
+    def test_the_date_is_that_of_the_older_prices(self, older: int) -> None:
+        found = [fresh(PRICES), fresh(SIZES)]
+        found[older]._generated_at -= timedelta(days=2)
+        move = azure_estate._move(accept(estate()), MUMBAI, lambda _: found[0], lambda _: found[1])
+        assert move["prices_as_of"] == found[older].generated_at.date().isoformat()
+
     @pytest.mark.parametrize(
-        ("compared", "share"), [("89.99", "0.89"), ("90", "0.90"), ("100", "1.00"), ("0", None)]
+        ("compared", "share"),
+        [("89.99", "0.89"), ("90", "0.90"), ("99996", "0.99"), ("100", "1.00"), ("0", None)],
     )
     def test_the_share_is_never_rounded_up(self, compared: str, share: str | None) -> None:
-        left = format(100 - Decimal(compared), "f")
+        whole = 100_000 if Decimal(compared) > 100 else 100
+        left = format(whole - Decimal(compared), "f")
         rows = [paid("disks", "data", STORAGE, compared, "9"), paid("disks", "new", STORAGE, left)]
         disks = [volume(), volume("new", created_at="2026-12-01T00:00:00Z")]
         file = estate(

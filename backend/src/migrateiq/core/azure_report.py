@@ -87,7 +87,7 @@ ALL_PRICED = (
 SHARES = (
     "Compared, not compared and not analysed add up to the total. The share is the compared part of"
     " what we analysed. This total comes from another list of Azure than the one above, so it can"
-    " differ a little."
+    " differ a little. Each amount is rounded to cents, so a sum can differ by a few cents."
 )
 NOT_COMPARED = "An item with several reasons counts in each of them."
 ALL_COMPARED = "Every item is compared."
@@ -117,8 +117,13 @@ def _money(currency: str, amount: str | None) -> str:
     return NOT_KNOWN if amount is None else f"{currency} {_figure(amount, NOT_KNOWN)}"
 
 
-def _percent(share: str | None) -> str:
-    return NOT_KNOWN if share is None else f"{Decimal(share):.0%}"
+def _percent(share: str | None, compared: str | None) -> str:
+    """The share is rounded down, so a zero can still be a little."""
+    if share is None:
+        return NOT_KNOWN
+    if Decimal(share) == 0 and compared is not None and Decimal(compared) > 0:
+        return "less than 1%"
+    return f"{Decimal(share):.0%}"
 
 
 def _when(azure: Mapping[str, Any]) -> str:
@@ -128,7 +133,7 @@ def _when(azure: Mapping[str, Any]) -> str:
 def _today_notes(azure: Mapping[str, Any]) -> list[str]:
     """What has to stand beside today's cost."""
     subscriptions = azure["subscriptions"]
-    missing = sum(one["cost_status"] != "available" for one in subscriptions)
+    missing = sum(one["cost_status"] not in ("available", "no_data") for one in subscriptions)
     without = ""
     if missing and azure["cost"]:
         without = (
@@ -451,7 +456,8 @@ def _csv_comparison(azure: Mapping[str, Any]) -> Iterator[_Row]:
         currency = one["currency"]
         yield _Row(section, "Total", currency=currency, today=one["total"] or NOT_KNOWN)
         for label, field in _PARTS:
-            share = f"Share of the cost that we analysed: {_percent(one['compared_share'])}."
+            part = _percent(one["compared_share"], one["compared"])
+            share = f"Share of the cost that we analysed: {part}."
             yield _Row(
                 section,
                 label,
@@ -660,7 +666,7 @@ def _comparison(pages: _Pages, azure: Mapping[str, Any]) -> None:
                 (
                     one["currency"],
                     *(_figure(one[f], NOT_KNOWN) for f in ("total", *(f for _, f in _PARTS))),
-                    _percent(one["compared_share"]),
+                    _percent(one["compared_share"], one["compared"]),
                 ),
                 "",
             )
