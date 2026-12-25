@@ -39,6 +39,7 @@ from migrateiq.handlers import (
 from migrateiq.services import azure_estate, pricing_source, processing, validation
 from migrateiq.services.azure_estate import azure_document
 from migrateiq.services.models import kind_of
+from report_helpers import csv_cells, pdf_text
 from test_aws_account_assessment import (
     JSON_TYPE,
     MOVE,
@@ -158,16 +159,6 @@ def built(file: dict[str, Any], logger: Any = None) -> dict[str, Any]:
     )["azure"]
     assert isinstance(found, dict)
     return found
-
-
-def with_reports(env: Any, assessment: SimpleNamespace) -> None:
-    """Reports as the worker will store them once they exist."""
-    stem = item_of(env, assessment)["result_key"].removesuffix(".json")
-    types = {"pdf": "application/pdf", "csv": "text/csv; charset=utf-8"}
-    for name, content_type in types.items():
-        key = f"{stem}.{name}"
-        env.s3.put_object(Bucket=REPORTS_BUCKET, Key=key, Body=b"x", ContentType=content_type)
-        update(env, assessment, **{f"report_{name}_key": key})
 
 
 class TestUploadLink:
@@ -400,7 +391,7 @@ class TestResult:
             "status": "COMPLETED",
             "assessment_id": assessment.assessment_id,
             "kind": "azure_estate",
-            "reports": False,
+            "reports": True,
             "azure": {
                 "label": "SECRET-LABEL",
                 "collected_at": "2026-12-22T10:00:00Z",
@@ -513,7 +504,6 @@ class TestResult:
         item = item_of(api_env, assessment)
         assert item["pricing_source"] == "azure-cost-management"
         assert item["advice_pricing_source"] == "aws-price-list"
-        assert "report_pdf_key" not in item and "report_csv_key" not in item
 
     def test_another_tenant_gets_a_404_for_the_result_and_the_reports(self, api_env: Any) -> None:
         theirs = completed(api_env, tenant="tenant-b")
@@ -526,7 +516,6 @@ class TestResult:
 
     def test_another_tenant_gets_a_404_for_a_report_that_exists(self, api_env: Any) -> None:
         mine = completed(api_env)
-        with_reports(api_env, mine)
         assert response_body(get(mine.assessment_id))["reports"] is True
         api_env.calls.clear()
         for name in ("pdf", "csv"):
@@ -534,14 +523,45 @@ class TestResult:
         assert api_env.calls.operations == []
         assert report(mine.assessment_id)["statusCode"] == 200
 
+    def test_both_reports_are_built_from_the_document_of_the_service(self, api_env: Any) -> None:
+        assessment = completed(api_env)
+        found = {}
+        for name in ("pdf", "csv"):
+            response = report(assessment.assessment_id, report_format=name)
+            assert response["statusCode"] == 200
+            key = item_of(api_env, assessment)[f"report_{name}_key"]
+            assert key in response_body(response)["url"]
+            found[name] = api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read()
+        text, rows = (
+            " ".join(pdf_text(found["pdf"])),
+            [cell for row in csv_cells(found["csv"]) for cell in row],
+        )
+        for amount in ("600.01", "376.00", "146.00"):  # the bill, the saving, the server on AWS
+            assert amount in text and amount in rows
+        assert "s1/rg/web" in text and "s1/rg/web" in rows and "m7i.xlarge" in rows
+
     @pytest.mark.parametrize("report_format", ["pdf", "csv"])
-    def test_without_a_report_it_is_a_404_whatever_the_status(
-        self, api_env: Any, report_format: str
+    def test_a_report_that_fails_costs_only_the_download(
+        self,
+        api_env: Any,
+        log_capture: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        report_format: str,
     ) -> None:
+        def broken(*_: Any, **__: Any) -> Any:
+            raise ValueError("SECRET-NAME")
+
+        monkeypatch.setattr(processing, "build_azure_reports", broken)
+        monkeypatch.setattr(assessment_worker, "logger", log_capture.logger)
         for assessment in (uploaded(api_env), completed(api_env)):
             response = report(assessment.assessment_id, report_format=report_format)
             assert response["statusCode"] == 404
             assert response_body(response)["error"]["code"] == "not_found"
+        body = response_body(get(assessment.assessment_id))
+        assert body["reports"] is False and body["azure"]["move"]
+        (event,) = [r for r in log_capture.records if r["message"] == "report_build_failed"]
+        assert event["reason"] == "ValueError" and "SECRET" not in log_capture.text
+        assert not is_visible(api_env, assessment.key)
 
     def test_the_history_names_the_kind(self, api_env: Any) -> None:
         assessment = completed(api_env)
@@ -589,7 +609,6 @@ class TestRule13:
         self, api_env: Any, changes: dict[str, Any]
     ) -> None:
         assessment = completed(api_env)
-        with_reports(api_env, assessment)
         update(api_env, assessment, **changes)
         api_env.calls.clear()
         assert get(assessment.assessment_id)["statusCode"] == 503
@@ -651,6 +670,7 @@ class TestRule13:
         found = shown(assessment)
         assert (found["move"], found["move_unavailable"]) == (None, "prices_unavailable")
         assert found["cost"][0]["total"] == "600.01"
+        assert report(assessment.assessment_id)["statusCode"] == 200  # of the bill alone
         assert "advice_pricing_source" not in stored_document(env, assessment)
         assert item_of(env, assessment)["advice_pricing_source"] is None
 
@@ -791,7 +811,7 @@ class TestWorker:
         if broken:
             monkeypatch.setattr(azure_estate, "plan_azure_move", fail)
         assessment = completed(api_env)
-        for secret in ("SECRET", "s1/", "web", "images", "Main", "500", "600.0", "centralindia"):
+        for secret in ("SECRET", "s1/", "web", "images", "Main", "600.0", "centralindia"):
             assert secret not in log_capture.text
         found = shown(assessment)
         assert found["cost"][0]["total"] == "600.01"

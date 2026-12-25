@@ -56,6 +56,7 @@ from migrateiq.core import inventory
 from migrateiq.core.account_report import build_account_reports
 from migrateiq.core.aws_inventory import AwsInventoryError, parse_aws_inventory
 from migrateiq.core.azure_inventory import AzureInventoryError, parse_azure_inventory
+from migrateiq.core.azure_report import build_azure_reports
 from migrateiq.core.estimate import estimate_documents
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import (
@@ -661,10 +662,8 @@ def _finish_file(
     stem = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}"
     result_key = f"{stem}.json"
     _store(s3, settings, result_key, built.payload, "application/json")
-    build = build_account_reports if kind == KIND_AWS_ACCOUNT else None  # not for Azure yet
-    report_keys = (
-        _file_reports(build, document, stem, s3, settings, deadline, logger) if build else {}
-    )
+    build = build_azure_reports if kind == KIND_AZURE_ESTATE else build_account_reports
+    report_keys = _file_reports(build, document, stem, s3, settings, deadline, logger)
     outcome = settle(
         repo,
         sk,
