@@ -8,17 +8,23 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from migrateiq.common.errors import ValidationError
-from migrateiq.core import aws_inventory, inventory
+from migrateiq.core import aws_inventory, azure_inventory, inventory
 from migrateiq.core.aws_move import MAX_BOTH_SIDES_DAYS
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.tco import InvalidCostError, parse_monthly_cost
-from migrateiq.services.models import CSV_TYPE, EXTENSIONS, JSON_TYPE
+from migrateiq.services.models import (
+    CSV_TYPE,
+    EXTENSIONS,
+    JSON_TYPE,
+    SOURCE_ATTRIBUTE,
+    SOURCE_AZURE,
+)
 from migrateiq.services.pricing_source import available_regions, service_price_regions
 
 MAX_FILE_NAME_LENGTH = 255
 _FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _FORMULA_PREFIX = "=+-@\t\r"
-_UPLOAD_FIELDS = frozenset({"file_name", "size", "content_type"})
+_UPLOAD_FIELDS = frozenset({"file_name", "size", "content_type"})  # source: optional
 _START_FIELDS = frozenset({"current_monthly_cost", "region"})
 _MOVE_FIELDS = frozenset(
     {"target_region", "account", "both_sides_days"}
@@ -30,6 +36,7 @@ class UploadRequest:
     file_name: str
     size: int
     content_type: str
+    source: str | None = None  # SOURCE_AZURE, or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,10 +66,21 @@ class MoveRequest:
         return body
 
 
-def size_limit(content_type: str) -> int:
+@dataclass(frozen=True, slots=True)
+class AzureMoveRequest:
+    """The Region that an Azure estate moves to (docs/azure-assessment-api.md)."""
+
+    target_region: str
+
+    def stored(self) -> dict[str, object]:
+        return {"target_region": self.target_region}
+
+
+def size_limit(content_type: str, source: object = None) -> int:
     """Per-type upload limit. Read at call time so the parser's limits stay the single source."""
     if content_type == JSON_TYPE:
-        return aws_inventory.MAX_BYTES
+        azure = source == SOURCE_AZURE
+        return azure_inventory.MAX_BYTES if azure else aws_inventory.MAX_BYTES
     return inventory.MAX_CSV_BYTES if content_type == CSV_TYPE else inventory.MAX_XLSX_BYTES
 
 
@@ -89,14 +107,19 @@ def _file_name(value: object, content_type: str) -> str:
 
 
 def validate_upload_request(body: Mapping[str, object]) -> UploadRequest:
-    _require_exact_fields(body, _UPLOAD_FIELDS)
+    _require_exact_fields({k: v for k, v in body.items() if k != SOURCE_ATTRIBUTE}, _UPLOAD_FIELDS)
     content_type = body["content_type"]
     if not isinstance(content_type, str) or content_type not in EXTENSIONS:
         raise ValidationError("unsupported_content_type")
+    source = None
+    if SOURCE_ATTRIBUTE in body:
+        if body[SOURCE_ATTRIBUTE] != SOURCE_AZURE or content_type != JSON_TYPE:
+            raise ValidationError("invalid_source")
+        source = SOURCE_AZURE
     size = body["size"]
-    if type(size) is not int or not 1 <= size <= size_limit(content_type):
+    if type(size) is not int or not 1 <= size <= size_limit(content_type, source):
         raise ValidationError("invalid_size")
-    return UploadRequest(_file_name(body["file_name"], content_type), size, content_type)
+    return UploadRequest(_file_name(body["file_name"], content_type), size, content_type, source)
 
 
 def _move_region(value: object) -> str:
@@ -127,14 +150,19 @@ def validate_move(value: object) -> MoveRequest:
     return MoveRequest(target, account == "same", days, sources)
 
 
-def validate_start_request(body: Mapping[str, object]) -> StartRequest | MoveRequest | None:
-    """None for exactly `{}` and a `MoveRequest` for `{"move": {...}}`, the two bodies of an AWS
-    account assessment. Whether that is the right body depends on the stored item:
-    services/starting.py checks it."""
+type AnyStartRequest = StartRequest | MoveRequest | AzureMoveRequest | None
+
+
+def validate_start_request(body: Mapping[str, object]) -> AnyStartRequest:
+    """None for exactly `{}`. A `MoveRequest` for `{"move": {...}}`, of an AWS account assessment,
+    and an `AzureMoveRequest` for `{"target_region": ...}`, of an Azure estate. Whether that is the
+    right body depends on the stored item: services/starting.py checks it."""
     if not body:
         return None
     if set(body) == {"move"}:
         return validate_move(body["move"])
+    if set(body) == {"target_region"}:
+        return AzureMoveRequest(_move_region(body["target_region"]))
     _require_exact_fields(body, _START_FIELDS)
     cost = body["current_monthly_cost"]
     if not isinstance(cost, str):

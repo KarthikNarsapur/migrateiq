@@ -120,32 +120,32 @@ describe("built index.html against the CSP", () => {
     if (outDir) rmSync(outDir, { recursive: true, force: true });
   });
 
-  it("emits static files only: index.html, hashed assets and the collector script", () => {
+  it("emits static files only: index.html, hashed assets and the collector scripts", () => {
     expect(files).toContain("index.html");
     for (const file of files) {
       // Fonts are the self-hosted Roboto files (@fontsource/roboto), served from 'self'.
-      expect(file).toMatch(/^(index\.html|assets\/migrateiq_collect\.py|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
+      expect(file).toMatch(/^(index\.html|assets\/migrateiq_collect(_azure)?\.py|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
     }
     expect(files.some((f) => f.endsWith(".map"))).toBe(false);
   });
 
-  it("serves the collector script unchanged, at an address and with a checksum that the page shows", () => {
-    const published = readFileSync(join(outDir, "assets", "migrateiq_collect.py"));
-    expect(published.equals(readFileSync(resolve(FRONTEND, "..", "collector", "migrateiq_collect.py")))).toBe(true);
+  it.each(["migrateiq_collect.py", "migrateiq_collect_azure.py"])("serves %s unchanged, at an address and with a checksum that the page shows", (script) => {
+    const published = readFileSync(join(outDir, "assets", script));
+    expect(published.equals(readFileSync(resolve(FRONTEND, "..", "collector", script)))).toBe(true);
     const hash = createHash("sha256").update(published).digest("hex");
     const js = files.filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(outDir, f), "utf8")).join("");
     expect(js).toContain(hash);
-    expect(js).toContain(`/assets/migrateiq_collect.py?v=${hash.slice(0, 16)}`);
+    expect(js).toContain(`/assets/${script}?v=${hash.slice(0, 16)}`);
   });
 
   it("does not build without the collector script", () => {
     expect(() => collectorScript(join(outDir, "missing.py"))).toThrow("collector script is missing");
   });
 
-  it("does not build when the page does not show the script's checksum", async () => {
+  it.each(["__COLLECTOR_SHA256__", "__AZURE_COLLECTOR_SHA256__"])("does not build when the page does not show the script's checksum (%s)", async (name) => {
     const other = mkdtempSync(join(tmpdir(), "migrateiq-hash-"));
     try {
-      const wrong = { __COLLECTOR_SHA256__: JSON.stringify("0".repeat(64)) };
+      const wrong = { [name]: JSON.stringify("0".repeat(64)) };
       await expect(
         build({
           root: FRONTEND,

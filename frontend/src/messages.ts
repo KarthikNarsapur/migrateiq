@@ -15,7 +15,7 @@ export interface UserMessage {
 
 const CONNECTION_NOT_FOUND = "This connection was not found. It may already be disconnected.";
 
-export type ErrorContext = "default" | "report" | "delete" | "history" | "aws" | "connections" | "connection-test" | "connection-read";
+export type ErrorContext = "default" | "report" | "delete" | "history" | "aws" | "azure" | "azure-start" | "connections" | "connection-test" | "connection-read";
 
 /** For testing a connection and reading an account. Null: the general words below are right. */
 function describeConnectionAction(error: unknown, reads: boolean): string | null {
@@ -58,9 +58,12 @@ export function describeError(error: unknown, context: ErrorContext = "default")
       correlationId: error.correlationId,
     };
   }
-  if (context === "aws" && error instanceof ApiError && error.status === 400) {
+  if (["aws", "azure", "azure-start"].includes(context) && error instanceof ApiError && error.status === 400) {
     return {
-      text: "The request was not accepted. Check that this is the file the script wrote, then try again.",
+      text:
+        context === "azure-start"
+          ? "The assessment has no AWS Region to move to, or its Region is not offered any more. Choose one to start."
+          : `The request was not accepted. Check that this is the file the script wrote${context === "azure" ? " and the AWS Region" : ""}, then try again.`,
       correlationId: error.correlationId,
     };
   }
@@ -120,6 +123,7 @@ export const UPLOAD_GUARD_MESSAGES = {
   unsupported_type: "Choose an RVTools .xlsx export or a .csv file.",
   empty_file: "The file is empty.",
   too_large: "The file is too large. The limit is 5 MiB for CSV and 10 MiB for .xlsx.",
+  other_script: "This is the file of one of our scripts. Choose an RVTools .xlsx export or a .csv file.",
   invalid_file_name:
     "Rename the file: the name must not contain slashes or control characters, or start with = + - @.",
 } as const;
@@ -129,29 +133,54 @@ export const AWS_GUARD_MESSAGES = {
   ...UPLOAD_GUARD_MESSAGES,
   unsupported_type: "Choose the file the script wrote: migrateiq-aws-inventory.json.",
   too_large: "The file is too large. The limit is 10 MiB.",
+  other_script: "This is the file of our script for Azure. Upload it under Azure to AWS.",
+} as const;
+
+/** The same for the file of the Azure collector script. */
+export const AZURE_GUARD_MESSAGES = {
+  ...UPLOAD_GUARD_MESSAGES,
+  unsupported_type: "Choose the file the script wrote: migrateiq-azure-inventory.json.",
+  too_large: "The file is too large. The limit is 20 MiB.",
+  other_script: "This is the file of our script for AWS. Upload it under AWS to AWS.",
 } as const;
 
 const RUN_AGAIN = "Run the script again and upload the new file as it is, without opening it in an editor that changes it.";
 
-/** Codes of backend/src/migrateiq/core/aws_inventory.py, core/inventory_checks.py and services/processing.py, without "file:". */
-const AWS_FILE_PROBLEMS = new Map([
+/** Whose script wrote a file. Null when that is not known. */
+type Script = "aws" | "azure" | null;
+
+/** For `not_an_inventory`, `file_too_large` and `result_too_large`: what is different for each script. */
+const SCRIPT_WORDS = {
+  aws: { file: "migrateiq-aws-inventory.json", limit: "10 MiB, the most that can be read", what: "This account" },
+  azure: { file: "migrateiq-azure-inventory.json", limit: "20 MiB, the most that can be read", what: "This estate" },
+  unknown: {
+    file: "migrateiq-aws-inventory.json for AWS, or migrateiq-azure-inventory.json for Azure",
+    limit: "the most that can be read",
+    what: "The file",
+  },
+} as const;
+
+/** Codes of backend/src/migrateiq/core/{aws_inventory,azure_inventory,inventory_checks}.py and services/processing.py, without "file:". */
+const SCRIPT_FILE_PROBLEMS = new Map([
   ["empty_file", `The file is empty. ${RUN_AGAIN}`],
-  ["file_too_large", "The file is larger than 10 MiB, the most that can be read."],
   ["too_complex", "The file has more entries than can be read."],
   ["too_many_items", "The file has more entries than can be read."],
-  ["result_too_large", "This account has more data than the results can hold."],
   ["invalid_encoding", `The file is not plain UTF-8 text any more. It may have been saved by another program. ${RUN_AGAIN}`],
   ["malformed_json", `The file is damaged or incomplete. The download may have been cut off. ${RUN_AGAIN}`],
-  ["not_an_inventory", "This is not the file that the script writes. Choose migrateiq-aws-inventory.json."],
   ["unsupported_version", "The file comes from another version of the script. Download the script from this site again, run it and upload the new file."],
 ]);
 
-/** What is wrong with the file of an AWS account. Every other code means that a value in it is not as written. */
-export function awsFileProblem(code: string): string {
-  return AWS_FILE_PROBLEMS.get(code.replace(/^file:/, "")) ?? `The file is not as the script writes it. ${RUN_AGAIN}`;
+/** What is wrong with the file of a script. Every other code means that a value in it is not as written. */
+export function scriptFileProblem(fileCode: string, script: Script): string {
+  const code = fileCode.replace(/^file:/, "");
+  const { file, limit, what } = SCRIPT_WORDS[script ?? "unknown"];
+  if (code === "file_too_large") return `The file is larger than ${limit}.`;
+  if (code === "result_too_large") return `${what} has more data than the results can hold.`;
+  if (code === "not_an_inventory") return `This is not the file that the script writes. Choose ${file}.`;
+  return SCRIPT_FILE_PROBLEMS.get(code) ?? `The file is not as the script writes it. ${RUN_AGAIN}`;
 }
 
-/** Codes that a server list can have as well: words that are true of both. */
+/** Codes that a server list can have as well: words that are true of all. */
 const SHARED_FILE_PROBLEMS = new Map([
   ["file:invalid_input", "The file could not be read."],
   ["file:empty_file", "The file is empty."],
@@ -160,11 +189,11 @@ const SHARED_FILE_PROBLEMS = new Map([
   ["file:result_too_large", "The file has more data than the results can hold."],
 ]);
 
-/** Codes that only the file of an AWS account can have (a test compares them with the backend's). */
-const AWS_ONLY =
-  /^file:(too_complex|malformed_json|not_an_inventory|unsupported_version|duplicate_field|unknown_field|missing_field|wrong_type|invalid_number|out_of_range|invalid_value|text_too_long|control_characters|too_many_items|duplicate_item|unknown_region|inconsistent)$/;
+/** Codes that only the file of a script can have (a test compares them with the backend's). */
+const SCRIPT_ONLY =
+  /^file:(too_complex|malformed_json|not_an_inventory|unsupported_version|duplicate_field|unknown_field|missing_field|wrong_type|invalid_number|out_of_range|invalid_value|text_too_long|control_characters|too_many_items|duplicate_item|unknown_region|unknown_subscription|unknown_resource|inconsistent)$/;
 
 /** The same when it is not known what the assessment is. Null for the codes of a server list. */
 export function unknownFileProblem(code: string): string | null {
-  return AWS_ONLY.test(code) ? awsFileProblem(code) : (SHARED_FILE_PROBLEMS.get(code) ?? null);
+  return SCRIPT_ONLY.test(code) ? scriptFileProblem(code, null) : (SHARED_FILE_PROBLEMS.get(code) ?? null);
 }

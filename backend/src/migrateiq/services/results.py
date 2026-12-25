@@ -5,10 +5,10 @@ is deny by default: the stored flag must be exactly True and the stored source e
 Price List, and the stored result document must agree. Until then the response is a 503 and the
 result object is not even read.
 
-An AWS account assessment has its own check, just as strict: the flag must be exactly True and the
-source exactly the customer's own bill, on the item and in the document, and the document must say
-it is of that kind. Neither kind passes the other's check. Its savings and move, if it has any, also
-need the AWS Price List as the source of their prices.
+An AWS account assessment and an Azure estate have their own check, just as strict: the flag must be
+exactly True and the source exactly the customer's own bill at that provider, on the item and in the
+document, and the document must say it is of that kind. No kind passes the check of another. Savings
+and a move, if there are any, also need the AWS Price List as the source of their prices.
 """
 
 from __future__ import annotations
@@ -32,12 +32,13 @@ from migrateiq.common.tenancy import (
     VIOLATION_EVENT,
     TenantRepository,
 )
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, COST_EXPLORER_SOURCE
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
 from migrateiq.core.tco import suppress_unavailable_savings_plan
 from migrateiq.services.aws_advice import OLDER_RESULT, no_advice
 from migrateiq.services.models import (
     ADVICE_SOURCE,
-    KIND_AWS_ACCOUNT,
+    KIND_AZURE_ESTATE,
+    KIND_SERVERS,
     MAX_RESULT_BYTES,
     REPORT_KEY_ATTRIBUTES,
     AssessmentStatus,
@@ -46,12 +47,15 @@ from migrateiq.services.models import (
     kind_of,
     past_retention,
     past_ttl,
+    presentable,
+    presentable_item,
     result_prefix,
     utc_now,
 )
 from migrateiq.services.processing import Outcome, outcome_from_item
 
 _RESULT_GONE = {"NoSuchKey", "404"}
+MAX_ITEMS_SHOWN = 500  # of an Azure move. The CSV has all that are stored
 # Blocks of the stored result that are passed through when present.
 OPTIONAL_BLOCKS = ("pricing_region", "service_summary", "licences_not_included", "assumptions")
 
@@ -67,19 +71,7 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _presentable(flag: object, source: object) -> bool:
-    return flag is True and source == AWS_PRICE_LIST_SOURCE
-
-
-def _presentable_aws_account(flag: object, source: object) -> bool:
-    return flag is True and source == COST_EXPLORER_SOURCE
-
-
-def _aws_account_outcome(assessment_id: str, document: dict[str, Any], *, reports: bool) -> Outcome:
-    if document.get("kind") != KIND_AWS_ACCOUNT or not _presentable_aws_account(
-        document.get("customer_presentable"), document.get("pricing_source")
-    ):
-        raise ServiceUnavailableError("result_not_customer_presentable")
+def _aws_account(document: dict[str, Any]) -> dict[str, Any]:
     account = document.get("aws")
     if not isinstance(account, dict):
         raise InternalError("result_corrupt")
@@ -91,14 +83,42 @@ def _aws_account_outcome(assessment_id: str, document: dict[str, Any], *, report
         document.get(ADVICE_SOURCE) != AWS_PRICE_LIST_SOURCE
     ):
         raise ServiceUnavailableError("result_not_customer_presentable")
+    return account
+
+
+def _azure_estate(document: dict[str, Any]) -> dict[str, Any]:
+    estate = document.get("azure")
+    if not isinstance(estate, dict) or "move" not in estate:
+        raise InternalError("result_corrupt")
+    move = estate["move"]
+    if move is None:
+        return estate
+    if document.get(ADVICE_SOURCE) != AWS_PRICE_LIST_SOURCE:
+        raise ServiceUnavailableError("result_not_customer_presentable")
+    if not isinstance(move, dict) or not isinstance(move.get("items"), list):
+        raise InternalError("result_corrupt")
+    return estate | {"move": move | {"items": move["items"][:MAX_ITEMS_SHOWN]}}
+
+
+def _bill_outcome(
+    assessment_id: str, kind: str, document: dict[str, Any], *, reports: bool
+) -> Outcome:
+    """The answer for a kind that starts from the customer's own bill."""
+    if document.get("kind") != kind or not presentable(kind, document):
+        raise ServiceUnavailableError("result_not_customer_presentable")
+    shown = (
+        {"azure": _azure_estate(document)}
+        if kind == KIND_AZURE_ESTATE
+        else {"aws": _aws_account(document)}
+    )
     return Outcome(
         200,
         {
             "status": "COMPLETED",
             "assessment_id": assessment_id,
-            "kind": KIND_AWS_ACCOUNT,
+            "kind": kind,
             "reports": reports,
-            "aws": account,
+            **shown,
         },
     )
 
@@ -125,9 +145,7 @@ def get_assessment(
         outcome = outcome_from_item(item)
         return Outcome(200, outcome.body)
 
-    aws_account = kind_of(item) == KIND_AWS_ACCOUNT
-    presentable = _presentable_aws_account if aws_account else _presentable
-    if not presentable(item.get("customer_presentable"), item.get("pricing_source")):
+    if not presentable_item(item):
         raise ServiceUnavailableError("result_not_customer_presentable")
 
     key = item.get("result_key")
@@ -167,14 +185,15 @@ def get_assessment(
         raise InternalError("result_corrupt") from None
     if not isinstance(document, dict) or document.get("assessment_id") != assessment_id:
         raise InternalError("result_mismatch")
-    if aws_account:
+    kind = kind_of(item)
+    if kind != KIND_SERVERS:
         reports = all(item.get(name) for name in REPORT_KEY_ATTRIBUTES.values())
-        return _aws_account_outcome(assessment_id, document, reports=reports)
+        return _bill_outcome(assessment_id, kind, document, reports=reports)
     tco = document.get("tco")
     servers = document.get("servers")
     if not isinstance(tco, dict) or not isinstance(servers, list):
         raise InternalError("result_corrupt")
-    if not _presentable(tco.get("customer_presentable"), tco.get("pricing_source")):
+    if not presentable(KIND_SERVERS, tco):
         raise ServiceUnavailableError("result_not_customer_presentable")
     # Results stored before Savings Plan figures were withheld may hold on-demand numbers under
     # the Savings Plan names; they are never returned.

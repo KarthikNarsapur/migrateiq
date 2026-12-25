@@ -29,6 +29,11 @@ An AWS account assessment has `kind: "aws_account"` and its own body (`docs/aws-
 `components/awsWords.ts`; one that is not known there gets a neutral sentence, never the code. The figures
 are above the tabs "Savings", "Move" (only when one was asked for) and "Your account". The page offers the reports only when the body says `reports: true`.
 
+An Azure assessment has `kind: "azure_estate"` (`docs/azure-assessment-api.md`), checked in `api/azureEstate.ts`. Its words are in
+`components/azureWords.ts` and are those of its reports (`core/azure_words.py`): a test compares the two. The page keeps the order of
+`docs/azure-assessment-design.md`, section 5, has the limits beside each saving, and never adds currencies up. The label "Preview" stays until a real
+Azure bill has been checked.
+
 Results of a server list are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
 "aws-price-list"` (CLAUDE.md rule 13, checked again on this side). Errors are shown as fixed,
 generic messages with the correlation ID only (rule 7). The API exposes `X-Correlation-Id` and
@@ -44,7 +49,9 @@ API Gateway error responses). React escapes all text; there is no
 | `/aws-to-aws` | The steps for an AWS account: the collector script, the upload of its file, and an optional move to compare |
 | `/aws-to-aws/history` | The same for AWS account assessments |
 | `/aws-to-aws/connect` | Connect an AWS account, test it and read it; the overview while that is off (see "Connecting an AWS account") |
-| `/azure-to-aws`, `/gcp-to-aws` | The option's own page: "Coming soon" |
+| `/azure-to-aws` | The steps for an Azure estate: the collector script, the AWS Region to move to and the upload of its file. Marked "Preview" |
+| `/azure-to-aws/history` | The same for Azure assessments |
+| `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
 
@@ -119,7 +126,7 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
   `route` is `null` is plain text marked "Coming soon". To turn one on, add its route to
   `router.ts`, set it on the entry and add its name to the option's `routes`.
 - Each option's name is a link that opens its page and its list; the chevron beside it only opens
-  and closes the list. Azure and GCP to AWS share `components/PlannedScreen.tsx`: the
+  and closes the list. GCP to AWS has `components/PlannedScreen.tsx`: the
   overview's steps and outcomes in planned wording (`planned` beside each text in
   `OverviewScreen.tsx`), and that the option is not available. The inventory format and export tool
   are not decided, so it must not name any.
@@ -146,7 +153,7 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 - Amounts and counts get thousands separators from the digits of the API's decimal strings
   (`components/format.ts`), never through a floating-point number.
 - History (`components/HistoryScreen.tsx`) shows `GET /assessments`: the last 7 days, newest first, no
-  costs. There is one for each kind, `servers` and `aws_account`: the call returns both and the page filters, so a
+  costs. There is one for each kind, `servers`, `aws_account` and `azure_estate`: the call returns all and the page filters, so a
   list that was cut never leads to "there are none". It loads when opened
   and on Refresh, never by itself, and keeps nothing afterwards; the status of an assessment that the
   tracker follows is live. A
@@ -255,12 +262,12 @@ A missing or invalid configuration shows a configuration error page; the app doe
 | `uploadOrigin` | `VITE_UPLOAD_ORIGIN` | `https://<uploads-bucket>.s3.ap-south-1.amazonaws.com` |
 | `reportsOrigin` | `VITE_REPORTS_ORIGIN` | `https://<reports-bucket>.s3.ap-south-1.amazonaws.com` (report links must point exactly here) |
 
-## Collector script
+## Collector scripts
 
-`collector.plugin.ts` copies `collector/migrateiq_collect.py`, from the root of the repository, to
-`assets/migrateiq_collect.py` in the build and gives the AWS to AWS page its address and SHA-256. The
-build fails if the script is missing or if its checksum is not the one in the page. Never commit a copy here. What the page says
-about the script must stay true of it; `tests/aws.test.tsx` ties the command, names, limits and permissions.
+`collector.plugin.ts` copies `collector/migrateiq_collect.py` and `collector/migrateiq_collect_azure.py`, from the root of the
+repository, to `assets/` in the build and gives the AWS to AWS and Azure to AWS pages their address and SHA-256. The
+build fails if a script is missing or if its checksum is not the one in the page. Never commit a copy here. What a page says
+about its script must stay true of it; `tests/aws.test.tsx` and `tests/azure.test.tsx` tie the commands, names, limits and permissions.
 
 ## CSP (CLAUDE.md rule 10)
 

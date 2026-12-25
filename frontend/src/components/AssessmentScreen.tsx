@@ -5,16 +5,23 @@ import { AlertIcon, ArrowRightIcon, CheckIcon, PlusIcon, TrashIcon } from "../la
 import { isRegionCode } from "../regions";
 import type { Route } from "../router";
 import { RouteLink } from "../shell/RouteLink";
-import { awsFileProblem, unknownFileProblem } from "../messages";
+import { scriptFileProblem, unknownFileProblem } from "../messages";
 import { endText, runningText, stageOf, stagesOf } from "../tracker/progress";
 import { kindKnown, type AssessmentTracker, type OptionId, type TrackedAssessment } from "../tracker/tracker";
 import { normaliseMonthlyCost } from "../upload/guard";
 import { AwsResultsView } from "./AwsResultsView";
+import { AzureResultsView } from "./AzureResultsView";
 import { ErrorNotice } from "./ErrorNotice";
 import { MoveFields, NO_MOVE, readMove, type MoveProblem } from "./MoveFields";
 import { Notice } from "./Notice";
-import { REGION_PROBLEM, RegionField } from "./RegionField";
+import { AZURE_REGION, REGION_PROBLEM, RegionField } from "./RegionField";
 import { ResultsView } from "./ResultsView";
+
+const BACK_TEXT: Partial<Record<Route["name"], string>> = {
+  history: "On-Prem to AWS history",
+  "aws-history": "AWS to AWS history",
+  "azure-history": "Azure to AWS history",
+};
 
 /** Where a running assessment is. The status line above it says the same in words. */
 function Stages({ option, current }: { readonly option: OptionId; readonly current: number }) {
@@ -90,6 +97,7 @@ export function AssessmentScreen({
 
   const connected = assessment?.connected === true;
   const isAws = assessment?.option === "aws-to-aws";
+  const isAzure = assessment?.option === "azure-to-aws";
 
   function submitStart(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -98,6 +106,11 @@ export function AssessmentScreen({
       const refused = typeof input === "object" && "field" in input;
       setMoveProblem(refused ? input : null);
       if (!refused) tracker.start(assessmentId, input);
+      return;
+    }
+    if (isAzure) {
+      // Without another choice, the service uses the Region it has stored.
+      tracker.start(assessmentId, isRegionCode(region) ? { targetRegion: region } : "azure_estate");
       return;
     }
     const value = normaliseMonthlyCost(costInput);
@@ -127,8 +140,8 @@ export function AssessmentScreen({
       ? null
       : isAws && connected
         ? "What we read from this account could not be processed. Reading it again will probably not help: run our script in your account and upload the file it writes."
-        : isAws
-        ? awsFileProblem(settled.errors[0] ?? "")
+        : isAws || isAzure
+        ? scriptFileProblem(settled.errors[0] ?? "", isAws ? "aws" : "azure")
         : kindKnown(assessment)
           ? null
           : unknownFileProblem(settled.errors[0] ?? "");
@@ -166,7 +179,7 @@ export function AssessmentScreen({
         <div className="page-head-text">
           <RouteLink to={back} className="back-link">
             Back to{" "}
-            {back.name === "aws-history" ? "AWS to AWS history" : back.name === "history" ? "On-Prem to AWS history" : "overview"}
+            {BACK_TEXT[back.name] ?? "overview"}
           </RouteLink>
           <h1>Assessment</h1>
           <p className="muted">
@@ -277,9 +290,13 @@ export function AssessmentScreen({
         settled.result !== null &&
         (settled.result.kind === "aws_account" ? (
           <AwsResultsView config={config} assessmentId={assessmentId} account={settled.result} />
+        ) : settled.result.kind === "azure_estate" ? (
+          <AzureResultsView config={config} assessmentId={assessmentId} estate={settled.result} />
         ) : (
           <ResultsView config={config} assessmentId={assessmentId} result={settled.result} />
         ))}
+
+      {needsCost && assessment?.error != null && <ErrorNotice error={assessment.error} context="azure-start" />}
 
       {needsCost && (
         <form
@@ -307,6 +324,22 @@ export function AssessmentScreen({
                   setMove(next);
                   setMoveProblem(null);
                 }}
+              />
+            </>
+          ) : isAzure ? (
+            <>
+              <p>
+                This assessment has not started. If its file did not finish uploading, start a new
+                assessment instead. If you already chose an AWS Region for it, that Region is kept.
+                Choose one here to add or change it.
+              </p>
+              <RegionField
+                id="resume-region"
+                label={AZURE_REGION.label}
+                hint={AZURE_REGION.hint}
+                value={region}
+                problem={null}
+                onChange={setRegion}
               />
             </>
           ) : (
@@ -365,7 +398,7 @@ export function AssessmentScreen({
 
       {phase === "failed" && (
         <>
-          <ErrorNotice error={assessment?.error} context={isAws ? "aws" : "default"} />
+          <ErrorNotice error={assessment?.error} context={isAws ? "aws" : isAzure ? "azure" : "default"} />
           <div className="actions">
             <button type="button" className="lp-btn btn-secondary" onClick={() => tracker.retry(assessmentId)}>
               Try again

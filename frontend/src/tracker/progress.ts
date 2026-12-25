@@ -51,7 +51,7 @@ export function endText(state: AssessmentState, connected: boolean): string {
 }
 
 export function stagesOf(option: OptionId): readonly string[] {
-  return ["Malware scan", option === "aws-to-aws" ? "Reading the inventory" : "Sizing and pricing", "Results"];
+  return ["Malware scan", option === "on-prem-to-aws" ? "Sizing and pricing" : "Reading the inventory", "Results"];
 }
 
 /** The index in stagesOf() of what a running assessment is at; -1 while there is no file yet. */

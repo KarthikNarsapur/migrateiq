@@ -4,6 +4,13 @@ import { Notice } from "./Notice";
 
 export const REGION_PROBLEM = "Choose the AWS Region whose prices to use.";
 
+/** The words for the Region that an Azure estate moves to. */
+export const AZURE_REGION = {
+  label: "AWS Region to move to",
+  hint: "Prices differ between Regions. We delete your file after reading it, so another Region later needs a new upload.",
+  problem: "Choose the AWS Region to move to.",
+};
+
 /**
  * The AWS Region to price for, as a native select: keyboard, screen readers and phones know it.
  * Nothing is preselected, because the prices depend on it and nobody should get a default unseen.

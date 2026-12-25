@@ -6,8 +6,8 @@ only checks and signs. What a caller can learn:
 - 404 for an unknown assessment and for another tenant's: the item is read under the caller's
   own TENANT# partition, so the two cases are the same lookup and the same answer. An item past
   its TTL (`expires_at`) is answered the same way, because DynamoDB deletes it only later.
-- 404 for an AWS account assessment without this report, whatever its status: not completed, made
-  before these reports existed, or the report could not be made.
+- 404 for an AWS account assessment or an Azure estate without this report, whatever its status:
+  not completed, made before these reports existed, or the report could not be made.
 - 409 while the assessment is not COMPLETED (still waiting, or ended without a result), and for
   a completed one that has no report key (logged as report_not_available).
 - 503 when the result is not customer presentable (CLAUDE.md rule 13), before any S3 call.
@@ -37,10 +37,9 @@ from migrateiq.common.errors import (
 )
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRepository
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, COST_EXPLORER_SOURCE
 from migrateiq.core.report import CSV_CONTENT_TYPE, PDF_CONTENT_TYPE
 from migrateiq.services.models import (
-    KIND_AWS_ACCOUNT,
+    KIND_SERVERS,
     REPORT_KEY_ATTRIBUTES,
     REPORT_URL_EXPIRY_SECONDS,
     AssessmentStatus,
@@ -50,18 +49,13 @@ from migrateiq.services.models import (
     kind_of,
     past_retention,
     past_ttl,
+    presentable_item,
     result_prefix,
     utc_now,
 )
 
 CONTENT_TYPES = {"pdf": PDF_CONTENT_TYPE, "csv": CSV_CONTENT_TYPE}
 _GONE = {"NoSuchKey", "404", "NotFound"}
-
-
-def _presentable(item: dict[str, Any]) -> bool:
-    aws_account = kind_of(item) == KIND_AWS_ACCOUNT
-    source = COST_EXPLORER_SOURCE if aws_account else AWS_PRICE_LIST_SOURCE
-    return item.get("customer_presentable") is True and item.get("pricing_source") == source
 
 
 def create_report_url(
@@ -84,14 +78,14 @@ def create_report_url(
     if past_ttl(item, now):
         raise NotFoundError("assessment_past_ttl")
     key = item.get(REPORT_KEY_ATTRIBUTES[report_format])
-    if key is None and kind_of(item) == KIND_AWS_ACCOUNT:
-        raise NotFoundError("aws_account_without_this_report")
+    if key is None and kind_of(item) != KIND_SERVERS:
+        raise NotFoundError("result_without_this_report")
     if item.get(STATUS_ATTRIBUTE) != AssessmentStatus.COMPLETED:
         raise ConflictError("report_not_available")
     if past_retention(item, settings.retention_days, now):
         logger.warning("result_expired", assessment_id=assessment_id, reason="retention")
         raise ResultExpiredError("report_expired")
-    if not _presentable(item):
+    if not presentable_item(item):
         raise ServiceUnavailableError("result_not_customer_presentable")
 
     if key is None:

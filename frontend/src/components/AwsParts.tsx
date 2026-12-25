@@ -1,4 +1,4 @@
-/** What the savings and the move of an AWS account share. */
+/** What the results of an AWS account and of an Azure estate share. */
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertIcon } from "../landing/icons";
@@ -91,9 +91,65 @@ export function Cut({ shown, all, order }: { readonly shown: number; readonly al
   ) : null;
 }
 
+/** The rows of all kinds, or of the one that is chosen. */
+export function FilteredTable<T>({
+  id,
+  label,
+  columns,
+  items,
+  all,
+  order,
+  kindOf,
+  row,
+}: {
+  /** Of the select. */
+  readonly id: string;
+  readonly label: string;
+  readonly columns: readonly Column[];
+  readonly items: readonly T[];
+  readonly all: number;
+  /** What the shown ones are, when `items` was cut. */
+  readonly order: string;
+  /** The words for the kind of one. */
+  readonly kindOf: (item: T) => string;
+  readonly row: (item: T) => readonly ReactNode[];
+}) {
+  const [chosen, setChosen] = useState("");
+  const kinds = new Map<string, number>();
+  for (const item of items) kinds.set(kindOf(item), (kinds.get(kindOf(item)) ?? 0) + 1);
+  const visible = chosen === "" ? items : items.filter((item) => kindOf(item) === chosen);
+  return (
+    <>
+      {kinds.size > 1 && (
+        <div className="filter">
+          <label className="field-label" htmlFor={id}>
+            Show
+          </label>
+          <select id={id} className="region-select" value={chosen} onChange={(event) => setChosen(event.target.value)}>
+            <option value="">All kinds ({items.length})</option>
+            {[...kinds].map(([name, count]) => (
+              <option key={name} value={name}>
+                {name} ({count})
+              </option>
+            ))}
+          </select>
+          <p className="visually-hidden" role="status">
+            {chosen !== "" && `${visible.length} of ${items.length} shown`}
+          </p>
+        </div>
+      )}
+      <Cut shown={items.length} all={all} order={order} />
+      {/* Another filter starts again at the first page. */}
+      <StackTable key={chosen} label={label} columns={columns} rows={visible.map(row)} short />
+    </>
+  );
+}
+
 export interface Column {
   readonly title: string;
   readonly num?: boolean;
+  /** For sentences. */
+  readonly wide?: boolean;
 }
 
 /**
@@ -127,8 +183,8 @@ export function StackTable({
         <table role="table" className="data-table stack-table" aria-label={label}>
           <thead role="rowgroup">
             <tr role="row">
-              {columns.map(({ title, num }) => (
-                <th key={title} role="columnheader" scope="col" className={num ? "num" : undefined}>
+              {columns.map(({ title, num, wide }) => (
+                <th key={title} role="columnheader" scope="col" className={num ? "num" : wide ? "col-wide" : undefined}>
                   {title}
                 </th>
               ))}

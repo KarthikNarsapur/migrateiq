@@ -284,7 +284,8 @@ resource "aws_api_gateway_model" "upload_request" {
       size = {
         type    = "integer"
         minimum = 1
-        maximum = 10485760
+        # An Azure inventory file. The Lambda has the lower limits of the others.
+        maximum = 20971520
       }
       content_type = {
         type = "string"
@@ -293,6 +294,11 @@ resource "aws_api_gateway_model" "upload_request" {
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           "application/json",
         ]
+      }
+      # Only for an Azure inventory file. The Lambda refuses it with another content type.
+      source = {
+        type = "string"
+        enum = ["azure"]
       }
     }
   })
@@ -364,6 +370,20 @@ resource "aws_api_gateway_model" "start_request" {
                 }
               }
             }
+          }
+        }
+      },
+      # An Azure inventory file. {} is the form above, also for this one: the Lambda accepts it
+      # when the Region is stored already.
+      {
+        type                 = "object"
+        additionalProperties = false
+        required             = ["target_region"]
+        properties = {
+          target_region = {
+            type      = "string"
+            minLength = 1
+            maxLength = 32
           }
         }
       },

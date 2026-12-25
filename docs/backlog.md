@@ -91,7 +91,7 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P2-2 | Azure stage 1: file format, strict reader, read-only script | done, tested only against a simulated Azure | - |
 | P2-4 | Azure stage 3, before stage 2: mapping to AWS services and cost (`azure-move.md`) | done, not checked with a real bill | - |
 | P2-5 | Azure stage 2: Azure list prices, only for files without a cost, and the exchange rate for bills that are not in USD | open | - |
-| P2-6 | Azure stage 4: page, reports, and the download of the script with its checksum | open | - |
+| P2-6 | Azure stage 4: page, reports, and the download of the script with its checksum (`azure-assessment-design.md`) | done with the label Preview until a real bill is checked | - |
 | P2-3 | A personal Azure account for the real test. Resources running before 31 December, the run on 6 January or later, when the costs of December are final | with the owner | - |
 | P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
 

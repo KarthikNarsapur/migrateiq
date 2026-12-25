@@ -11,7 +11,7 @@ The three existing calls are used, with the same sign-in, tenant rules, malware 
 | `POST /assessments/upload-url` | `content_type` may also be `application/json`, with a `.json` file name, up to 10 MiB |
 | `POST /assessments/{id}/start` | For an `application/json` upload the body is `{}` or `{"move": {...}}`, see below. For the others `current_monthly_cost` and `region` stay required. The wrong body for the file type is a 400 |
 | `GET /assessments/{id}` | When completed, the body below |
-| `GET /assessments` | Every row also has `kind`: `servers` or `aws_account` |
+| `GET /assessments` | Every row also has `kind`: `servers`, `aws_account` or `azure_estate` (`docs/azure-assessment-api.md`) |
 | `GET /assessments/{id}/report/{format}` | The same as for a server list, see "Reports". Without the report it is a 404 `not_found`, whatever the status, as for an unknown assessment |
 
 ## Start body

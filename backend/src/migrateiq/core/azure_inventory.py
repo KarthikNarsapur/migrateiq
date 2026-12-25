@@ -352,7 +352,7 @@ def _subscription_of(resource_id: str) -> str:
 def _build_cost(**fields: Any) -> Cost:
     cost = Cost(**fields)
     if cost.status == "available":
-        wrong = cost.month is None or cost.currency is None
+        wrong = cost.month is None or cost.currency is None or not cost.lines
     else:
         wrong = any(value for name, value in fields.items() if name != "status")
     without_usd = {e.usd is None for e in (*cost.lines, *cost.charges, *cost.resources)}

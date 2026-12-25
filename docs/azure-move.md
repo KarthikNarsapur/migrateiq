@@ -3,7 +3,7 @@
 `backend/src/migrateiq/core/azure_move.py` maps an Azure estate to AWS and compares the cost. It is a pure calculation:
 `plan_azure_move(inventory, prices, sizes, target_region)` returns an `AzureMovePlan`. The input is the file of
 `docs/azure-inventory-format.md`, already read, and the price files of the target Region (`service_prices` and `price_snapshots`).
-Nothing calls it yet. Why it exists: `docs/phase-2-plan.md`, stage 3.
+`services/azure_estate.py` calls it for an assessment (`azure-assessment-api.md`). Why it exists: `docs/phase-2-plan.md`, stage 3.
 
 ## Rules
 

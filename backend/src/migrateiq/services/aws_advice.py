@@ -50,7 +50,7 @@ _NEW_TYPE = frozenset({Kind.SMALLER, Kind.NEWER, Kind.GRAVITON})
 type _Load = Callable[[str], ServicePrices]
 
 
-class _UnavailableError(Exception):
+class UnavailableError(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
@@ -63,9 +63,9 @@ def advice(
     ServiceUnavailableError."""
     load = cache(load)
     fields = no_advice(None, move)
-    fields |= _attempt("savings", lambda: _savings(inventory, load), logger)
+    fields |= attempt("savings", lambda: _savings(inventory, load), logger)
     if move is not None:
-        fields |= _attempt("move", lambda: _move(inventory, move, load), logger)
+        fields |= attempt("move", lambda: _move(inventory, move, load), logger)
     return fields
 
 
@@ -79,16 +79,18 @@ def no_advice(code: str | None, move: object) -> dict[str, Any]:
     }
 
 
-def _attempt(name: str, build: Callable[[], dict[str, Any]], logger: Any) -> dict[str, Any]:
+def attempt(
+    name: str, build: Callable[[], dict[str, Any]], logger: Any, event: str = FAILED_EVENT
+) -> dict[str, Any]:
     try:
         return {name: build(), f"{name}_unavailable": None}
-    except _UnavailableError as error:
+    except UnavailableError as error:
         code = error.code
     except ServiceUnavailableError:  # logged where the prices are refused
         code = PRICES_UNAVAILABLE
     except Exception as error:  # noqa: BLE001 - the inventory and the bill are still right
         # Only the type: the message can hold values of the file.
-        logger.error(FAILED_EVENT, part=name, error_type=type(error).__name__)
+        logger.error(event, part=name, error_type=type(error).__name__)
         code = CALCULATION_FAILED
     return {name: None, f"{name}_unavailable": code}
 
@@ -109,15 +111,15 @@ def _time(value: datetime | None) -> str | None:
 def _savings(inventory: AwsInventory, load: _Load) -> dict[str, Any]:
     used = resource_regions(inventory)
     if not used:
-        raise _UnavailableError(NO_RESOURCES)
+        raise UnavailableError(NO_RESOURCES)
     priced = used & service_price_regions()
     if not priced:
-        raise _UnavailableError(PRICES_UNAVAILABLE)
+        raise UnavailableError(PRICES_UNAVAILABLE)
     prices = {region: load(region) for region in sorted(priced)}
     costs = compute_costs(inventory, prices)
     found = find_savings(inventory, costs, prices)
     if found.customer_presentable is not True:
-        raise _UnavailableError(PRICES_UNAVAILABLE)
+        raise UnavailableError(PRICES_UNAVAILABLE)
 
     # From the exact amount, so that it is the same figure as in `cost`.
     today = found.today if costs.bill is None else costs.bill
@@ -247,12 +249,12 @@ def _move(inventory: AwsInventory, move: MoveRequest, load: _Load) -> dict[str, 
     moving = used & set(sources)
     if not moving:
         lost = set(wanted) & without_prices
-        raise _UnavailableError(PRICES_UNAVAILABLE if lost else NOTHING_TO_MOVE)
+        raise UnavailableError(PRICES_UNAVAILABLE if lost else NOTHING_TO_MOVE)
     prices = {region: load(region) for region in sorted(moving | {target})}
     choices = MoveChoices(tuple(sources), target, move.same_account, move.both_sides_days)
     plan = plan_move(inventory, prices, choices)
     if plan.customer_presentable is not True:
-        raise _UnavailableError(PRICES_UNAVAILABLE)
+        raise UnavailableError(PRICES_UNAVAILABLE)
 
     compared = any(one.compared for one in plan.services)
     unavailable = no_estimate(plan)
