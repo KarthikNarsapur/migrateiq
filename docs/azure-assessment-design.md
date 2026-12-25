@@ -1,6 +1,6 @@
 # Azure to AWS: page, API and reports (stage 4)
 
-Status: **waiting for the owner's approval.** The API Gateway change in section 3 is infrastructure. Why it exists: `phase-2-plan.md`.
+Status: **approved by the owner on 2026-12-25**, with the API Gateway change in section 3. The exact fields are in `azure-assessment-api.md`. Why it exists: `phase-2-plan.md`.
 
 ## 1. What the customer does
 
@@ -37,7 +37,7 @@ No new AWS cost apart from the requests themselves.
 (compared, not compared, not analysed), the comparison, the items, the services that are not analysed, the data to move, and what is not priced.
 
 - Money is a string with two decimals or null, never zero in place of "not known".
-- Items: at most 500 on the page, the most expensive first, and all of them in the CSV up to its limit, with the full number stated.
+- Items: at most 500 on the page and 5,000 in the CSV, the most expensive first, with the full number stated.
 - An item has its IDs in `resources`, because a group of Azure SQL databases and a PostgreSQL server can share one `id`.
 - A result is stored as customer presentable only when `plan_azure_move` says so (rule 13), and that is checked again on every read, for the page
   and for both reports.
