@@ -53,6 +53,10 @@ const WORDS = {
     option: "AWS to AWS",
     empty: "Your assessments are listed here once you have started one for an AWS account.",
   },
+  azure_estate: {
+    option: "Azure to AWS",
+    empty: "Your assessments are listed here once you have started one for an Azure estate.",
+  },
 } as const;
 
 const counted = (n: number): string => `${n} ${n === 1 ? "assessment" : "assessments"}`;
@@ -112,7 +116,7 @@ function Row({
 }
 
 /**
- * The assessments of one kind of the last days: the service sends both kinds in one list. Loaded when the page is opened and on Refresh, never by itself,
+ * The assessments of one kind of the last days: the service sends all kinds in one list. Loaded when the page is opened and on Refresh, never by itself,
  * and kept only while the page is shown. The status of an assessment that the tracker follows is live.
  */
 export function HistoryScreen({

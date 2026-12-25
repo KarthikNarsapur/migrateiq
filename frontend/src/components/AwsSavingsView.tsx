@@ -1,9 +1,8 @@
 /** How to pay less for what is in an AWS account. Every name comes from the customer's file. */
 
-import { useState } from "react";
 import type { AwsAccount, AwsCost } from "../api/awsAccount";
 import type { Savings, Suggestion } from "../api/awsAdvice";
-import { Cut, counted, day, regionList, RegionCell, Sentences, StackTable, Tile, TileNote, usd, Warning } from "./AwsParts";
+import { Cut, counted, day, FilteredTable, regionList, RegionCell, Sentences, StackTable, Tile, TileNote, usd, Warning } from "./AwsParts";
 import {
   CHECK_ENGINE,
   CONFIDENCE,
@@ -102,47 +101,23 @@ const row = (one: Suggestion) => [
 
 /** The suggestions of all kinds, or of the one that is chosen. */
 function Suggestions({
-  id,
-  label,
   rows,
-  all,
+  ...rest
 }: {
   readonly id: string;
   readonly label: string;
   readonly rows: readonly Suggestion[];
   readonly all: number;
 }) {
-  const [chosen, setChosen] = useState("");
-  const kinds = new Map<string, number>();
-  for (const { kind } of rows) {
-    const name = say(kind, KIND, OTHER_KIND);
-    kinds.set(name, (kinds.get(name) ?? 0) + 1);
-  }
-  const visible = chosen === "" ? rows : rows.filter(({ kind }) => say(kind, KIND, OTHER_KIND) === chosen);
   return (
-    <>
-      {kinds.size > 1 && (
-        <div className="filter">
-          <label className="field-label" htmlFor={id}>
-            Show
-          </label>
-          <select id={id} className="region-select" value={chosen} onChange={(event) => setChosen(event.target.value)}>
-            <option value="">All kinds ({rows.length})</option>
-            {[...kinds].map(([name, count]) => (
-              <option key={name} value={name}>
-                {name} ({count})
-              </option>
-            ))}
-          </select>
-          <p className="visually-hidden" role="status">
-            {chosen !== "" && `${visible.length} of ${rows.length} shown`}
-          </p>
-        </div>
-      )}
-      <Cut shown={rows.length} all={all} order="largest" />
-      {/* Another filter starts again at the first page. */}
-      <StackTable key={chosen} label={label} columns={COLUMNS} rows={visible.map(row)} short />
-    </>
+    <FilteredTable
+      {...rest}
+      columns={COLUMNS}
+      items={rows}
+      order="largest"
+      kindOf={({ kind }) => say(kind, KIND, OTHER_KIND)}
+      row={row}
+    />
   );
 }
 

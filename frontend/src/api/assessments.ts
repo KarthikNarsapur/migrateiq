@@ -1,11 +1,13 @@
 /**
  * The assessment API contract (backend/src/migrateiq/handlers and services, docs/assessment-flow.md):
  *
- *   POST /assessments/upload-url        {file_name, size, content_type}
+ *   POST /assessments/upload-url        {file_name, size, content_type}, and source: "azure" for the file
+ *                                       of an Azure estate (docs/azure-assessment-api.md)
  *        -> 200 {assessment_id, upload: {url, fields}, expires_in}   (pre-signed S3 POST form)
  *   POST /assessments/{id}/start        {current_monthly_cost: "1234.56", region: "eu-west-1"}
  *                                       or {} or {move: {...}} for the file of an AWS account
- *                                       (docs/aws-assessment-api.md)
+ *                                       (docs/aws-assessment-api.md), or {target_region: "ap-south-1"}
+ *                                       or {} for the file of an Azure estate
  *        -> 202 {status: "PENDING"}            scan not finished: call start again later
  *        -> 202 {status: "QUEUED", assessment_id}
  *        -> 202 {status: "READING"}            a connected account that is still being read; GET says it too
@@ -31,6 +33,7 @@
 import type { AppConfig } from "../config";
 import type { UploadContentType } from "../upload/guard";
 import { parseAwsAccount, type AwsAccount } from "./awsAccount";
+import { parseAzureEstate, type AzureEstate } from "./azureEstate";
 import { isRecord, isUtcTimestamp } from "./check";
 import { apiRequest } from "./client";
 
@@ -81,11 +84,24 @@ export interface AwsMoveStart {
   };
 }
 
+/** The file of an Azure estate, with the AWS Region to move to. */
+export interface AzureStart {
+  readonly targetRegion: string;
+}
+
 /**
  * What an assessment is started with. The first start decides; a repeat with other values is no error.
- * The file of an AWS account needs no answers from the user.
+ * The file of an AWS account needs no answers from the user. For that of an Azure estate, `azure_estate`
+ * means the Region that the service has stored.
  */
-export type StartInput = ServerListStart | "aws_account" | AwsMoveStart;
+export type StartInput = ServerListStart | "aws_account" | AwsMoveStart | "azure_estate" | AzureStart;
+
+function startBody(input: StartInput): Record<string, unknown> {
+  if (typeof input === "string") return {};
+  if ("move" in input) return { move: input.move };
+  if ("targetRegion" in input) return { target_region: input.targetRegion };
+  return { current_monthly_cost: input.currentMonthlyCost, region: input.region };
+}
 
 export type Cell = string | number | boolean | null;
 
@@ -135,7 +151,7 @@ export type AssessmentState =
   | { readonly status: "READING" }
   | { readonly status: "PENDING" }
   | { readonly status: "QUEUED" }
-  | { readonly status: "COMPLETED"; readonly result: AssessmentResult | AwsAccount | null }
+  | { readonly status: "COMPLETED"; readonly result: AssessmentResult | AwsAccount | AzureEstate | null }
   | { readonly status: "REJECTED" }
   | { readonly status: "INVALID"; readonly errors: readonly string[] }
   /** `code`: why a connected account was not read. Not checked against the known ones: never show it. */
@@ -203,15 +219,23 @@ export function parseUploadTicket(
   return { assessmentId, url: parsed.toString(), fields: checked, expiresIn };
 }
 
+export interface UploadDetails {
+  readonly fileName: string;
+  readonly size: number;
+  readonly contentType: UploadContentType;
+  /** Only for the file of the Azure script. */
+  readonly source?: "azure";
+}
+
 export async function requestUpload(
   config: AppConfig,
-  file: { readonly fileName: string; readonly size: number; readonly contentType: UploadContentType },
+  file: UploadDetails,
   signal?: AbortSignal,
 ): Promise<UploadTicket> {
   const response = await apiRequest(config, {
     method: "POST",
     path: "/assessments/upload-url",
-    body: { file_name: file.fileName, size: file.size, content_type: file.contentType },
+    body: { file_name: file.fileName, size: file.size, content_type: file.contentType, ...(file.source && { source: file.source }) },
     ...(signal && { signal }),
   });
   return parseUploadTicket(response.body, config, file.contentType);
@@ -306,11 +330,16 @@ function parseBlocks(body: Record<string, unknown>): Partial<AssessmentResult> {
   return out;
 }
 
-function parseResult(body: Record<string, unknown>): AssessmentResult | AwsAccount | null {
+function parseResult(body: Record<string, unknown>): AssessmentResult | AwsAccount | AzureEstate | null {
   if (body.kind !== undefined) {
-    const account = body.kind === "aws_account" ? parseAwsAccount(body.aws, body.reports) : null;
-    if (account === null) throw new UnexpectedResponseError("result");
-    return account;
+    const found =
+      body.kind === "aws_account"
+        ? parseAwsAccount(body.aws, body.reports)
+        : body.kind === "azure_estate"
+          ? parseAzureEstate(body.azure, body.reports)
+          : null;
+    if (found === null) throw new UnexpectedResponseError("result");
+    return found;
   }
   if (!("tco" in body) && !("servers" in body)) return null;
   const tco = flatRecord(body.tco, "result");
@@ -365,12 +394,7 @@ export async function startAssessment(
   const response = await apiRequest(config, {
     method: "POST",
     path: assessmentPath(assessmentId, "/start"),
-    body:
-      input === "aws_account"
-        ? {}
-        : "move" in input
-          ? { move: input.move }
-          : { current_monthly_cost: input.currentMonthlyCost, region: input.region },
+    body: startBody(input),
     ...(signal && { signal }),
   });
   return parseState(response.body);
@@ -412,7 +436,7 @@ export interface HistoryRow {
   readonly status: AssessmentState["status"];
   /** Null when not known. */
   readonly serversTotal: number | null;
-  readonly kind: "servers" | "aws_account";
+  readonly kind: "servers" | "aws_account" | "azure_estate";
   /** Read through a connection, not from an uploaded file. */
   readonly connected: boolean;
 }
@@ -433,7 +457,7 @@ function historyRow(value: unknown): HistoryRow | null {
   // A backend from before AWS account assessments does not say it, and has server lists only.
   const { kind = "servers" } = value;
   if (typeof id !== "string" || !UUID.test(id) || !isUtcTimestamp(createdAt) || !STATUSES.has(status)) return null;
-  if (kind !== "servers" && kind !== "aws_account") return null;
+  if (kind !== "servers" && kind !== "aws_account" && kind !== "azure_estate") return null;
   if (typeof connected !== "boolean" || (connected && kind !== "aws_account") || (status === "READING" && !connected)) return null;
   // Counted in code points, as the backend does.
   if (typeof name !== "string" || name === "" || [...name].length > MAX_FILE_NAME_LENGTH) return null;

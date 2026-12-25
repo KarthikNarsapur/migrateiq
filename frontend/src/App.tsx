@@ -10,6 +10,7 @@ import { getSession, subscribe } from "./auth/tokenStore";
 import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
 import { AwsScreen, EMPTY_AWS_DRAFT, type AwsDraft } from "./components/AwsScreen";
+import { AzureScreen, EMPTY_AZURE_DRAFT, type AzureDraft } from "./components/AzureScreen";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
@@ -55,6 +56,12 @@ export function App({
   return <SignedInApp key={known.number} config={config} route={route} email={session.email} />;
 }
 
+const LISTS = {
+  history: { kind: "servers", start: "upload" },
+  "aws-history": { kind: "aws_account", start: "aws-to-aws" },
+  "azure-history": { kind: "azure_estate", start: "azure-to-aws" },
+} as const;
+
 /** Mounted only while there is a session, so everything it remembers goes away with the session. */
 function SignedInApp({
   config,
@@ -70,6 +77,7 @@ function SignedInApp({
   useEffect(() => tracker.connect(), [tracker]);
   const [draft, setDraft] = useState<UploadDraft>(EMPTY_DRAFT);
   const [awsDraft, setAwsDraft] = useState<AwsDraft>(EMPTY_AWS_DRAFT);
+  const [azureDraft, setAzureDraft] = useState<AzureDraft>(EMPTY_AZURE_DRAFT);
 
   function open(id: string): void {
     navigate({ name: "assessment", assessmentId: id });
@@ -84,7 +92,9 @@ function SignedInApp({
       ? [{ name: "overview" }, { name: "overview" }]
       : assessmentOption === "aws-to-aws"
         ? [{ name: "aws-history" }, { name: "aws-to-aws" }]
-        : [{ name: "history" }, { name: "upload" }];
+        : assessmentOption === "azure-to-aws"
+          ? [{ name: "azure-history" }, { name: "azure-to-aws" }]
+          : [{ name: "history" }, { name: "upload" }];
 
   function deleted(id: string): void {
     tracker.forget(id);
@@ -131,6 +141,17 @@ function SignedInApp({
             open(id);
           }}
         />
+      ) : route.name === "azure-to-aws" ? (
+        <AzureScreen
+          tracker={tracker}
+          assessments={assessments}
+          draft={azureDraft}
+          onDraft={setAzureDraft}
+          onUploaded={(id) => {
+            setAzureDraft(EMPTY_AZURE_DRAFT);
+            open(id);
+          }}
+        />
       ) : route.name === "aws-connect" && config.accountReaderRoleArn !== null ? (
         <ConnectScreen
           config={config}
@@ -138,14 +159,14 @@ function SignedInApp({
           onReading={(id, label, input) => tracker.follow(id, label, input)}
           onOpen={open}
         />
-      ) : route.name === "history" || route.name === "aws-history" ? (
+      ) : route.name === "history" || route.name === "aws-history" || route.name === "azure-history" ? (
         <HistoryScreen
           key={route.name}
-          kind={route.name === "history" ? "servers" : "aws_account"}
+          kind={LISTS[route.name].kind}
           tracker={tracker}
           assessments={assessments}
           failedUploads={failedUploads}
-          onNew={() => navigate({ name: route.name === "history" ? "upload" : "aws-to-aws" })}
+          onNew={() => navigate({ name: LISTS[route.name].start })}
         />
       ) : route.name === "overview" ? (
         <OverviewScreen assessments={assessments} onStart={() => navigate({ name: "upload" })} />

@@ -50,8 +50,8 @@ const NO_COST: Record<Exclude<AwsCost["status"], "available">, string> = {
   error: "The script could not read the costs. Run it again to try once more.",
 };
 
-const MONTH = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
-const TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+export const MONTH = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+export const TIME = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
 const percent = (value: number | null): string => (value === null ? "—" : value.toFixed(1));
 
@@ -67,7 +67,7 @@ function unreadGroups(unread: AwsAccount["unread"]): ReadonlyArray<readonly [str
 
 const isZero = ({ amount }: CostRow): boolean => /^-?0\.00$/.test(amount);
 
-function CostTable({
+export function CostTable({
   title,
   column,
   rows,

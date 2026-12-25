@@ -46,7 +46,7 @@ export function useUpload(
     submitting.current = true;
     try {
       setPhase("checking");
-      const checked = await checkFile(file, accepted);
+      const checked = await checkFile(file, accepted, option === "azure-to-aws" ? "azure" : "aws");
       if (!checked.ok) {
         if (!shown.current) tracker.uploadFailedAway(null);
         return checked.reason;

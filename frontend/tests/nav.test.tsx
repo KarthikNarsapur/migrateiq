@@ -16,7 +16,7 @@ const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
 const UPLOAD = "/on-prem/new";
 const HISTORY = "/on-prem/history";
 const OPTIONS = ["On-Prem to AWS", "AWS to AWS", "Azure to AWS", "GCP to AWS"];
-const LATER = OPTIONS.slice(2);
+const LATER = OPTIONS.slice(3);
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 let fetchMock: ReturnType<typeof vi.spyOn>;
@@ -87,6 +87,7 @@ describe("routes", () => {
     ["/aws-to-aws/history", { name: "aws-history" }],
     ["/aws-to-aws/connect", { name: "aws-connect" }],
     ["/azure-to-aws", { name: "azure-to-aws" }],
+    ["/azure-to-aws/history", { name: "azure-history" }],
     ["/gcp-to-aws", { name: "gcp-to-aws" }],
     [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],
   ])("%s goes both ways", (path, route) => {
@@ -94,7 +95,7 @@ describe("routes", () => {
     expect(pathFor(route)).toBe(path);
   });
 
-  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/aws-to-aws/history/", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
+  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/aws-to-aws/history/", "/azure-to-aws/connect", "/azure-to-aws/new", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
     "unknown path %s shows the overview and asks for nothing of its own",
     (path) => {
       expect(parseRoute(path)).toEqual({ name: "overview" });
@@ -118,7 +119,7 @@ describe("menu", () => {
       expect(get(item, ".app-nav-link").textContent).toBe(OPTIONS[index]);
       const names = [...get(item, "ul").children].map((li) => li.textContent);
       expect(names).toEqual(
-        index < 2 ? ["New assessment", "History"] : ["New assessment Coming soon", "History Coming soon"],
+        index < 3 ? ["New assessment", "History"] : ["New assessment Coming soon", "History Coming soon"],
       );
     });
   });
@@ -161,7 +162,7 @@ describe("menu", () => {
       expect(entries(view, label).querySelector("a, button")).toBeNull();
     }
     const soon = [...view.querySelectorAll<HTMLElement>(".app-nav-soon")];
-    expect(soon).toHaveLength(4);
+    expect(soon).toHaveLength(2);
     for (const entry of soon) {
       expect(entry.closest("a, button, [tabindex]")).toBeNull();
       expect(entry.textContent).toContain("Coming soon");
@@ -223,6 +224,7 @@ describe("menu", () => {
   it.each([
     ["servers", "On-Prem to AWS", HISTORY],
     ["aws_account", "AWS to AWS", "/aws-to-aws/history"],
+    ["azure_estate", "Azure to AWS", "/azure-to-aws/history"],
   ])("marks the option on an assessment as soon as its kind (%s) is known, and does not guess before", async (kind, label, path) => {
     let answer: (response: Response) => void = () => undefined;
     fetchMock.mockImplementation((url: unknown) =>
@@ -303,9 +305,9 @@ describe("menu on small screens", () => {
 
   it("stays open while options are opened and closed", () => {
     const view = open();
-    act(() => toggle(view, "Azure to AWS").click());
-    expect(expanded(view)).toEqual(["On-Prem to AWS", "Azure to AWS"]);
-    act(() => get(entries(view, "Azure to AWS"), ".app-nav-soon").click());
+    act(() => toggle(view, "GCP to AWS").click());
+    expect(expanded(view)).toEqual(["On-Prem to AWS", "GCP to AWS"]);
+    act(() => get(entries(view, "GCP to AWS"), ".app-nav-soon").click());
     expect(isOpen(view)).toBe(true);
   });
 
@@ -320,7 +322,6 @@ describe("menu on small screens", () => {
 
 describe("the options that are not available yet", () => {
   const PLANNED = [
-    ["Azure to AWS", "/azure-to-aws", "existing Azure"],
     ["GCP to AWS", "/gcp-to-aws", "existing Google Cloud"],
   ] as const;
 
@@ -370,11 +371,7 @@ describe("the options that are not available yet", () => {
     expect(copy).not.toMatch(/RVTools|vCenter|VMware|vInfo|\.xlsx|CSV|PDF|MiB|5,000|Mumbai|utilisation|History|20\d\d/i);
     expect(regionsNamed(main)).toEqual([]);
     for (const column of CSV_COLUMNS.filter((name) => name.includes("_"))) expect(copy).not.toContain(column);
-    for (const [other, , theirs] of PLANNED) {
-      if (other === label) continue;
-      expect(copy).not.toContain(other);
-      expect(copy).not.toContain(`your ${theirs} servers`);
-    }
+    for (const other of OPTIONS.slice(1)) if (other !== label) expect(copy).not.toContain(other);
     expect(copy).toContain(`your ${source} servers`);
   });
 
