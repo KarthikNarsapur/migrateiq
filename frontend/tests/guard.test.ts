@@ -98,6 +98,30 @@ describe("checkFile for the file of the AWS script", () => {
   });
 });
 
+describe("checkFile tells the files of the two scripts apart", () => {
+  const head = (text: string) => [...new TextEncoder().encode(text)];
+  const AWS = head('{"format":"migrateiq-aws-inventory","version":3');
+  const AZURE = head('{ "format": "migrateiq-azure-inventory", "version": 1');
+  const ok = { ok: true, contentType: JSON_TYPE, fileName: "a.json" };
+
+  it("by the beginning of the file, whatever its size", async () => {
+    await expect(checkFile(fakeFile("a.json", 100, JSON_TYPE, AWS), SCRIPT_FILE_TYPES)).resolves.toEqual(ok);
+    await expect(checkFile(fakeFile("a.json", 100, JSON_TYPE, AZURE), SCRIPT_FILE_TYPES, "azure")).resolves.toEqual(ok);
+    const wrong = { ok: false, reason: "other_script" };
+    await expect(checkFile(fakeFile("a.json", 100, JSON_TYPE, AWS), SCRIPT_FILE_TYPES, "azure")).resolves.toEqual(wrong);
+    await expect(checkFile(fakeFile("a.json", MAX_JSON_BYTES + 1, JSON_TYPE, AZURE), SCRIPT_FILE_TYPES)).resolves.toEqual(wrong);
+  });
+
+  it("allows 20 MiB for Azure only, and leaves an unknown beginning to the service", async () => {
+    const other = head('{"x":1}');
+    await expect(checkFile(fakeFile("a.json", 20 * 1024 * 1024, JSON_TYPE, AZURE), SCRIPT_FILE_TYPES, "azure")).resolves.toEqual(ok);
+    await expect(checkFile(fakeFile("a.json", 100, JSON_TYPE, other), SCRIPT_FILE_TYPES, "azure")).resolves.toEqual(ok);
+    const large = { ok: false, reason: "too_large" };
+    await expect(checkFile(fakeFile("a.json", 20 * 1024 * 1024 + 1, JSON_TYPE, AZURE), SCRIPT_FILE_TYPES, "azure")).resolves.toEqual(large);
+    await expect(checkFile(fakeFile("a.json", MAX_JSON_BYTES + 1, JSON_TYPE, other), SCRIPT_FILE_TYPES)).resolves.toEqual(large);
+  });
+});
+
 describe("normaliseMonthlyCost", () => {
   it.each(["0", "12500", "12500.5", "12500.50", "100000000"])("accepts %s", (value) => {
     expect(normaliseMonthlyCost(value)).toBe(value);

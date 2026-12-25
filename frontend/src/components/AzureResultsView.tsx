@@ -10,8 +10,8 @@ import { day, FilteredTable, Sentences, StackTable, Tile, TileNote, usd, Warning
 import { CostTable, MONTH, TIME } from "./AwsResultsView";
 import { OTHER_NOT_INCLUDED, OTHER_REASON, OTHER_WARNING, say, sayAll } from "./awsWords";
 import {
+  AWS_SERVICE,
   COST_STATUS,
-  COST_WARNING,
   KIND,
   MOVE_UNAVAILABLE,
   NO_SAVING,
@@ -19,10 +19,10 @@ import {
   NOTE,
   OTHER_COST_STATUS,
   OTHER_KIND,
-  OTHER_PART,
-  PART,
+  OTHER_UNREAD,
   REASON,
-  TARGET_SERVICE,
+  UNREAD,
+  WARNING,
 } from "./azureWords";
 import { grouped, isAboveZero } from "./format";
 import { Notice } from "./Notice";
@@ -35,6 +35,10 @@ const COUNTS: readonly AzureCount[] = ["servers", "scale_sets", "disks", "databa
 
 const kindWords = (kind: string): readonly [string, string] => (Object.hasOwn(KIND, kind) ? KIND[kind] : undefined) ?? OTHER_KIND;
 const things = (count: number): string => `${grouped(count)} ${count === 1 ? "item" : "items"}`;
+
+/** Whether a subscription did not give all of `part`: a zero can then be wrong. */
+const isUnread = (subscriptions: readonly AzureSubscription[], part: AzureCount): boolean =>
+  subscriptions.some(({ unread }) => unread.includes(part));
 
 /** "0.89" as "89%". The API never rounds it up, so a zero can still be a little. */
 function sharePercent(share: string, compared: string): string {
@@ -51,7 +55,7 @@ function Today({ estate: { cost, month, subscriptions } }: { readonly estate: Az
           `The cost of ${grouped(without.length)} ${without.length === 1 ? "subscription is" : "subscriptions are"} not known and not in here. The list of subscriptions below says why.`,
         ]
       : []),
-    ...sayAll(subscriptions.flatMap((one) => one.warnings), COST_WARNING, OTHER_WARNING),
+    ...sayAll(subscriptions.flatMap((one) => one.warnings), WARNING, OTHER_WARNING),
   ];
   return (
     <section className="results" aria-labelledby="today-heading">
@@ -149,7 +153,7 @@ function Comparison({ move }: { readonly move: AzureMove }) {
           </dl>
           <Panel title="The two sides">
             <p>
-              Only {things(items)} that {items === 1 ? "has" : "have"} a known cost today and an AWS price that fits it.
+              This counts only the {things(items)} that {items === 1 ? "has" : "have"} a known cost today and an AWS price that fits it.
             </p>
             <table className="key-values">
               <tbody>
@@ -250,7 +254,7 @@ const COLUMNS = [
   { title: "Azure, last month", num: true },
   { title: "On AWS" },
   { title: "AWS, a month", num: true },
-  { title: "Compared, and what to know" },
+  { title: "Compared, and what to know", wide: true },
 ];
 
 /** The name of an ID like "s1/shop/web-1", and where it is. */
@@ -298,7 +302,7 @@ function itemRow(one: AzureItem, subscriptions: ReadonlyMap<string, string>) {
         {one.count > 1 && `${grouped(one.count)} × `}
         {one.target !== null && <bdi className="lp-chip">{one.target}</bdi>}
         <span className={one.target === null ? undefined : "cell-detail"}>
-          {say(one.kind, TARGET_SERVICE, "AWS")}
+          {say(one.kind, AWS_SERVICE, "AWS")}
           {one.multiAz && ", Multi-AZ"}
         </span>
       </>
@@ -376,10 +380,10 @@ function Subscriptions({ estate: { subscriptions, counts } }: { readonly estate:
             columns={[{ title: "Subscription" }, { title: "Could not be read, or only in part" }, { title: "Cost" }]}
             rows={subscriptions.map(({ name, unread, warnings, costStatus }) => [
               <bdi key="name">{name}</bdi>,
-              unread.length === 0 ? "Nothing" : <Warning key="unread">{sayAll(unread, PART, OTHER_PART).join(", ")}</Warning>,
+              unread.length === 0 ? "Nothing" : <Warning key="unread">{sayAll(unread, UNREAD, OTHER_UNREAD).join(", ")}</Warning>,
               <>
-                {costStatus === "available" ? "Known" : <Warning>{say(costStatus, COST_STATUS, OTHER_COST_STATUS)}</Warning>}
-                {sayAll(warnings, COST_WARNING, OTHER_WARNING).map((warning) => (
+                {costStatus === "available" ? COST_STATUS.available : <Warning>{say(costStatus, COST_STATUS, OTHER_COST_STATUS)}</Warning>}
+                {sayAll(warnings, WARNING, OTHER_WARNING).map((warning) => (
                   <Warning key={warning}>{warning}</Warning>
                 ))}
               </>,
@@ -393,7 +397,7 @@ function Subscriptions({ estate: { subscriptions, counts } }: { readonly estate:
               {COUNTS.map((kind) => (
                 <tr key={kind}>
                   <th scope="row">{kindWords(kind)[1]}</th>
-                  <td>{grouped(counts[kind])}</td>
+                  <td>{counts[kind] === 0 && isUnread(subscriptions, kind) ? "Not known" : grouped(counts[kind])}</td>
                 </tr>
               ))}
             </tbody>
@@ -404,7 +408,19 @@ function Subscriptions({ estate: { subscriptions, counts } }: { readonly estate:
   );
 }
 
-function Rest({ move: { data, notPriced } }: { readonly move: AzureMove }) {
+function Rest({
+  move: { data, notPriced },
+  subscriptions,
+}: {
+  readonly move: AzureMove;
+  readonly subscriptions: readonly AzureSubscription[];
+}) {
+  const sizes: ReadonlyArray<readonly [string, string, readonly AzureCount[]]> = [
+    ["Disks", data.disksGb, ["disks"]],
+    ["Databases", data.databasesGb, ["databases"]],
+    ["Blobs", data.blobsGb, ["storage_accounts"]],
+    ["Total", data.totalGb, ["disks", "databases", "storage_accounts"]],
+  ];
   return (
     <section className="results" aria-labelledby="rest-heading">
       <h2 id="rest-heading">What else a move needs</h2>
@@ -412,17 +428,10 @@ function Rest({ move: { data, notPriced } }: { readonly move: AzureMove }) {
         <Panel title="Data to move">
           <table className="key-values">
             <tbody>
-              {(
-                [
-                  ["Disks", data.disksGb],
-                  ["Databases", data.databasesGb],
-                  ["Blobs", data.blobsGb],
-                  ["Total", data.totalGb],
-                ] as const
-              ).map(([name, size]) => (
+              {sizes.map(([name, size, parts]) => (
                 <tr key={name}>
                   <th scope="row">{name}</th>
-                  <td>{grouped(size)} GB</td>
+                  <td>{size === "0.00" && parts.some((part) => isUnread(subscriptions, part)) ? "Not known" : `${grouped(size)} GB`}</td>
                 </tr>
               ))}
             </tbody>
@@ -491,7 +500,7 @@ export function AzureResultsView({
         </>
       )}
       <Subscriptions estate={estate} />
-      {move !== null && <Rest move={move} />}
+      {move !== null && <Rest move={move} subscriptions={subscriptions} />}
     </section>
   );
 }

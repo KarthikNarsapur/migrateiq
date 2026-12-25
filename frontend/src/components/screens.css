@@ -559,6 +559,10 @@
   padding: 0;
 }
 
+.aws-steps form .region-select ~ .field-label {
+  margin-top: var(--mq-space-4);
+}
+
 .aws-steps .form-submit {
   margin-top: var(--mq-space-4);
 }
@@ -1112,6 +1116,10 @@
 .app-shell .stack-table tbody th {
   min-width: 11rem;
   overflow-wrap: anywhere;
+}
+
+.stack-table .col-wide {
+  width: 40%;
 }
 
 .stack-table .more summary {

@@ -101,7 +101,7 @@ export function AzureScreen({
               <p>One Python file that you can read before you run it.</p>
               <a className="lp-btn btn-secondary" href={__AZURE_COLLECTOR_URL__} download={SCRIPT}>
                 <DownloadIcon className="icon icon-sm" />
-                Download {SCRIPT}
+                Download the script
               </a>
             </Step>
 

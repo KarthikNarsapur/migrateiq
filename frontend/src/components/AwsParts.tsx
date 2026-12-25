@@ -148,6 +148,8 @@ export function FilteredTable<T>({
 export interface Column {
   readonly title: string;
   readonly num?: boolean;
+  /** For sentences. */
+  readonly wide?: boolean;
 }
 
 /**
@@ -181,8 +183,8 @@ export function StackTable({
         <table role="table" className="data-table stack-table" aria-label={label}>
           <thead role="rowgroup">
             <tr role="row">
-              {columns.map(({ title, num }) => (
-                <th key={title} role="columnheader" scope="col" className={num ? "num" : undefined}>
+              {columns.map(({ title, num, wide }) => (
+                <th key={title} role="columnheader" scope="col" className={num ? "num" : wide ? "col-wide" : undefined}>
                   {title}
                 </th>
               ))}
