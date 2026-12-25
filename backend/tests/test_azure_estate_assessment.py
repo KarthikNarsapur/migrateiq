@@ -538,7 +538,7 @@ class TestResult:
         )
         for amount in ("600.01", "376.00", "146.00"):  # the bill, the saving, the server on AWS
             assert amount in text and amount in rows
-        assert "s1/rg/web" in text and "s1/rg/web" in rows and "m7i.xlarge" in rows
+        assert "s1/rg/web" in text and "s1/rg/web" in rows and "Amazon EC2, m7i.xlarge" in rows
 
     @pytest.mark.parametrize("report_format", ["pdf", "csv"])
     def test_a_report_that_fails_costs_only_the_download(
