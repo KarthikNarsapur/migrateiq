@@ -859,24 +859,25 @@ def _cost_table(
     found: Sequence[Mapping[str, Any]],
     count: int,
     cells: Callable[[Mapping[str, Any]], _Cells],
+    currency: str = "USD",
 ) -> None:
     """Rows that round to 0.00 are counted, not listed: a small account can have dozens.
 
     `count` is how many rows there were before the result kept the first ones, `found`.
     """
-    shown = [one for one in found if Decimal(one["amount"])]
+    shown = [one for one in found if one["amount"] is None or Decimal(one["amount"])]
     small = len(found) - len(shown)
     if count > len(found) and not small:
         shown = list(_cut(pages, shown, count, "largest"))
     if shown:
         _table(pages, table, [(cells(one), "") for one in shown])
     if count > len(found) and small:
-        text = f"{count - len(shown):,} more rows are not shown. They round to USD 0.00 or are the"
-        text += f" last ones by cost. The CSV file has the first {len(found):,} rows."
+        text = f"{count - len(shown):,} more rows are not shown. They round to {currency} 0.00 or"
+        text += f" are the last ones by cost. The CSV file has the first {len(found):,} rows."
         _paragraph(pages, text)
     elif small:
         rows_round = "1 more row rounds" if small == 1 else f"{small:,} more rows round"
-        _paragraph(pages, f"{rows_round} to USD 0.00. The CSV file lists them.")
+        _paragraph(pages, f"{rows_round} to {currency} 0.00. The CSV file lists them.")
 
 
 def _cut(pages: _Pages, rows: Sequence[Any], count: int, order: str) -> Sequence[Any]:
