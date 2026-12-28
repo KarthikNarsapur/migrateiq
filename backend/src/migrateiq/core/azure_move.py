@@ -53,7 +53,6 @@ from migrateiq.core.azure_list_cost import (
 from migrateiq.core.azure_prices import AzurePrices
 from migrateiq.core.estate_move import (
     MAX_DATABASE_GIB,
-    STANDARD_EDITION_GIB,
     USAGE_WINDOW,  # noqa: F401 - the tests read it here
     Comparison,
     CurrencyTotal,
@@ -97,6 +96,9 @@ SQL_GIB_PER_VCORE: Final = {
     "G8IM": Decimal(7),
     "G8IH": Decimal("13.6"),
 }
+# SQL Server 2022 Standard uses at most 128 GiB for its data. Its limit of 48 vCPU needs no check:
+# they have more memory than that on any hardware above.
+STANDARD_EDITION_GIB: Final = 128
 MANY_DATABASES: Final = 30  # on one RDS for SQL Server instance. Not checked (docs/azure-move.md)
 # Blobs alone cost about as much on S3. Below this share, much of the cost is from something else.
 MIN_BLOB_TO_COST: Final = Decimal("0.8")

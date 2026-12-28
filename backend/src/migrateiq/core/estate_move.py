@@ -60,9 +60,6 @@ IOPS_PER_MIBPS: Final = 4
 
 MIN_DATABASE_GIB: Final = 20
 MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
-# SQL Server 2022 Standard uses at most 128 GiB for its data. Its limit of 48 vCPU needs no check:
-# they have more memory than that on any hardware above.
-STANDARD_EDITION_GIB: Final = 128
 
 # The window of the usage figures, and the share of it from which a server counts as always on.
 USAGE_WINDOW: Final = timedelta(days=14)
@@ -187,6 +184,11 @@ def known_sum(amounts: Sequence[Decimal | None]) -> Decimal | None:
     return sum_of(known) if known and len(known) == len(amounts) else None
 
 
+def gp3_iops(size_gib: int) -> int:
+    """The most that one gp3 volume of this size can have."""
+    return max(GP3_IOPS, min(GP3_MAX_IOPS, size_gib * GP3_IOPS_PER_GIB))
+
+
 def volume(
     size_gib: int, iops: int | None, mibps: int | None, shared: bool
 ) -> tuple[str, int, int] | str:
@@ -196,9 +198,8 @@ def volume(
     if iops is None or mibps is None:
         return "performance_unknown"
     iops = max(iops, mibps * IOPS_PER_MIBPS)
-    gp3_iops = max(GP3_IOPS, min(GP3_MAX_IOPS, size_gib * GP3_IOPS_PER_GIB))
     # Only io2 can be attached to several servers.
-    if not shared and iops <= gp3_iops and mibps <= GP3_MAX_MIBPS:
+    if not shared and iops <= gp3_iops(size_gib) and mibps <= GP3_MAX_MIBPS:
         return "gp3", iops, mibps
     if iops <= min(IO2_MAX_IOPS, size_gib * IO2_IOPS_PER_GIB) and mibps <= IO2_MAX_MIBPS:
         return "io2", iops, mibps
@@ -358,16 +359,22 @@ def not_analysed(rest: Mapping[tuple[str, str], Decimal]) -> tuple[NotAnalysed, 
     )
 
 
-def _share(raw: Iterable[RawItem], amount: Callable[[RawItem], Decimal | None]) -> Decimal | None:
+def _share(
+    raw: Iterable[RawItem], amount: Callable[[RawItem], Decimal | None], beside: Decimal
+) -> Decimal | None:
     """The compared part of the analysed cost. A refund has no part in it."""
     costs = [(max(amount(one) or Decimal(0), Decimal(0)), not one.reasons) for one in raw]
-    whole = sum_of(cost for cost, _ in costs)
+    whole = sum_of(cost for cost, _ in costs) + max(beside, Decimal(0))
     return sum_of(cost for cost, compared in costs if compared) / whole if whole else None
 
 
 def totals(
-    raw: Sequence[RawItem], rest: Mapping[tuple[str, str], Decimal]
+    raw: Sequence[RawItem],
+    rest: Mapping[tuple[str, str], Decimal],
+    beside: Mapping[str, Decimal] | None = None,
 ) -> tuple[CurrencyTotal, ...]:
+    """`beside` is a part of `rest`, by currency, that belongs to the items but not to one of them.
+    The compared share then counts it as not compared."""
     found = []
     currencies = {one.currency for one in raw if one.currency} | {currency for currency, _ in rest}
     for currency in sorted(currencies):
@@ -376,7 +383,7 @@ def totals(
         compared = cents(sum_of(one.today or Decimal(0) for one in items if not one.reasons))
         analysed = cents(whole)
         total = cents(whole + sum_of(cost for (name, _), cost in rest.items() if name == currency))
-        share = _share(items, lambda one: one.today)
+        share = _share(items, lambda one: one.today, (beside or {}).get(currency, Decimal(0)))
         found.append(
             CurrencyTotal(
                 currency=currency,
@@ -406,14 +413,19 @@ def too_few_prices(raw: Iterable[RawItem], free: Set[str]) -> bool:
     return len(known) < MIN_PRICED_SHARE * len(items) or known_aws < MIN_PRICED_SHARE * aws
 
 
-def compare(raw: Sequence[RawItem], gaps: type[StrEnum], too_few: StrEnum | None) -> Comparison:
+def compare(
+    raw: Sequence[RawItem],
+    gaps: type[StrEnum],
+    too_few: StrEnum | None,
+    beside_usd: Decimal = Decimal(0),
+) -> Comparison:
     """`gaps` has the codes for no saving. `too_few` is the one of an estimate with
-    `too_few_prices`, and None otherwise."""
+    `too_few_prices`, and None otherwise. `beside_usd` is that of `totals`, together."""
     items = [one for one in raw if not one.reasons]
     today = known_sum([one.usd for one in items])
     on_demand = known_sum([one.on_demand for one in items])
     plan = known_sum([one.with_plan() for one in items])
-    share = _share(raw, lambda one: one.usd)
+    share = _share(raw, lambda one: one.usd, beside_usd)
     gap = None
     if not items:
         gap = gaps("nothing_compared")

@@ -38,6 +38,7 @@ from migrateiq.core.estate_move import (
     Rds,
     check_cost,
     compare,
+    gp3_iops,
     known_sum,
     not_analysed,
     optional_cents,
@@ -50,6 +51,7 @@ from migrateiq.core.estate_move import (
 )
 from migrateiq.core.estate_move import MoveItem as GcpMoveItem
 from migrateiq.core.gcp_inventory import (
+    LAST_DAY_OF_CHANGES,
     WARNING_MONTH_INCOMPLETE,
     AlloyDbCluster,
     AlloyDbInstance,
@@ -122,6 +124,7 @@ class Reason(StrEnum):
     BILL_INCOMPLETE = "bill_incomplete"  # the bill does not have the whole month
     TWO_BILLS = "two_bills"  # it changed its billing account in the month
     COMMITMENT_FEE_MISSING = "commitment_fee_missing"  # it looks cheaper than it is
+    DISCOUNT_NOT_FINAL = "discount_not_final"  # Google can still add its sustained use discount
     PRICE_FAR_BELOW_COST = "price_far_below_cost"  # more in the cost than the price is for
     ZONE_COPIES = "zone_copies"  # of a disk
     STORAGE_POOL = "storage_pool"
@@ -150,6 +153,7 @@ class Note(StrEnum):
     NO_SAVINGS_PLAN = "no_savings_plan_price"
     UNATTACHED = "unattached"
     SPEED_FROM_SIZE = "speed_from_size"
+    LOWER_PERFORMANCE = "lower_performance"
     SHARED = "shared_by_several_servers"
     ENTERPRISE_PLUS = "enterprise_plus"
     OLD_VERSION = "old_version"  # AWS can charge for its extended support
@@ -159,6 +163,7 @@ class Note(StrEnum):
     PERFORMANCE_NOT_INCLUDED = "performance_not_included"
     CHECK_FEATURES = "check_alloydb_features"
     SOME_STOPPED = "some_instances_stopped"
+    MINIMUM_OBJECT_SIZE = "minimum_object_size"  # S3 bills an object as at least 128 KB
     ARCHIVE_CAN_BE_CHEAPER = "archive_can_be_cheaper"  # with hours of waiting
 
 
@@ -497,7 +502,17 @@ def _disk(disk: GcpDisk, prices: ServicePrices) -> _Raw:
     if len(disk.attached_to) > MAX_SERVERS_PER_VOLUME:
         raw.reasons.add(Reason.TOO_MANY_SERVERS)
         return raw
-    found = volume(disk.size_gib, *speed, shared)
+    iops, mibps = speed
+    formula = _FROM_SIZE.get(disk.type)
+    if formula and iops is not None and not shared:
+        # The base is one for all disks of a server, and most small disks never use it. When only
+        # the base is too fast for gp3, the volume is gp3 at its limit, not an io2 many times the
+        # price.
+        limit = gp3_iops(disk.size_gib)
+        if iops > limit >= math.ceil(formula.iops[1] * disk.size_gib):
+            iops = limit
+            raw.notes.add(Note.LOWER_PERFORMANCE)
+    found = volume(disk.size_gib, iops, mibps, shared)
     if isinstance(found, str):
         raw.reasons.add(found)
         return raw
@@ -522,6 +537,7 @@ _ENGINES: Final[Mapping[str, tuple[str, str | None]]] = {
     "STANDARD": ("sqlserver-se", "license-included"),
     "ENTERPRISE": ("sqlserver-ee", "license-included"),
 }
+INCLUDED_MIBPS: Final = 140  # Google has no price for it, up to here
 # AWS charges more for each vCPU of these. The list is not checked (docs/gcp-move.md).
 _OLD_VERSION = re.compile(r"MYSQL_(?:5_\d|8_0)(?:_.*)?|POSTGRES_(?:9_\d|1[0-3])")
 
@@ -541,11 +557,12 @@ def _sql(one: SqlInstance, rds: Rds) -> _Raw:
         Note.REPLICA: one.role in ("read_replica", "read_pool"),
         Note.SQL_SERVER: server,
         Note.STORAGE_ABOVE_LIMIT: (one.storage_gib or 0) > MAX_DATABASE_GIB,
-        Note.PERFORMANCE_NOT_INCLUDED: (one.iops or 0) > GP3_IOPS,
+        Note.PERFORMANCE_NOT_INCLUDED: (one.iops or 0) > GP3_IOPS
+        or (one.throughput_mibps or 0) > INCLUDED_MIBPS,
     }.items():
         if applies:
             raw.notes.add(note)
-    raw.low |= Note.STORAGE_ABOVE_LIMIT in raw.notes
+    raw.low |= not raw.notes.isdisjoint({Note.STORAGE_ABOVE_LIMIT, Note.PERFORMANCE_NOT_INCLUDED})
     if one.state == "stopped":
         raw.reasons.add(Reason.STOPPED)
     elif one.role == "green":
@@ -679,6 +696,9 @@ _S3_TYPES: Final[Mapping[str, str]] = {
 }
 
 
+_WITH_MINIMUM_SIZE: Final = {"StandardIAStorage", "GlacierInstantRetrievalStorage"}
+
+
 def _buckets(buckets: Sequence[Bucket], prices: ServicePrices) -> list[_Raw]:
     """The price tiers count all buckets together, and each bucket gets its share."""
     everything: dict[str | None, int] = defaultdict(int)
@@ -697,6 +717,8 @@ def _buckets(buckets: Sequence[Bucket], prices: ServicePrices) -> list[_Raw]:
         )
         found.append(raw)
         sizes = [one for one in bucket.sizes or () if one.size_bytes]
+        if any(_S3_TYPES.get(one.storage_class) in _WITH_MINIMUM_SIZE for one in sizes):
+            raw.notes.add(Note.MINIMUM_OBJECT_SIZE)
         if any(one.storage_class == "ARCHIVE" for one in sizes):
             raw.notes.add(Note.ARCHIVE_CAN_BE_CHEAPER)
         if bucket.location_type in ("dual-region", "multi-region"):
@@ -748,8 +770,11 @@ _PRICE_ITEMS: Final[Mapping[Kind, tuple[str, re.Pattern[str], re.Pattern[str]]]]
     ),
     Kind.SQL: (
         "9662-B51E-5089",
-        _words(r"vcpus?|cpu|ram|storage|iops|throughput|instance|micro|small|licens\w*"),
-        _words(r"backups?|snapshots?|network|transfer|egress|ip|extended support|data cache|ssd"),
+        _words(r"vcpus?|cpu|ram|storage|instance|micro|small|licens\w*"),
+        _words(
+            r"backups?|snapshots?|network|transfer|egress|ip|extended support|data cache|ssd"
+            r"|iops|throughput"  # provisioned speed is not in the AWS price
+        ),
     ),
     Kind.ALLOYDB: (
         "C49F-B7F2-7416",
@@ -811,19 +836,27 @@ _FLEXIBLE_FEES: Final = {
 }
 _FAMILIES: Final[Sequence[tuple[str, re.Pattern[str]]]] = (
     ("licence", _words(r"rhel|red ?hat|sles|suse|licens\w*")),
-    ("gpu", _words(r"nvidia|v?gpu|tpu\w*")),
+    ("gpu", _words(r"nvidia|v?gpu|tpu\w*|[ag]\d\w*")),  # and the servers with GPUs: A2, G4
     ("ssd", _words("ssd")),
     ("memory", re.compile(r"\b(?:memory[- ]optimized|[mx]\d)", re.IGNORECASE)),
+    ("compute", re.compile(r"\bcompute[- ]optimized\b", re.IGNORECASE)),  # C2 only
+    ("storage", re.compile(r"\bz4", re.IGNORECASE)),
 )
 # The largest discount that Google names for a kind of commitment, for one and for three years. The
 # larger it is, the less of a fee counts as used, and the lower is the cost of today.
 _DISCOUNTS: Final[Mapping[str, tuple[Decimal, Decimal]]] = {
     "general": (Decimal("0.37"), Decimal("0.55")),
-    "memory": (Decimal("0.37"), Decimal("0.70")),
+    "compute": (Decimal("0.37"), Decimal("0.60")),
+    "storage": (Decimal("0.32"), Decimal("0.56")),
+    "memory": (Decimal("0.41"), Decimal("0.70")),
     "gpu": (Decimal("0.65"), Decimal("0.65")),
     "ssd": (Decimal("0.55"), Decimal("0.55")),
     "licence": (Decimal("0.79"), Decimal("0.79")),
 }
+# Extended memory of a custom machine has the commitment price of other memory, and a list price
+# more than twice as high. So a credit for it stands for less of a fee: 0.2 / 0.45 at three years.
+_EXTENDED_MEMORY = _words("extended instance ram")
+EXTENDED_SHARE: Final = Decimal("0.44")
 _ONE_YEAR = re.compile(r"\b1 years?\b", re.IGNORECASE)
 # Below this share of the credits, the fee that belongs to them is somewhere else.
 MIN_COVERED: Final = Decimal("0.8")
@@ -900,9 +933,10 @@ class _Account:
         owners: Mapping[tuple[str, str], _Raw],
         items: Mapping[str, PriceItem],
         matches: _Matches,
+        final: bool,
     ) -> None:
         self._lines, self._currency = account.lines, currency
-        self._has_usd = account.total_usd is not None
+        self._final = final
         self._owners = {
             key: one for key, one in owners.items() if one.billing_account == account.key
         }
@@ -919,6 +953,7 @@ class _Account:
         self.services: dict[str, Decimal] = defaultdict(Decimal)
         self.others: dict[OtherCost, Decimal] = defaultdict(Decimal)
         self.spend_based = False
+        self.open_fees = _Amount()  # those in COMMITMENT_NOT_ASSIGNED: not compared either
 
     def read(self) -> None:
         for line in self._lines:
@@ -938,6 +973,16 @@ class _Account:
             self._pools.items(), key=lambda one: (one[0][0] or "", one[0][1])
         ):
             self._spread(pool, project)
+        self._check_sustained_use()
+
+    def _check_sustained_use(self) -> None:
+        """Google adds this discount at the end of the month. In the first days after it, a bill
+        without any can still be too high."""
+        if self._final or any(c.type == _SUSTAINED for one in self._lines for c in one.credits):
+            return
+        for one in self._raw:
+            if one.sustained_use and one.today is not None:
+                one.reasons.add(Reason.DISCOUNT_NOT_FINAL)
 
     def _in(self, project: str | None) -> list[_Raw]:
         """The items of a project. Without a project, those of the whole account."""
@@ -956,7 +1001,8 @@ class _Account:
         item = self._items.get(line.price_item or "")
         discounts = {one.type: -one.amount for one in line.credits if one.amount < 0}
         owner = self._owners.get((line.list or "", line.id or ""))
-        if line.id is None and line.lasting < 0 and (discounts or item is None):
+        loose = line.id is None and line.amount <= 0 and line.lasting < 0
+        if loose and (discounts or item is None):
             # A discount on a line of its own.
             if {_COMMITTED, _COMMITTED_MONEY}.intersection(discounts):
                 for one in self._in(line.project):
@@ -983,7 +1029,8 @@ class _Account:
         if _COMMITTED in discounts:
             pool = self._pools[line.project, _family(item.name if item else "")]
             target = (str(owner.kind), owner.id) if owner else (None, service or "")
-            pool.credits[target] += discounts[_COMMITTED]
+            extended = item is not None and _EXTENDED_MEMORY.search(item.name)
+            pool.credits[target] += discounts[_COMMITTED] * (EXTENDED_SHARE if extended else 1)
 
     def _fee(self, line: CostLine) -> None:
         item = self._items.get(line.price_item or "")
@@ -991,6 +1038,7 @@ class _Account:
         self.spend_based |= spend_based and item is not None
         if spend_based or item is None or line.project is None:
             self.others[OtherCost.COMMITMENT_NOT_ASSIGNED] += line.lasting
+            self.open_fees.add(line.lasting, line.lasting_usd)
             return
         family = _family(item.name)
         one_year, three_years = _DISCOUNTS[family]
@@ -1094,31 +1142,47 @@ def _owners(raw: Iterable[_Raw]) -> dict[tuple[str, str], _Raw]:
     return found
 
 
-def _read_bill(inventory: GcpInventory, raw: Sequence[_Raw]) -> tuple[_Rest, _Rest, bool]:
-    """Gives each item its cost of today. The rest by currency is the result: by service, and by
-    OtherCost. Then whether there are fees of commitments for an amount of money."""
+@dataclass(slots=True)
+class _Bill:
+    """What is not the cost of an item, by currency."""
+
+    services: _Rest = field(default_factory=lambda: defaultdict(Decimal))
+    others: _Rest = field(default_factory=lambda: defaultdict(Decimal))  # by OtherCost
+    spend_based: bool = False
+    open_fees_usd: Decimal = Decimal(0)
+
+    def open_fees(self) -> dict[str, Decimal]:
+        return {
+            currency: amount
+            for (currency, other), amount in self.others.items()
+            if other == OtherCost.COMMITMENT_NOT_ASSIGNED
+        }
+
+
+def _read_bill(inventory: GcpInventory, raw: Sequence[_Raw]) -> _Bill:
+    """Gives each item its cost of today. The rest is the result."""
     owners = _owners(raw)
     _choose_accounts(inventory, owners)
     items = {one.id: one for one in inventory.price_items}
     matches = _Matches(inventory.price_items)
-    services: _Rest = defaultdict(Decimal)
-    others: _Rest = defaultdict(Decimal)
-    spend_based = False
+    found = _Bill()
     month = None
+    final = inventory.collected_at.day > LAST_DAY_OF_CHANGES
     for account in inventory.billing_accounts:
         if account.currency is None:
             continue
         month = account.month
-        bill = _Account(account, account.currency, owners, items, matches)
+        bill = _Account(account, account.currency, owners, items, matches, final)
         bill.read()
-        spend_based |= bill.spend_based
+        found.spend_based |= bill.spend_based
+        found.open_fees_usd += bill.open_fees.usd or Decimal(0)
         for service, amount in bill.services.items():
-            services[account.currency, service] += amount
+            found.services[account.currency, service] += amount
         for other, amount in bill.others.items():
-            others[account.currency, other] += amount
+            found.others[account.currency, other] += amount
     for one in raw:
         check_cost(one, month)
-    return services, others, spend_based
+    return found
 
 
 def _why_no_bill(inventory: GcpInventory) -> NoSaving | None:
@@ -1209,12 +1273,12 @@ def _plan(
     ]
     order = list(Kind)
     raw.sort(key=lambda one: (order.index(Kind(one.kind)), one.id))
-    services, others, spend_based = _read_bill(inventory, raw)
+    bill = _read_bill(inventory, raw)
     # A service can have the name of a code, so they are added only here.
-    rest: _Rest = defaultdict(Decimal, services)
-    for key, amount in others.items():
+    rest: _Rest = defaultdict(Decimal, bill.services)
+    for key, amount in bill.others.items():
         rest[key] += amount
-    comparison = compare(raw, NoSaving, None)
+    comparison = compare(raw, NoSaving, None, bill.open_fees_usd)
     gap = _why_no_bill(inventory)
     if gap:
         comparison = replace(comparison, no_saving=gap)
@@ -1222,9 +1286,9 @@ def _plan(
     return GcpMovePlan(
         target_region=target_region,
         items=tuple(one.rounded(Reason, Note) for one in raw),
-        totals=totals(raw, rest),
-        not_analysed=not_analysed(services),
-        other_costs=not_analysed(others),
+        totals=totals(raw, rest, bill.open_fees()),
+        not_analysed=not_analysed(bill.services),
+        other_costs=not_analysed(bill.others),
         counted=_counted(inventory),
         commitments=tuple(
             sorted(
@@ -1232,7 +1296,7 @@ def _plan(
                 key=lambda one: (one.ends_at is None, str(one.ends_at), one.id),
             )
         ),
-        spend_based_commitments=spend_based,
+        spend_based_commitments=bill.spend_based,
         comparison=comparison,
         aws_on_demand=optional_cents(known_sum([one.on_demand for one in priced])),
         aws_savings_plan=optional_cents(known_sum([one.with_plan() for one in priced])),
