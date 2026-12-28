@@ -246,6 +246,9 @@ _READERS = {
 }
 
 
+ROUNDED = Decimal("1.01")
+
+
 def _text(price: Decimal) -> str:
     """Up to nine decimals, without an exponent. Not rounded further: more is a refusal."""
     return format(price.normalize(), "f")
@@ -267,12 +270,13 @@ def build_document(region: str, found: Iterable[Row], generated_at: str) -> dict
     prices: dict[str, dict[str, Any]] = {name: {} for name in (*FLAT_GROUPS, *TIERED_GROUPS)}
     for (group, key), steps in sorted(values.items()):
         tiered = group in TIERED_GROUPS
-        if any(len(one) > 1 for one in steps.values()):
+        # Some prices are there twice, once rounded. The lower one is not too dear.
+        if any(max(one) > min(one) * ROUNDED for one in steps.values()):
             gaps.append({"item": f"{group} {key}", "reason": "several prices"})
         elif tuple(sorted(steps)) not in (STEPS if tiered else ((0,),)):
             gaps.append({"item": f"{group} {key}", "reason": "unexpected price steps"})
         else:
-            table = [[int(start), _text(price)] for start, (price,) in sorted(steps.items())]
+            table = [[int(start), _text(min(both))] for start, both in sorted(steps.items())]
             prices[group][key] = table if tiered else table[0][1]
     if not prices["vm_linux"] or not prices["disk"]:
         raise BuildError("there are no prices for servers or for disks")

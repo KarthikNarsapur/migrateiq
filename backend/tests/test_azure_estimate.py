@@ -267,6 +267,8 @@ def test_what_is_free_does_not_count_as_priced() -> None:
     stopped = [vm(f"off{n}", state="deallocated") for n in range(9)]
     plan = estimate(servers=[vm("on"), vm("odd", size="Standard_D4s_v9"), *stopped])
     assert plan.comparison.no_saving is NoSaving.TOO_FEW_PRICES
+    # And it is not missing a price.
+    assert estimate(servers=[vm("on"), *stopped]).comparison.no_saving is None
 
 
 def test_the_saving_needs_prices_for_most_items() -> None:

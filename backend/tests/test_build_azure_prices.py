@@ -433,23 +433,32 @@ def test_one_series_of_mysql_has_a_price_for_each_size(builder: Any) -> None:
     assert picked(builder, *rows) == {"mysql": {"e4ds_v5": "0.539"}}
 
 
+def test_a_price_that_is_there_twice_once_rounded_is_the_lower_one(builder: Any) -> None:
+    service = "Azure Database for PostgreSQL"
+    product = f"{service} Flexible Server General Purpose Ddsv5 Series Compute"
+    rounded = [row(service, product, "vCore", "0.133"), row(service, product, "1 vCore", "0.1325")]
+    assert picked(builder, *rounded) == {"postgresql": {"ddsv5": "0.1325"}}
+    different = [
+        row(service, product, "vCore", "0.135"),
+        row(service, product, "1 vCore", "0.1325"),
+    ]
+    assert picked(builder, *different) == {}
+
+
 def test_a_region_that_fails_keeps_its_file_and_the_others_are_written(
     builder: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    licence = row(
-        "SQL Database",
-        "SQL Database Single/Elastic Pool General Purpose - SQL License",
-        "vCore",
-        "0.1",
-        location="Global",
-    )
+    licences = [
+        row("SQL Database", name, "vCore", "0.1", location="Global")
+        for name in builder._SQL_LICENCE
+    ]
 
     def rows(query: str) -> list[dict[str, Any]]:
         if "SQL License" in query:
-            return [licence]
+            return licences
         if "'westeurope'" in query:
             raise builder.BuildError("the price API did not answer: TimeoutError")
         return {"Virtual Machines": [server()], "Storage": [disk()]}.get(query.split("'")[-2], [])
