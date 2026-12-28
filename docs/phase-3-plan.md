@@ -17,8 +17,8 @@ documentation, because `docs.cloud.google.com` is blocked here. **[N]** not veri
 **The hard part is the cost.** Google cannot simply be asked what a server cost. The figures exist only if the customer has switched on an export of the bill to BigQuery, Google's data warehouse.
 
 - **Main way:** the script reads that export. It has the cost of each single resource, and Google's own rate to USD. This suits bills in INR.
-- **Fallback:** without the export, the customer gets an estimate at Google's public list prices, at once and clearly marked. The page explains how to switch on the export. Google seems to fill in the
-  month before as well [S], so a second run some days later should have the real cost.
+- **Fallback:** without the export, the customer gets an estimate at Google's public list prices, at once and clearly marked. The page explains how to switch on the export. Google also fills in the
+  month before if the export goes to the EU or US [D], so a second run about five days later has the real cost.
 - **What it costs us.** Stages 1 to 8: no new AWS service, so no fixed cost, only cents for use. Stage 9 (connect account): about 1 USD a month, estimated from the Azure design. Both are below the 2
   USD limit. Reading Google's price list is free as far as we know [N].
 
@@ -77,9 +77,9 @@ counts for all its projects [S].
 | Invoice (PDF), or the Billing API | Invoice: totals only. API: prices and accounts, **no costs** [D] | - | - | - | No |
 | **Nothing: list prices** | Each resource we know the size of | None | Nothing | An estimate, see below | **Fallback** |
 
-- **How far back it reaches.** Google's text, seen only in search results: with a dataset in the multi-region EU or US, the first switch-on also fills in the data from the start of the month before,
-  within about five days. Another text says it starts on the day of switching on [S, contradictory]. The owner's account must show which is true. In the worse case a customer has the estimate until
-  the first full month has ended.
+- **How far back it reaches** [D, read on 2026-12-28 in Google's setup page]. With a dataset in the multi-region **EU or US**, the first switch-on also fills in the data from the start of the month
+  before, within up to five days. With a dataset in a single region, such as Mumbai, it starts on the day of switching on. Switching on again fills in nothing. So our steps say EU or US, and a customer
+  who does that has a full month at once. One who chose a single region has the estimate until the first full month has ended.
 - **What reading costs.** 6.25 USD for each TiB read, the first TiB of a month free (US price) [D]. For 5,000 servers we estimate a few GB. The script asks for the size first, which is free, shows it,
   and sets a hard limit of 100 GiB (about 0.61 USD) that BigQuery itself enforces [D].
 - **How the script finds it.** It looks for a table `gcp_billing_export_resource_v1_…` in the projects it may read, or takes `--billing-table`. The export covers the whole billing account; the script
@@ -95,7 +95,7 @@ counts for all its projects [S].
 | Tax (GST) | Its own line type [S]. Left out, as for AWS and Azure |
 | Commitments that still run | They cannot be cancelled [S]. The report shows them with their end date beside the saving, because the customer pays them also after a move |
 
-- **INR and other currencies.** Each line of the export has the rate that Google used, so USD = cost divided by that rate [S]. We never make up a rate. The report shows the total in the customer's
+- **INR and other currencies.** Each line of the export has the rate that Google used, so USD = cost divided by that rate [D]. We never make up a rate. The report shows the total in the customer's
   currency and the comparison in USD. This is simpler than for Azure.
 - **The estimate at list prices.** Same rules as for Azure (`azure-move.md`): never mixed with a bill, always called an estimate, no saving when fewer than 80 percent have a price. New: the sustained
   use discount is taken off for servers that ran all month, because everyone without a commitment gets it. Without that the saving would be too high.
@@ -199,6 +199,6 @@ No general "cloud provider" layer: we move only what both use today, in one chan
 - **Only from search results [S]:** the pages of `docs.cloud.google.com` on billing export and its tables, cost table, roles, commitments, sustained use, disk speed, metrics, Cloud Shell and identity
   federation.
 - **Blocked here, not worked around:** `docs.cloud.google.com`, `cloudpricingcalculator.appspot.com`, `www.gstatic.com`, `gcloud-compute.com`.
-- **Not verified, for the real test:** whether the export fills in the month before, also when only the standard one was on; the names in the export and how they match our lists of servers, disks and
+- **Not verified, for the real test:** whether the detailed export fills in the month before when the standard one was on already; the names in the export and how they match our lists of servers, disks and
   databases; credits on a real bill; that the permissions of section 2 are enough; whether some APIs need a "quota project" and one more permission (`serviceusage.services.use`); the metric for the
   storage of AlloyDB; the default limits of Monitoring; the Python version of Cloud Shell; what resellers' customers can see.
