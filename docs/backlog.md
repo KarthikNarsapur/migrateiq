@@ -95,6 +95,11 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P2-8 | Azure stage 6: connect an Azure account (`azure-connect-design.md`). Records, API, page and faster script are done and switched off | the sign-in waits for the proof in `azure-connect-proof.md`, by the owner | - |
 | P2-6 | Azure stage 4: page, reports, and the download of the script with its checksum (`azure-assessment-design.md`) | done with the label Preview until a real bill is checked | - |
 | P2-3 | A personal Azure account for the real test. Resources running before 31 December, the run on 6 January or later, when the costs of December are final | with the owner | - |
+| P3-1 | Phase-3, Google Cloud to AWS: plan (`phase-3-plan.md`) | done, approved 2026-12-28 | - |
+| P3-2 | Google stage 1: file format and strict reader | in progress | - |
+| P3-3 | Google stage 2: move the common parts out of the Azure code | in progress | - |
+| P3-4 | Google stages 3 to 7: script, list prices, mapping, API and reports, page | open; list prices need the owner's API key | - |
+| P3-5 | Google stage 8: real test. Needs an own Google Cloud account with the detailed billing export | with the owner | - |
 | P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
 
 Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). The plan for AWS to AWS is `docs/phase-1-plan.md` (approved 2026-12-22, stage 1 in progress). Azure and GCP come later and still need an inventory tool chosen.
