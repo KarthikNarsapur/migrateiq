@@ -199,6 +199,9 @@ No general "cloud provider" layer: we move only what both use today, in one chan
 - **Only from search results [S]:** the pages of `docs.cloud.google.com` on billing export and its tables, cost table, roles, commitments, sustained use, disk speed, metrics, Cloud Shell and identity
   federation.
 - **Blocked here, not worked around:** `docs.cloud.google.com`, `cloudpricingcalculator.appspot.com`, `www.gstatic.com`, `gcloud-compute.com`.
+- **Corrected while building stage 1:** the script also needs `instanceGroupManagers.listManagedInstances` (a POST that only reads), `nodeTemplates.aggregatedList` and a second list of the servers with
+  the label of Kubernetes nodes. Google itself spreads the fees of shared commitments over projects, and some fees have no project. Spend-based commitments show only by their fees. The storage metric of
+  AlloyDB exists.
 - **Not verified, for the real test:** whether the detailed export fills in the month before when the standard one was on already; the names in the export and how they match our lists of servers, disks and
   databases; credits on a real bill; that the permissions of section 2 are enough; whether some APIs need a "quota project" and one more permission (`serviceusage.services.use`); the metric for the
   storage of AlloyDB; the default limits of Monitoring; the Python version of Cloud Shell; what resellers' customers can see.
