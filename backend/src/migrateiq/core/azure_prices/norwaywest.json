@@ -1,14 +1,9 @@
 {
 "schema_version": 1,
 "source": "azure-retail-prices",
-"generated_at": "2026-12-28T05:05:27Z",
+"generated_at": "2026-12-28T05:13:38Z",
 "price_list_version": "2023-01-01-preview",
-"coverage_gaps": [
-{
-"item": "postgresql dsv6",
-"reason": "several prices"
-}
-],
+"coverage_gaps": [],
 "region": "norwaywest",
 "currency": "USD",
 "prices": {
@@ -1772,6 +1767,7 @@
 "ddsv5": "0.155",
 "ddsv6": "0.1951",
 "dsv3": "0.149006",
+"dsv6": "0.155",
 "eadsv5": "0.216",
 "eadsv6": "0.2595",
 "easv6": "0.216",
@@ -2026,5 +2022,5 @@
 ]
 }
 },
-"content_sha256": "de9c2de61fa5c8e3031e9f010e0dc16ff1e3cbab22c42ccd67a89129177cba4f"
+"content_sha256": "d492b14a886debd57763aa35fe307c449170890103ecb89fe5af4dfe13d7ff3e"
 }

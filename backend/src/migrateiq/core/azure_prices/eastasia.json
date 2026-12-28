@@ -1,14 +1,9 @@
 {
 "schema_version": 1,
 "source": "azure-retail-prices",
-"generated_at": "2026-12-28T05:03:41Z",
+"generated_at": "2026-12-28T05:12:48Z",
 "price_list_version": "2023-01-01-preview",
-"coverage_gaps": [
-{
-"item": "postgresql dsv6",
-"reason": "several prices"
-}
-],
+"coverage_gaps": [],
 "region": "eastasia",
 "currency": "USD",
 "prices": {
@@ -3106,6 +3101,7 @@
 "ddsv5": "0.134",
 "ddsv6": "0.1686",
 "dsv3": "0.12925",
+"dsv6": "0.134",
 "eadsv5": "0.166",
 "eadsv6": "0.2243",
 "easv6": "0.166",
@@ -3537,5 +3533,5 @@
 ]
 }
 },
-"content_sha256": "ccdff68c86a2911ceb007a048365353051e7685455339b6735000c90911ac39b"
+"content_sha256": "e032b4057be6bb3f80af482727712ee66ef04db4acd47353e326c3dc3c4a21ce"
 }

@@ -1,18 +1,9 @@
 {
 "schema_version": 1,
 "source": "azure-retail-prices",
-"generated_at": "2026-12-28T05:03:10Z",
+"generated_at": "2026-12-28T05:12:18Z",
 "price_list_version": "2023-01-01-preview",
-"coverage_gaps": [
-{
-"item": "postgresql dsv6",
-"reason": "several prices"
-},
-{
-"item": "postgresql esv6",
-"reason": "several prices"
-}
-],
+"coverage_gaps": [],
 "region": "centralindia",
 "currency": "USD",
 "prices": {
@@ -3205,13 +3196,15 @@
 "ddsv5": "0.125",
 "ddsv6": "0.1573",
 "dsv3": "0.1205",
+"dsv6": "0.125",
 "eadsv5": "0.142",
 "eadsv6": "0.2093",
 "easv6": "0.1425",
 "edsv4": "0.142",
 "edsv5": "0.142",
 "edsv6": "0.2093",
-"esv3": "0.1347"
+"esv3": "0.1347",
+"esv6": "0.142"
 },
 "mysql": {
 "b12ms": "1.176",
@@ -3635,5 +3628,5 @@
 ]
 }
 },
-"content_sha256": "14a50d8a67e87daba54e4327bba0d67c4988e7f8ef5af2d85ed4a8d0abfb23c9"
+"content_sha256": "fd1dee38c119b702aabb5bf560d74fcb20f4af1acd66cbae6628c3e4266f0e2d"
 }

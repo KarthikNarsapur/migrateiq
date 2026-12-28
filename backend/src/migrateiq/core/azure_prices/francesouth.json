@@ -1,26 +1,9 @@
 {
 "schema_version": 1,
 "source": "azure-retail-prices",
-"generated_at": "2026-12-28T05:04:08Z",
+"generated_at": "2026-12-28T05:12:31Z",
 "price_list_version": "2023-01-01-preview",
-"coverage_gaps": [
-{
-"item": "postgresql dadsv5",
-"reason": "several prices"
-},
-{
-"item": "postgresql ddsv5",
-"reason": "several prices"
-},
-{
-"item": "postgresql eadsv5",
-"reason": "several prices"
-},
-{
-"item": "postgresql edsv5",
-"reason": "several prices"
-}
-],
+"coverage_gaps": [],
 "region": "francesouth",
 "currency": "USD",
 "prices": {
@@ -1804,15 +1787,19 @@
 "b2s": "0.0552",
 "b4ms": "0.2208",
 "b8ms": "0.4416",
+"dadsv5": "0.1339",
 "dadsv6": "0.1685",
 "dasv6": "0.1339",
 "ddsv4": "0.1339",
+"ddsv5": "0.1339",
 "ddsv6": "0.1685",
 "dsv3": "0.1389",
 "dsv6": "0.1339",
+"eadsv5": "0.1911",
 "eadsv6": "0.2242",
 "easv6": "0.1911",
 "edsv4": "0.1911",
+"edsv5": "0.1911",
 "edsv6": "0.2242",
 "esv3": "0.1918",
 "esv6": "0.1911"
@@ -2055,5 +2042,5 @@
 ]
 }
 },
-"content_sha256": "857039ebce49930e725e90be9cfeb28a81f93c05454afe0ceebe9942906a4b29"
+"content_sha256": "0a52746a6808e128f0a0f63927a8033869d5b32c1ebce6cba0bef9ba19fd0401"
 }

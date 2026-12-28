@@ -1,18 +1,9 @@
 {
 "schema_version": 1,
 "source": "azure-retail-prices",
-"generated_at": "2026-12-28T05:05:00Z",
+"generated_at": "2026-12-28T05:13:21Z",
 "price_list_version": "2023-01-01-preview",
-"coverage_gaps": [
-{
-"item": "postgresql dsv6",
-"reason": "several prices"
-},
-{
-"item": "postgresql esv6",
-"reason": "several prices"
-}
-],
+"coverage_gaps": [],
 "region": "jioindiawest",
 "currency": "USD",
 "prices": {
@@ -2370,13 +2361,15 @@
 "ddsv5": "0.125",
 "ddsv6": "0.1573",
 "dsv3": "0.1205",
+"dsv6": "0.125",
 "eadsv5": "0.142",
 "eadsv6": "0.2093",
 "easv6": "0.1425",
 "edsv4": "0.142",
 "edsv5": "0.142",
 "edsv6": "0.2093",
-"esv3": "0.1347"
+"esv3": "0.1347",
+"esv6": "0.142"
 },
 "mysql": {
 "b12ms": "1.176",
@@ -2643,5 +2636,5 @@
 ]
 }
 },
-"content_sha256": "6fd8236198b1434a80ff87d3446b11dadd720615a284d0e3c9b1adb8d1a9f3e8"
+"content_sha256": "c14aaa127d18f1cd6ea26a71d016830f48589a6223c2487807fae02a92d675e0"
 }
