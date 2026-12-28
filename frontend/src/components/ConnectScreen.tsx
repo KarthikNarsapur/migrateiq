@@ -1,9 +1,11 @@
 /**
  * Connect an AWS account: add it to the list, make the read-only role in it, test it and read the account. What is said about the
  * role must stay true of connect/role.ts and docs/aws-connect-design.md.
+ *
+ * `Connections` is the page without what is only true of AWS. AzureConnectScreen.tsx uses it too.
  */
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from "react";
 import type { StartInput } from "../api/assessments";
 import {
   addConnection,
@@ -12,6 +14,8 @@ import {
   MAX_CONNECTIONS,
   readAccount,
   testConnection,
+  type AwsConnection,
+  type AzureIds,
   type Connection,
   type ConnectionProblem,
 } from "../api/connections";
@@ -60,64 +64,47 @@ const PROBLEM_TEXT: Record<ConnectionProblem, string> = {
   try_again: "AWS did not answer clearly. Test again in a minute.",
 };
 
-/** Asks before the account is read, because AWS charges for it. The safe choice takes the focus. */
-function ReadQuestion({
-  connection,
-  busy,
-  sending,
-  onRead,
-  onCancel,
-}: {
+export interface ReadQuestionProps {
   readonly connection: Connection;
   readonly busy: boolean;
   readonly sending: boolean;
   readonly onRead: (input: StartInput) => void;
   readonly onCancel: () => void;
+}
+
+/** Asks before anything is read. The safe choice takes the focus. */
+export function ReadQuestion({
+  connection,
+  busy,
+  sending,
+  what,
+  facts,
+  children,
+  onYes,
+  onCancel,
+}: Omit<ReadQuestionProps, "onRead"> & {
+  /** What is read, before the name of the connection. */
+  readonly what: string;
+  /** List items. */
+  readonly facts: ReactNode;
+  /** What to fill in. */
+  readonly children: ReactNode;
+  readonly onYes: () => void;
 }) {
-  const [move, setMove] = useState(NO_MOVE);
-  const [moveProblem, setMoveProblem] = useState<MoveProblem | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => cancel.current?.focus(), []);
   const id = `question-${connection.connectionId}`;
   return (
     <div className="lp-card confirm" role="alertdialog" aria-labelledby={id} aria-describedby={`${id}-facts`}>
       <p id={id}>
-        Read the AWS account <bdi>{connection.label}</bdi> now?
+        Read {what} <bdi>{connection.label}</bdi> now?
       </p>
       <ul id={`${id}-facts`} className="sentences">
-        <li>
-          <strong>It only reads.</strong> It changes nothing in your account.
-        </li>
-        <li>
-          <strong>AWS charges your account for some of the reads:</strong> about 1 USD at most for one reading.
-        </li>
-        <li>
-          <strong>It can take up to 15 minutes.</strong> You can close the page meanwhile. Come back
-          within a day to finish it: you will find the assessment in History.
-        </li>
+        {facts}
       </ul>
-      <MoveFields
-        id="read-move"
-        connected
-        draft={move}
-        problem={moveProblem}
-        disabled={busy}
-        onChange={(next) => {
-          setMove(next);
-          setMoveProblem(null);
-        }}
-      />
+      {children}
       <div className="actions">
-        <button
-          type="button"
-          className="lp-btn lp-btn-primary"
-          disabled={busy}
-          onClick={() => {
-            const input = readMove(move);
-            if (typeof input === "object" && "field" in input) setMoveProblem(input);
-            else onRead(input);
-          }}
-        >
+        <button type="button" className="lp-btn lp-btn-primary" disabled={busy} onClick={onYes}>
           {sending ? "Starting…" : "Yes, read it"}
         </button>
         <button ref={cancel} type="button" className="lp-btn btn-secondary" disabled={busy} onClick={onCancel}>
@@ -128,13 +115,56 @@ function ReadQuestion({
   );
 }
 
+/** AWS charges for the reading. */
+function AwsReadQuestion({ onRead, ...props }: ReadQuestionProps) {
+  const [move, setMove] = useState(NO_MOVE);
+  const [moveProblem, setMoveProblem] = useState<MoveProblem | null>(null);
+  return (
+    <ReadQuestion
+      {...props}
+      what="the AWS account"
+      onYes={() => {
+        const input = readMove(move);
+        if (typeof input === "object" && "field" in input) setMoveProblem(input);
+        else onRead(input);
+      }}
+      facts={
+        <>
+          <li>
+            <strong>It only reads.</strong> It changes nothing in your account.
+          </li>
+          <li>
+            <strong>AWS charges your account for some of the reads:</strong> about 1 USD at most for one reading.
+          </li>
+          <li>
+            <strong>It can take up to 15 minutes.</strong> You can close the page meanwhile. Come back
+            within a day to finish it: you will find the assessment in History.
+          </li>
+        </>
+      }
+    >
+      <MoveFields
+        id="read-move"
+        connected
+        draft={move}
+        problem={moveProblem}
+        disabled={props.busy}
+        onChange={(next) => {
+          setMove(next);
+          setMoveProblem(null);
+        }}
+      />
+    </ReadQuestion>
+  );
+}
+
 interface Problem {
   readonly field: "account-id" | "account-label";
   readonly text: string;
 }
 
 /** The three ways to make the role. The heading takes the focus each time the steps are asked for. */
-function Setup({ connection, readerRoleArn }: { readonly connection: Connection; readonly readerRoleArn: string }) {
+function Setup({ connection, readerRoleArn }: { readonly connection: AwsConnection; readonly readerRoleArn: string }) {
   const { label, accountLast4, externalId } = connection;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), [connection]);
@@ -263,8 +293,8 @@ function Setup({ connection, readerRoleArn }: { readonly connection: Connection;
   );
 }
 
-/** Shown once the connection is gone here: only the customer can delete the role. It takes the focus. */
-function Disconnected({ connection }: { readonly connection: Connection }) {
+/** Shown once the connection is gone here: only the customer can delete what they made. It takes the focus. */
+export function Disconnected({ connection, children }: { readonly connection: Connection; readonly children: ReactNode }) {
   const box = useRef<HTMLElement>(null);
   useEffect(() => box.current?.focus(), []);
   return (
@@ -272,38 +302,116 @@ function Disconnected({ connection }: { readonly connection: Connection }) {
       <h2 id="gone-heading">
         <bdi>{connection.label}</bdi> is disconnected
       </h2>
-      <p>
-        The role is still in your AWS account, if you created it. To delete it, sign in to the AWS console with the
-        account ending {connection.accountLast4}:
-      </p>
-      <ul className="sentences">
-        <li>
-          <strong>If you used the template or the command:</strong> open CloudFormation in the Region where you
-          created the stack, select {ROLE_NAME} and choose <strong>Delete</strong>.
-        </li>
-        <li>
-          <strong>If you created the role by hand:</strong> open IAM &gt; Roles, select {ROLE_NAME} and choose{" "}
-          <strong>Delete</strong>.
-        </li>
-      </ul>
+      {children}
     </section>
   );
 }
 
-export function ConnectScreen({
-  config,
-  readerRoleArn,
-  onReading,
-  onOpen,
-}: {
+const AwsDisconnected = ({ connection }: { readonly connection: AwsConnection }) => (
+  <Disconnected connection={connection}>
+    <p>
+      The role is still in your AWS account, if you created it. To delete it, sign in to the AWS console with the
+      account ending {connection.accountLast4}:
+    </p>
+    <ul className="sentences">
+      <li>
+        <strong>If you used the template or the command:</strong> open CloudFormation in the Region where you
+        created the stack, select {ROLE_NAME} and choose <strong>Delete</strong>.
+      </li>
+      <li>
+        <strong>If you created the role by hand:</strong> open IAM &gt; Roles, select {ROLE_NAME} and choose{" "}
+        <strong>Delete</strong>.
+      </li>
+    </ul>
+  </Disconnected>
+);
+
+/** What a kind of connection has of its own. */
+export interface Cloud<C extends Connection> {
+  readonly kind: C["kind"];
+  /** The other cloud, whose connections count for the same limit. */
+  readonly otherName: string;
+  readonly errors: Readonly<Record<"list" | "test" | "read", ErrorContext>>;
+  readonly back: ReactNode;
+  readonly title: string;
+  readonly intro: string;
+  readonly addTitle: string;
+  readonly addButton: string;
+  /** Whether an account ID belongs to a new one. */
+  readonly byAccount: boolean;
+  readonly nameHint: string;
+  readonly add: (config: AppConfig, label: string, accountId: string) => Promise<C>;
+  /** What tells it from others, before the date. */
+  readonly facts: (connection: C) => string;
+  /** Whether a test needs nothing more from the user. */
+  readonly canTest: (connection: C) => boolean;
+  /** What to know or do in its state. */
+  readonly advice: (connection: C) => ReactNode;
+  readonly readButton: string;
+  readonly Question: ComponentType<ReadQuestionProps>;
+  readonly disconnectText: string;
+  /** `asked` is another object each time the steps are asked for; `current` is how the connection is now. */
+  readonly setup: (asked: C, current: C, busy: boolean, onTest: (ids: AzureIds) => void) => ReactNode;
+  readonly gone: (connection: C) => ReactNode;
+}
+
+const awsCloud = (readerRoleArn: string): Cloud<AwsConnection> => ({
+  kind: undefined,
+  otherName: "Azure",
+  errors: { list: "connections", test: "connection-test", read: "connection-read" },
+  back: (
+    <RouteLink to={{ name: "aws-to-aws" }} className="back-link">
+      Back to AWS to AWS
+    </RouteLink>
+  ),
+  title: "Connect an AWS account",
+  intro: "Add your account here, then create a read-only role in it. You never give us a password or an access key.",
+  addTitle: "Add an account",
+  addButton: "Add account",
+  byAccount: true,
+  nameHint: "Your own name for this account, for example Production. Start with a letter or a number.",
+  add: (config, label, accountId) => addConnection(config, accountId, label),
+  facts: ({ accountLast4 }) => `Account ending ${accountLast4}.`,
+  canTest: () => true,
+  advice: ({ status, problem }) =>
+    status === "CONNECTED" ? (
+      <p>
+        The test cannot check costs. To see them, the root user of the account must have turned on{" "}
+        <strong>IAM user and role access to Billing information</strong>.
+      </p>
+    ) : (
+      problem !== null && <p>{PROBLEM_TEXT[problem]}</p>
+    ),
+  readButton: "Read my account",
+  Question: AwsReadQuestion,
+  disconnectText:
+    "MigrateIQ can then no longer read this account; a reading that already runs can take up to 15 more minutes. To connect it again later, you must delete the role and create a new one.",
+  setup: (asked) => <Setup connection={asked} readerRoleArn={readerRoleArn} />,
+  gone: (connection) => <AwsDisconnected connection={connection} />,
+});
+
+export function ConnectScreen({ readerRoleArn, ...props }: Omit<ConnectionsProps<AwsConnection>, "cloud"> & { readonly readerRoleArn: string }) {
+  return <Connections {...props} cloud={awsCloud(readerRoleArn)} />;
+}
+
+/** The limit is for both clouds together. */
+function countText(here: number, all: number, otherName: string): string {
+  const limit = here === all ? "" : ` With those for ${otherName}, you use ${all} of ${MAX_CONNECTIONS}.`;
+  if (here === 0) return `You have no connections yet.${limit}`;
+  return limit === "" ? `${here} of ${MAX_CONNECTIONS} connections.` : `${here} ${here === 1 ? "connection" : "connections"}.${limit}`;
+}
+
+interface ConnectionsProps<C extends Connection> {
   readonly config: AppConfig;
-  readonly readerRoleArn: string;
+  readonly cloud: Cloud<C>;
   /** A reading has started. Also called once the user has left the page. */
   readonly onReading: (assessmentId: string, label: string, input: StartInput) => void;
   /** Go to an assessment. */
   readonly onOpen: (assessmentId: string) => void;
-}) {
-  /** Null until the list has been loaded once. */
+}
+
+export function Connections<C extends Connection>({ config, cloud, onReading, onOpen }: ConnectionsProps<C>) {
+  /** Of every kind, because they share one limit. Null until the list has been loaded once. */
   const [connections, setConnections] = useState<readonly Connection[] | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState<"loading" | "adding" | "testing" | "reading" | "disconnecting" | null>("loading");
@@ -315,7 +423,7 @@ export function ConnectScreen({
   const [addError, setAddError] = useState<unknown>(null);
 
   /** The connection whose steps are shown. */
-  const [setup, setSetup] = useState<Connection | null>(null);
+  const [setup, setSetup] = useState<C | null>(null);
   /** The connection to confirm the end or the reading of. */
   const [asked, setAsked] = useState<{ readonly id: string; readonly what: "disconnect" | "read" } | null>(null);
   /** Of what was asked for in the list. */
@@ -323,8 +431,10 @@ export function ConnectScreen({
   /** The result of a test did not come in time: nothing is asked any more until the next test. */
   const [lost, setLost] = useState(false);
   const shown = useRef(false);
-  const [gone, setGone] = useState<Connection | null>(null);
+  const [gone, setGone] = useState<C | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  /** Those of this page. */
+  const mine = connections?.filter((one): one is C => one.kind === cloud.kind) ?? null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -351,7 +461,7 @@ export function ConnectScreen({
   }, []);
 
   // Ask for the result of a test. Leaving the page ends it, and in a hidden tab nothing is asked.
-  const waiting = !lost && busy !== "testing" && connections?.some(({ status }) => status === "TESTING") === true;
+  const waiting = !lost && busy !== "testing" && mine?.some(({ status }) => status === "TESTING") === true;
   useEffect(() => {
     if (!waiting) return undefined;
     const controller = new AbortController();
@@ -404,7 +514,7 @@ export function ConnectScreen({
     // The AWS console shows an account ID as 1111-2222-3333.
     const digits = accountId.replace(/[\s-]/g, "");
     const name = label.trim();
-    if (!/^[0-9]{12}$/.test(digits)) {
+    if (cloud.byAccount && !/^[0-9]{12}$/.test(digits)) {
       setProblem({ field: "account-id", text: "Enter the 12 digits of the AWS account ID." });
       return;
     }
@@ -415,7 +525,8 @@ export function ConnectScreen({
     }
     setProblem(null);
     setBusy("adding");
-    addConnection(config, digits, name)
+    cloud
+      .add(config, name, digits)
       .then((added) => {
         setConnections((now) => [added, ...(now ?? [])]);
         setAccountId("");
@@ -431,22 +542,24 @@ export function ConnectScreen({
       });
   }
 
-  function test({ connectionId }: Connection): void {
+  function test({ connectionId }: C, ids?: AzureIds): void {
     setActionError(null);
     setLost(false);
     setBusy("testing");
-    testConnection(config, connectionId)
+    // From the setup steps: go to where the result will be.
+    if (ids !== undefined) document.getElementById(`connection-${connectionId}`)?.focus();
+    testConnection(config, connectionId, ids)
       .then((next) => {
         setConnections((now) => now?.map((one) => (one.connectionId === connectionId ? next : one)) ?? null);
         setBusy(null);
       })
       .catch((error: unknown) => {
-        setActionError({ error, context: "connection-test" });
+        setActionError({ error, context: cloud.errors.test });
         load();
       });
   }
 
-  function read({ connectionId, label: name }: Connection, input: StartInput): void {
+  function read({ connectionId, label: name }: C, input: StartInput): void {
     setActionError(null);
     setBusy("reading");
     readAccount(config, connectionId)
@@ -455,13 +568,13 @@ export function ConnectScreen({
         if (shown.current) onOpen(assessmentId);
       })
       .catch((error: unknown) => {
-        setActionError({ error, context: "connection-read" });
+        setActionError({ error, context: cloud.errors.read });
         setAsked(null);
         load();
       });
   }
 
-  function disconnect(connection: Connection): void {
+  function disconnect(connection: C): void {
     setActionError(null);
     setBusy("disconnecting");
     deleteConnection(config, connection.connectionId)
@@ -473,7 +586,7 @@ export function ConnectScreen({
         setBusy(null);
       })
       .catch((error: unknown) => {
-        setActionError({ error, context: "connections" });
+        setActionError({ error, context: cloud.errors.list });
         setAsked(null);
         load();
       });
@@ -490,46 +603,44 @@ export function ConnectScreen({
     <div className="screen">
       <header className="page-head">
         <div className="page-head-text">
-          <RouteLink to={{ name: "aws-to-aws" }} className="back-link">
-            Back to AWS to AWS
-          </RouteLink>
-          <h1>Connect an AWS account</h1>
-          <p className="muted">
-            Add your account here, then create a read-only role in it. You never give us a password or an access key.
-          </p>
+          {cloud.back}
+          <h1>{cloud.title}</h1>
+          <p className="muted">{cloud.intro}</p>
         </div>
       </header>
 
       <section className="lp-card" aria-labelledby="add-heading">
-        <h2 id="add-heading">Add an account</h2>
+        <h2 id="add-heading">{cloud.addTitle}</h2>
         <form className="connect-form" onSubmit={submit} noValidate>
-          <div className="form-step-body">
-            <label className="field-label" htmlFor="account-id">
-              AWS account ID
-            </label>
-            <p id="account-id-hint" className="field-hint">
-              12 digits. Choose your account name at the top right of the AWS console to see it.
-            </p>
-            <input
-              id="account-id"
-              className="text-input"
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={20}
-              value={accountId}
-              aria-invalid={problem?.field === "account-id"}
-              aria-describedby="account-id-hint account-id-problem"
-              onChange={(event) => setAccountId(event.target.value)}
-            />
-            {problemOf("account-id")}
-          </div>
+          {cloud.byAccount && (
+            <div className="form-step-body">
+              <label className="field-label" htmlFor="account-id">
+                AWS account ID
+              </label>
+              <p id="account-id-hint" className="field-hint">
+                12 digits. Choose your account name at the top right of the AWS console to see it.
+              </p>
+              <input
+                id="account-id"
+                className="text-input"
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={20}
+                value={accountId}
+                aria-invalid={problem?.field === "account-id"}
+                aria-describedby="account-id-hint account-id-problem"
+                onChange={(event) => setAccountId(event.target.value)}
+              />
+              {problemOf("account-id")}
+            </div>
+          )}
           <div className="form-step-body">
             <label className="field-label" htmlFor="account-label">
               Name
             </label>
             <p id="account-label-hint" className="field-hint">
-              Your own name for this account, for example Production. Start with a letter or a number.
+              {cloud.nameHint}
             </p>
             <input
               id="account-label"
@@ -546,14 +657,14 @@ export function ConnectScreen({
           <div className="actions">
             <button type="submit" className="lp-btn lp-btn-primary" disabled={busy !== null || connections === null}>
               {busy === "adding" ? <span className="spinner" aria-hidden="true" /> : <PlusIcon className="icon icon-sm" />}
-              Add account
+              {cloud.addButton}
             </button>
           </div>
-          {addError !== null && <ErrorNotice error={addError} context="connections" />}
+          {addError !== null && <ErrorNotice error={addError} context={cloud.errors.list} />}
         </form>
       </section>
 
-      {gone !== null && <Disconnected key={gone.connectionId} connection={gone} />}
+      {gone !== null && <Fragment key={gone.connectionId}>{cloud.gone(gone)}</Fragment>}
 
       <section className="lp-card" aria-labelledby="list-heading">
         <h2 id="list-heading">Your connections</h2>
@@ -565,14 +676,12 @@ export function ConnectScreen({
               ? "Loading your connections…"
               : listError !== null || connections === null
                 ? ""
-                : connections.length === 0
-                  ? "You have no connections yet."
-                  : `${connections.length} of ${MAX_CONNECTIONS} connections.`}
+                : countText(mine?.length ?? 0, connections.length, cloud.otherName)}
           </p>
         </div>
         {listError !== null && (
           <>
-            <ErrorNotice error={listError} context="connections" />
+            <ErrorNotice error={listError} context={cloud.errors.list} />
             <div className="actions">
               <button type="button" className="lp-btn btn-secondary" onClick={load}>
                 Try again
@@ -581,21 +690,21 @@ export function ConnectScreen({
           </>
         )}
         <ul>
-          {connections?.map((connection) => {
-            const { connectionId, label: name, accountLast4, status, createdAt, testedAt, problem: trouble } = connection;
+          {mine?.map((connection) => {
+            const { connectionId, label: name, status, createdAt, testedAt } = connection;
             const { text, tone, icon } = stateOf(connection, lost);
             const questionId = `question-${connectionId}`;
             const question = asked?.id === connectionId ? asked.what : null;
             const cannotTest = busy !== null || (status === "TESTING" && !lost);
             return (
-              <li key={connectionId} className="connection">
+              <li key={connectionId} {...(!cloud.byAccount && { id: `connection-${connectionId}`, tabIndex: -1 })} className="connection">
                 <div className="page-head">
                   <div className="page-head-text">
                     <h3>
                       <bdi>{name}</bdi>
                     </h3>
                     <p className="muted">
-                      Account ending {accountLast4}. Added{" "}
+                      {cloud.facts(connection)} Added{" "}
                       <time dateTime={createdAt}>{LOCAL_DATE.format(new Date(createdAt))}</time>.
                     </p>
                   </div>
@@ -634,14 +743,7 @@ export function ConnectScreen({
                       )}
                     </span>
                   </p>
-                  {(status === "REFUSED" || status === "UNTESTED") && trouble !== null && <p>{PROBLEM_TEXT[trouble]}</p>}
-                  {status === "TESTING" && lost && <p>The test takes longer than expected. Test again.</p>}
-                  {status === "CONNECTED" && (
-                    <p>
-                      The test cannot check costs. To see them, the root user of the account must have turned on{" "}
-                      <strong>IAM user and role access to Billing information</strong>.
-                    </p>
-                  )}
+                  {status === "TESTING" ? lost && <p>The test takes longer than expected. Test again.</p> : cloud.advice(connection)}
                 </div>
                 {question === null && (
                   <div className="actions">
@@ -656,25 +758,27 @@ export function ConnectScreen({
                           setAsked({ id: connectionId, what: "read" });
                         }}
                       >
-                        Read my account<span className="visually-hidden"> {name}</span>
+                        {cloud.readButton}<span className="visually-hidden"> {name}</span>
                         <ArrowRightIcon className="icon icon-sm" />
                       </button>
                     )}
                     {/* Not `disabled`, which would take the focus away during a test. */}
-                    <button
-                      type="button"
-                      className="lp-btn btn-secondary"
-                      aria-disabled={cannotTest}
-                      onClick={() => {
-                        if (!cannotTest) test(connection);
-                      }}
-                    >
-                      Test connection<span className="visually-hidden"> {name}</span>
-                    </button>
+                    {cloud.canTest(connection) && (
+                      <button
+                        type="button"
+                        className="lp-btn btn-secondary"
+                        aria-disabled={cannotTest}
+                        onClick={() => {
+                          if (!cannotTest) test(connection);
+                        }}
+                      >
+                        Test connection<span className="visually-hidden"> {name}</span>
+                      </button>
+                    )}
                   </div>
                 )}
                 {question === "read" && (
-                  <ReadQuestion
+                  <cloud.Question
                     connection={connection}
                     busy={busy !== null}
                     sending={busy === "reading"}
@@ -685,9 +789,7 @@ export function ConnectScreen({
                 {question === "disconnect" && (
                   <div className="lp-card confirm" role="alertdialog" aria-labelledby={questionId}>
                     <p id={questionId}>
-                      Disconnect <bdi>{name}</bdi>? MigrateIQ can then no longer read this account; a reading that
-                      already runs can take up to 15 more minutes. To connect it again
-                      later, you must delete the role and create a new one.
+                      Disconnect <bdi>{name}</bdi>? {cloud.disconnectText}
                     </p>
                     <div className="actions">
                       <button
@@ -716,7 +818,16 @@ export function ConnectScreen({
         </ul>
       </section>
 
-      {setup !== null && <Setup key={setup.connectionId} connection={setup} readerRoleArn={readerRoleArn} />}
+      {setup !== null && (
+        <Fragment key={setup.connectionId}>
+          {cloud.setup(
+            setup,
+            mine?.find(({ connectionId }) => connectionId === setup.connectionId) ?? setup,
+            busy !== null,
+            (ids) => test(setup, ids),
+          )}
+        </Fragment>
+      )}
     </div>
   );
 }

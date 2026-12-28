@@ -8,6 +8,8 @@ export const REGION_PROBLEM = "Choose the AWS Region whose prices to use.";
 export const AZURE_REGION = {
   label: "AWS Region to move to",
   hint: "Prices differ between Regions. We delete your file after reading it, so another Region later needs a new upload.",
+  /** For connected subscriptions: nobody uploaded a file. */
+  connectedHint: "Prices differ between Regions. For another Region later, read the subscriptions again.",
   problem: "Choose the AWS Region to move to.",
 };
 

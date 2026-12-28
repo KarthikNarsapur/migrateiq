@@ -66,6 +66,39 @@ class ReadingInProgressError(ConflictError):
     public_message = "This account is being read already"
 
 
+class AzureNotAvailableError(ValidationError):
+    """Azure connections are switched off: this deployment has no queues for them."""
+
+    code = "azure_not_available"
+    public_message = "Connecting Azure is not available"
+
+
+class IdsMissingError(ValidationError):
+    """A test of an Azure connection that has no directory and application ID yet."""
+
+    code = "ids_missing"
+    public_message = "Enter the directory ID and the application ID"
+
+
+class InvalidIdsError(ValidationError):
+    code = "invalid_ids"
+    public_message = "The directory ID or the application ID is not valid"
+
+
+class IdsFixedError(ConflictError):
+    """The Azure connection worked once, so its IDs can not be replaced any more."""
+
+    code = "ids_fixed"
+    public_message = "The IDs of a connection that worked cannot be changed"
+
+
+class TooManyConnectionsError(ConflictError):
+    """For a new Azure connection. A new AWS one gets the code of ConflictError, as before."""
+
+    code = "too_many_connections"
+    public_message = "The limit of connections is reached"
+
+
 class LimitReachedError(AppError):
     """The tenant used up what it may do in one hour or one day."""
 

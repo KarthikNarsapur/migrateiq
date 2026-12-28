@@ -255,6 +255,7 @@
 
 .column-list code {
   display: block;
+  overflow-wrap: anywhere;
   padding: 0.125rem var(--mq-space-2);
   border: var(--mq-border-width) solid var(--mq-color-border);
   border-radius: var(--mq-radius-sm);
@@ -712,6 +713,7 @@
 
 .more[open] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--mq-space-2);
 }
 
@@ -1549,7 +1551,7 @@
   }
 }
 
-/* Connect an AWS account */
+/* Connect an AWS account, or Azure */
 .connect-link {
   margin-top: var(--mq-space-4);
 }
@@ -1559,6 +1561,11 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--mq-space-5);
   margin-top: var(--mq-space-4);
+}
+
+.app-shell .aws-steps .connect-form {
+  gap: var(--mq-space-4);
+  margin-top: var(--mq-space-2);
 }
 
 .connection {

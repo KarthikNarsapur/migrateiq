@@ -11,6 +11,7 @@ import { navigate, parseRoute, pathFor, useRoute, type Route } from "./router";
 import { AssessmentScreen } from "./components/AssessmentScreen";
 import { AwsScreen, EMPTY_AWS_DRAFT, type AwsDraft } from "./components/AwsScreen";
 import { AzureScreen, EMPTY_AZURE_DRAFT, type AzureDraft } from "./components/AzureScreen";
+import { AzureConnectScreen } from "./components/AzureConnectScreen";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
@@ -31,7 +32,10 @@ export function App({
   const session = useSyncExternalStore(subscribe, () => getSession());
   const asked = useRoute();
   // While accounts cannot be connected, that page is like any unknown one.
-  const route: Route = asked.name === "aws-connect" && config.accountReaderRoleArn === null ? { name: "overview" } : asked;
+  const off =
+    (asked.name === "aws-connect" && config.accountReaderRoleArn === null) ||
+    (asked.name === "azure-connect" && config.azureReader === null);
+  const route: Route = off ? { name: "overview" } : asked;
   const [error, setError] = useState<unknown>(signInError);
   // A number for each session: another one, even without a sign-out between, starts from nothing.
   const [known, setKnown] = useState({ session, number: 0 });
@@ -143,6 +147,7 @@ function SignedInApp({
         />
       ) : route.name === "azure-to-aws" ? (
         <AzureScreen
+          canConnect={config.azureReader !== null}
           tracker={tracker}
           assessments={assessments}
           draft={azureDraft}
@@ -156,7 +161,14 @@ function SignedInApp({
         <ConnectScreen
           config={config}
           readerRoleArn={config.accountReaderRoleArn}
-          onReading={(id, label, input) => tracker.follow(id, label, input)}
+          onReading={(id, label, input) => tracker.follow("aws-to-aws", id, label, input)}
+          onOpen={open}
+        />
+      ) : route.name === "azure-connect" && config.azureReader !== null ? (
+        <AzureConnectScreen
+          config={config}
+          reader={config.azureReader}
+          onReading={(id, label, input) => tracker.follow("azure-to-aws", id, label, input)}
           onOpen={open}
         />
       ) : route.name === "history" || route.name === "aws-history" || route.name === "azure-history" ? (

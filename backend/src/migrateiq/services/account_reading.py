@@ -25,7 +25,14 @@ from migrateiq.services.account_access import (
     collect,
     sign_in,
 )
-from migrateiq.services.connections import CONNECTED, REFUSED, TESTING, UNTESTED, connection_sk
+from migrateiq.services.connections import (
+    CONNECTED,
+    REFUSED,
+    TESTING,
+    UNTESTED,
+    connection_sk,
+    is_aws,
+)
 from migrateiq.services.models import (
     COMPLETED_AT_FORMAT,
     CONNECTION_ATTRIBUTE,
@@ -48,6 +55,8 @@ FINISH_ATTEMPTS = 3
 STARTED_LONG_AGO_SECONDS = 900
 # Logged when the customer's role refused us or lets others in. infra/modules/alarms matches it.
 REFUSED_EVENT = "connection_refused"
+# Logged when the message of an Azure connection reached this function, which must not happen.
+WRONG_KIND_EVENT = "connection_of_another_kind"
 
 _REFUSALS = {AccessProblem.ROLE_REFUSED, AccessProblem.EXTERNAL_ID_NOT_REQUIRED}
 
@@ -77,6 +86,9 @@ def _test(
     connection = repo.get_item(sk)
     if connection is None or connection.get(STATUS_ATTRIBUTE) != TESTING:
         return  # disconnected, or a second message for a test that is done
+    if not is_aws(connection):  # it stays as it is: only its own function may store a result
+        logger.error(WRONG_KIND_EVENT)
+        return
     status, problem = CONNECTED, None
     try:
         _sign_in(sts, connection, own_account, logger)
@@ -147,6 +159,9 @@ def _read(
         connection = repo.get_item(connection_sk(str(item.get(CONNECTION_ATTRIBUTE))))
         if connection is None:
             raise AccessError(AccessProblem.CONNECTION_GONE)
+        if not is_aws(connection):
+            logger.error(WRONG_KIND_EVENT)
+            raise AccessError(AccessProblem.NOT_READ)
         try:
             credentials = _sign_in(sts, connection, own_account, logger)
         except AccessError as error:

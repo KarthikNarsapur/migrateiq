@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError, loadConfig } from "../src/config";
-import { READER_ROLE_ARN, VALID_ENV } from "./helpers";
+import { AZURE_READER, READER_ROLE_ARN, VALID_ENV } from "./helpers";
 
 function withEnv(overrides: Record<string, string | undefined>) {
   return { ...VALID_ENV, ...overrides };
@@ -21,6 +21,15 @@ describe("loadConfig accountReaderRoleArn", () => {
     expect(loadConfig(withEnv({ VITE_ACCOUNT_READER_ROLE_ARN: "" })).accountReaderRoleArn).toBeNull();
     expect(loadConfig(withEnv({ VITE_ACCOUNT_READER_ROLE_ARN: READER_ROLE_ARN })).accountReaderRoleArn).toBe(READER_ROLE_ARN);
     expect(() => loadConfig(withEnv({ VITE_ACCOUNT_READER_ROLE_ARN: `${READER_ROLE_ARN}/x` }))).toThrow(ConfigError);
+  });
+
+  it("takes the two values for Azure together or not at all", () => {
+    const both = { VITE_AZURE_ISSUER: AZURE_READER.issuer, VITE_AZURE_READER_ROLE_ARN: AZURE_READER.roleArn };
+    expect(loadConfig(VALID_ENV).azureReader).toBeNull();
+    expect(loadConfig(withEnv({ VITE_AZURE_ISSUER: "", VITE_AZURE_READER_ROLE_ARN: "" })).azureReader).toBeNull();
+    expect(loadConfig(withEnv(both)).azureReader).toEqual(AZURE_READER);
+    expect(() => loadConfig(withEnv({ ...both, VITE_AZURE_ISSUER: "" }))).toThrow("VITE_AZURE_ISSUER");
+    expect(() => loadConfig(withEnv({ ...both, VITE_AZURE_READER_ROLE_ARN: "" }))).toThrow("VITE_AZURE_READER_ROLE_ARN");
   });
 });
 

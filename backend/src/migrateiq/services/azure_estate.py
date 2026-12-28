@@ -20,9 +20,16 @@ from migrateiq.core.azure_move import (
     CurrencyTotal,
     NotAnalysed,
     plan_azure_move,
+    without_cost,
 )
+from migrateiq.core.azure_prices import AzurePrices
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_COST_SOURCE, PricingProvider
+from migrateiq.core.pricing import (
+    AWS_PRICE_LIST_SOURCE,
+    AZURE_COST_SOURCE,
+    AZURE_RETAIL_SOURCE,
+    PricingProvider,
+)
 from migrateiq.core.service_prices import ServicePrices
 from migrateiq.services.aws_account import cost_rows, money
 from migrateiq.services.aws_advice import (
@@ -31,7 +38,7 @@ from migrateiq.services.aws_advice import (
     UnavailableError,
     attempt,
 )
-from migrateiq.services.models import ADVICE_SOURCE, KIND_AZURE_ESTATE
+from migrateiq.services.models import ADVICE_SOURCE, ESTIMATE_SOURCE, KIND_AZURE_ESTATE
 
 MAX_ITEMS = 5_000
 MAX_ITEM_RESOURCES = 20
@@ -44,9 +51,11 @@ def azure_document(
     target_region: str,
     load_prices: Callable[[str], ServicePrices],
     load_sizes: Callable[[str], PricingProvider],
+    load_list_prices: Callable[[str], AzurePrices | None],
     logger: Any,
 ) -> dict[str, Any]:
-    """Both loaders give the prices of a Region or raise ServiceUnavailableError."""
+    """The first two loaders give the prices of a Region or raise ServiceUnavailableError. The
+    third gives those of an Azure region, or None."""
     summary = summarise(inventory)
     document: dict[str, Any] = {
         "assessment_id": assessment_id,
@@ -87,14 +96,17 @@ def azure_document(
             ],
             **attempt(
                 "move",
-                lambda: _move(inventory, target_region, load_prices, load_sizes),
+                lambda: _move(inventory, target_region, load_prices, load_sizes, load_list_prices),
                 logger,
                 FAILED_EVENT,
             ),
         },
     }
-    if document["azure"]["move"] is not None:
+    move = document["azure"]["move"]
+    if move is not None:
         document[ADVICE_SOURCE] = AWS_PRICE_LIST_SOURCE
+        if move["azure_prices_as_of"] is not None:
+            document[ESTIMATE_SOURCE] = AZURE_RETAIL_SOURCE
     return document
 
 
@@ -112,6 +124,7 @@ def _move(
     target_region: str,
     load_prices: Callable[[str], ServicePrices],
     load_sizes: Callable[[str], PricingProvider],
+    load_list_prices: Callable[[str], AzurePrices | None],
 ) -> dict[str, Any]:
     if not (
         inventory.servers
@@ -122,12 +135,16 @@ def _move(
     ):
         raise UnavailableError(NO_RESOURCES)
     prices, sizes = load_prices(target_region), load_sizes(target_region)
-    plan = plan_azure_move(inventory, prices, sizes, target_region)
+    list_prices = _list_prices(inventory, load_list_prices) if without_cost(inventory) else {}
+    plan = plan_azure_move(inventory, prices, sizes, target_region, list_prices or None)
     # Rule 13. Only a price snapshot has a date, and the plan is not presentable without one.
     if plan.customer_presentable is not True or not isinstance(sizes, SnapshotPricingProvider):
         raise UnavailableError(PRICES_UNAVAILABLE)
     return {
         "prices_as_of": min(prices.generated_at, sizes.generated_at).date().isoformat(),
+        "azure_prices_as_of": min(
+            (one.generated_at.date().isoformat() for one in list_prices.values()), default=None
+        ),
         "totals": [_total(one) for one in plan.totals],
         "comparison": _comparison(plan.comparison),
         "aws_on_demand": money(plan.aws_on_demand),
@@ -146,6 +163,18 @@ def _move(
         },
         "not_priced": list(plan.not_priced),
     }
+
+
+def _list_prices(
+    inventory: AzureInventory, load: Callable[[str], AzurePrices | None]
+) -> dict[str, AzurePrices]:
+    """Of the Azure regions that the resources are in. Without any there is no estimate."""
+    resources = (
+        *(*inventory.servers, *inventory.scale_sets, *inventory.disks),
+        *(*inventory.databases, *inventory.storage_accounts),
+    )
+    found = {region: load(region) for region in sorted({one.region for one in resources})}
+    return {region: prices for region, prices in found.items() if prices is not None}
 
 
 def _total(one: CurrencyTotal) -> dict[str, Any]:

@@ -207,6 +207,39 @@ def without_move(code: str = "prices_unavailable", **changes: Any) -> dict[str, 
     return made
 
 
+# These reasons and notes come from a bill (docs/azure-assessment-api.md).
+OF_A_BILL = {
+    Reason.NO_COST,
+    Reason.NEW,
+    Reason.COUNT_CAN_DIFFER,
+    Reason.PRICE_FAR_BELOW_COST,
+    Reason.COST_NOT_ONLY_BLOBS,
+    Note.TODAY_HAS_BACKUPS,
+    Note.TODAY_HAS_REQUESTS,
+}
+
+
+def estimate() -> dict[str, Any]:
+    """A result without any cost in the file, with every reason and note that it can have."""
+    base = body()["subscriptions"][0] | {"warnings": []}
+    statuses = [base | {"cost_status": code} for code in ("no_data", "denied", "error")]
+    made = document(body(month=None, cost=[], subscriptions=statuses))
+    made["azure_pricing_source"] = "azure-retail-prices"
+    result = made["azure"]["move"]
+    result["azure_prices_as_of"] = "2026-12-28"
+    result["totals"] = [result["totals"][0] | {"currency": "USD", "not_analysed": "0.00"}]
+    result["not_analysed"] = []
+    reasons, notes = ([one for one in codes if one not in OF_A_BILL] for codes in (Reason, Note))
+    result["items"] = [
+        item(currency="USD", today="95.00", notes=[]),
+        *(item(currency="USD", reasons=[reason], notes=[]) for reason in reasons),
+        *(item(currency="USD", notes=[note]) for note in notes),
+    ]
+    result["items_count"] = len(result["items"])
+    result["not_compared"] = [{"kind": "disks", "reason": one, "items": 1} for one in reasons]
+    return made
+
+
 def of_plan(plan: AzureMovePlan) -> dict[str, Any]:
     """The real result of the calculation, in the form of the contract."""
     found = body()
@@ -277,7 +310,8 @@ def text_of(reports: Reports) -> str:
 
 def rows_of(reports: Reports, section: str | None = None) -> list[dict[str, str]]:
     header, *rows = csv_cells(reports.csv)
-    assert header == list(azure_report.CSV_COLUMNS)
+    bill = list(azure_report.CSV_COLUMNS)
+    assert header in (bill, [azure_report.ESTIMATE.get(name, name) for name in bill])
     found = [dict(zip(header, row, strict=True)) for row in rows]
     return [row for row in found if section in (None, row["Section"])]
 
@@ -318,10 +352,11 @@ class TestWords:
         reason, note = azure_words.REASON, azure_words.NOTE
         for text, number in (
             (azure_words.NO_SAVING["share_too_small"], azure_move.MIN_PRICED_SHARE),
+            (azure_words.NO_SAVING["too_few_azure_prices"], azure_move.MIN_PRICED_SHARE),
             (reason["price_far_below_cost"], azure_move.MIN_REAL_TO_LIST),
             (reason["cost_not_only_blobs"], azure_move.MIN_BLOB_TO_COST),
         ):
-            assert f"ess than {number:.0%}".replace("%", " percent") in text
+            assert f" than {number:.0%}".replace("%", " percent") in text
         assert azure_move.MIN_HISTORY_HOURS == 7 * 24 and "one week" in note["short_history"]
         assert azure_move.USAGE_WINDOW.days == 14 and "14 days" in note["ran_part_of_the_time"]
         assert f"{azure_move.GP3_IOPS:,} IOPS" in note["performance_not_included"]
@@ -330,7 +365,8 @@ class TestWords:
         assert f"{azure_move.MAX_DATABASE_GIB // 1024} TiB" in note["storage_above_limit"]
         assert azure_inventory.LAST_DAY_OF_CHANGES == 5
         assert "first five days" in azure_words.WARNING["month_not_final"]
-        assert f"{sizing.HOURS_PER_MONTH} hours" in azure_report.HOURS
+        for text in (azure_report.HOURS, azure_report.ESTIMATE[azure_report.HOURS]):
+            assert f"{sizing.HOURS_PER_MONTH} hours" in text
 
     def test_every_code_can_be_shown(self) -> None:
         made = document()
@@ -440,6 +476,16 @@ class TestRefusal:
         with pytest.raises(ReportRefusedError):
             build_azure_reports({"kind": "aws_account", "aws": {}}, generated_at=GENERATED_AT)
 
+    @pytest.mark.parametrize("source", [None, "fixture", "azure-cost-management", "aws-price-list"])
+    def test_an_estimate_needs_the_list_prices_of_microsoft(self, source: str | None) -> None:
+        with pytest.raises(ReportRefusedError):
+            build(estimate() | {"azure_pricing_source": source})
+        made = estimate()
+        del made["azure_pricing_source"]
+        with pytest.raises(ReportRefusedError):
+            build(made)
+        build(estimate())
+
     def test_the_bill_alone_needs_no_price_list(self) -> None:
         assert "INR 9,120.00" in text_of(build(without_move()))
 
@@ -489,6 +535,18 @@ class TestContent:
             "Virtual Machines",
             "Main",
         )
+
+    def test_only_with_something_not_compared_it_says_so(self) -> None:
+        made = document()
+        result = made["azure"]["move"]
+        result["without_aws_price"] = 0
+        in_both(build(made), azure_report.ALL_PRICED)
+        result["not_compared"] = []
+        reports = build(made)
+        in_both(reports, azure_report.ALL_COMPARED)
+        assert "never subtract" not in text_of(reports) + all_cells(reports)
+        (row,) = (r for r in rows_of(reports) if r["Item"] == "All items with an AWS price")
+        assert (row["AWS on demand (USD a month)"], row["Notes"]) == ("82.00", "")
 
     def test_the_saving_has_its_limits_beside_it(self) -> None:
         text = text_of(build(document()))
@@ -611,6 +669,81 @@ class TestContent:
         )
         reports = build(of_plan(plan))
         in_both(reports, azure_words.NO_SAVING["no_usd"])
+
+
+# -- An estimate ------------------------------------------------------------------------------
+
+
+class TestEstimate:
+    """Without a cost in the file, the Azure side is list prices."""
+
+    def test_nothing_calls_a_list_price_the_cost_of_today(self) -> None:
+        reports = build(estimate())
+        # The first three say what is missing. The last is a heading, for a cost that is not known.
+        right = (
+            azure_report.PREVIEW,
+            azure_report.NO_COST,
+            azure_words.COST_STATUS["no_data"],
+            "Today's cost",
+        )
+        wrong = re.compile(
+            r"today's cost|cost today|\btoday \(|last month|real (cost|month)"
+            r"|(the|whole|azure) bill|cost that we analysed|no cost that|28 to 31",
+            re.IGNORECASE,
+        )
+        cells = "\n".join(cell for row in csv_cells(reports.csv) for cell in row)
+        # In the CSV the heading is on the total and on its two notes.
+        for shown, headings in ((text_of(reports), 1), (cells, 3)):
+            assert shown.count("Today's cost") == headings
+            for sentence in right:
+                assert sentence in shown
+                shown = shown.replace(sentence, "")
+            assert wrong.search(shown) is None, wrong.search(shown)
+
+    def test_it_says_what_the_figures_are_before_them(self) -> None:
+        reports = build(estimate())
+        said = (
+            "This is an estimate. The file has no cost, so the Azure side is Microsoft's public"
+            " list prices of 28 December 2026, for a month of 730 hours. It is not what you pay."
+            " Discounts, reservations, savings plans, disk operations, storage requests, backups"
+            " and network traffic are not in it."
+        )
+        text = text_of(reports)
+        assert text.index(said) < text.index("Items that we compared")
+        assert rows_of(reports, "Comparison")[0]["Notes"] == said
+        assert "Total Not known" in text
+        assert "This is an estimate" not in text_of(build(document()))
+
+    def test_every_text_is_whole(self) -> None:
+        reports = build(estimate())
+        text = text_of(reports)
+        assert "..." not in text
+        assert "Azure resource AWS match Azure list Azure (USD) AWS (USD)" in text
+        assert "Saving, on demand USD 25.00, 26.3% of the Azure list price" in text
+        item_row = rows_of(reports, "Item")[0]
+        assert item_row["Azure list price (a month, in the currency)"] == "95.00"
+        assert item_row["Azure list price (USD a month)"] == "95.00"
+        said = azure_report.ESTIMATE
+        in_both(
+            reports,
+            *(
+                said[one]
+                for one in (
+                    azure_report.HOURS,
+                    azure_report.ONLY_COMPARED,
+                    azure_report.ALL_PRICED,
+                    azure_report.SHARES,
+                    azure_report.ALL_ANALYSED,
+                )
+            ),
+            azure_words.REASON["no_azure_price"],
+        )
+        assert said[azure_report.ITEMS] in text
+
+    def test_a_result_with_a_bill_has_the_words_of_a_bill(self) -> None:
+        made = document()
+        made["azure"]["move"]["azure_prices_as_of"] = None
+        assert build(made) == build(document())
 
 
 # -- What is missing --------------------------------------------------------------------------

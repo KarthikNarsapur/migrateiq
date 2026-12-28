@@ -46,22 +46,26 @@ class WorkQueue:
 
 
 class AccountQueues:
-    """Work for the functions that sign in to connected AWS accounts. A test has a queue of its
-    own, so that it never waits behind a reading."""
+    """Work for the functions that sign in to connected AWS accounts, and for those that sign in to
+    Azure. A test has a queue of its own, so that it never waits behind a reading."""
 
     def __init__(self, sqs: Any, settings: Settings) -> None:
         if settings.reads_queue_url is None or settings.tests_queue_url is None:
             raise InternalError("invalid_setting:READS_QUEUE_URL")
         self._sqs = sqs
-        self._reads = settings.reads_queue_url
-        self._tests = settings.tests_queue_url
+        self._settings = settings
 
-    def send_read(self, tenant: TenantContext, assessment_id: str) -> None:
-        self._sqs.send_message(
-            QueueUrl=self._reads, MessageBody=encode_message(KIND_READ, tenant, assessment_id)
-        )
+    def _send(self, url: str | None, body: str) -> None:
+        if url is None:  # Azure is switched off, which the caller has checked before
+            raise InternalError("invalid_setting:AZURE_READS_QUEUE_URL")
+        self._sqs.send_message(QueueUrl=url, MessageBody=body)
 
-    def send_test(self, tenant: TenantContext, connection_id: str) -> None:
-        self._sqs.send_message(
-            QueueUrl=self._tests, MessageBody=encode_message(KIND_TEST, tenant, connection_id)
-        )
+    def send_read(self, tenant: TenantContext, assessment_id: str, azure: bool = False) -> None:
+        known = self._settings
+        url = known.azure_reads_queue_url if azure else known.reads_queue_url
+        self._send(url, encode_message(KIND_READ, tenant, assessment_id))
+
+    def send_test(self, tenant: TenantContext, connection_id: str, azure: bool = False) -> None:
+        known = self._settings
+        url = known.azure_tests_queue_url if azure else known.tests_queue_url
+        self._send(url, encode_message(KIND_TEST, tenant, connection_id))

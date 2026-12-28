@@ -137,6 +137,9 @@ const OPTION_OF: Readonly<Record<HistoryRow["kind"], OptionId>> = {
   azure_estate: "azure-to-aws",
 };
 
+/** To start with what the service has stored. */
+const storedStart = (option: OptionId): StartInput => (option === "azure-to-aws" ? "azure_estate" : "aws_account");
+
 /** An address does not say what its assessment is. The list says it, together with the file name. */
 export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !== null;
 
@@ -235,13 +238,13 @@ export class AssessmentTracker {
     return this.upload(entry, live.signal, details, file, onTicket);
   }
 
-  /** A connected account is being read: follow it like an upload that has arrived. */
-  follow(assessmentId: string, label: string, input: StartInput): void {
+  /** A connected account, or connected subscriptions, are being read: follow it like an upload that has arrived. */
+  follow(option: OptionId, assessmentId: string, label: string, input: StartInput): void {
     if (this.closed) return;
     // A list may have named it already.
     this.entries.filter((other) => other.view.assessmentId === assessmentId).forEach((e) => this.remove(e));
     const entry = this.add({
-      option: "aws-to-aws",
+      option,
       assessmentId,
       fileName: label,
       connected: true,
@@ -454,17 +457,19 @@ export class AssessmentTracker {
           this.set(known, { tracked: true });
           if (!goesOn) this.expireIn(known, left);
         }
-        if (goesOn && known.live === null && known.view.final === null) {
+        // Connected subscriptions that wait for a Region: only the user can go on.
+        const asks = known.view.phase === "needs_cost" && status !== "QUEUED";
+        if (goesOn && !asks && known.live === null && known.view.final === null) {
           // Started elsewhere, or the polling had stopped. The first answer takes old news back.
           this.set(known, { state: { status } });
-          if (connected) known.input ??= "aws_account";
+          if (connected) known.input ??= storedStart(option);
           this.poll(known, resumed * FAST_INTERVAL_MS);
           resumed += 1;
         }
         continue;
       }
       const entry = this.add({ option, assessmentId, fileName, connected, tracked: true, state: { status } });
-      if (connected) entry.input = "aws_account";
+      if (connected) entry.input = storedStart(option);
       added.push(entry);
       taken[status] += 1;
       if (!goesOn) {
@@ -534,8 +539,17 @@ export class AssessmentTracker {
 
   private answered(entry: Entry, state: AssessmentState): void {
     if (state.status === "READING") {
-      entry.input ??= "aws_account";
-      if (!entry.view.connected) this.set(entry, { option: "aws-to-aws", connected: true });
+      if (entry.view.connected && entry.input === null && entry.before.phase === "needs_cost") {
+        // Its page was opened, and it still waits for a Region: keep asking for it.
+        entry.live?.abort();
+        entry.live = null;
+        this.set(entry, { ...entry.before, running: false });
+        return;
+      }
+      // Until the list says what it is, an AWS account is the best guess.
+      const option = kindKnown(entry.view) ? entry.view.option : "aws-to-aws";
+      entry.input ??= storedStart(option);
+      if (!entry.view.connected) this.set(entry, { option, connected: true });
     }
     // The poller stops right after this one: it asks for the cost and the Region.
     if (state.status === "PENDING" && entry.input === null) return;
@@ -561,7 +575,7 @@ export class AssessmentTracker {
     ) {
       // A connected account has been read, or the service put a queued one back. The file is there, and the
       // service keeps a move or a Region that it knows: start it.
-      entry.input ??= entry.view.option === "azure-to-aws" ? "azure_estate" : "aws_account";
+      entry.input ??= storedStart(entry.view.option);
       this.poll(entry);
     } else if (outcome.kind === "needs_cost") {
       this.askUser(entry, "needs_cost");
@@ -575,7 +589,7 @@ export class AssessmentTracker {
   private askUser(entry: Entry, news: "needs_cost" | "needs_region", error: unknown = null): void {
     const wasRunning = entry.view.running;
     this.set(entry, { phase: "needs_cost", running: false, state: { status: "PENDING" }, error });
-    if (entry.view.tracked && entry.expiry === null) this.expireIn(entry, PENDING_MAX_AGE_MS);
+    if (entry.view.tracked && entry.expiry === null) this.expireIn(entry, entry.view.connected ? CONNECTED_MAX_AGE_MS : PENDING_MAX_AGE_MS);
     if (wasRunning) this.tell(entry, news);
   }
 

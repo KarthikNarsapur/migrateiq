@@ -6,6 +6,7 @@ calls, no network, standard library only.
 
 CLAUDE.md rule 13: `VerifiedSnapshot` is the ONLY class whose `source` is "aws-price-list". Its two
 kinds are `SnapshotPricingProvider` here (`load_snapshot`) and `ServicePrices` in service_prices.py.
+`AzurePrices` in azure_prices.py has a source of its own and no AWS price.
 Their loaders are the only way to get an instance, and refuse anything that is not a well-formed,
 hash-verified, fresh snapshot carrying that source. The hash is an integrity check
 (corruption, hand edits, a fixture relabelled by mistake). It is not authentication: whoever can
@@ -226,7 +227,10 @@ def refusing[T](
 
 
 def verify_envelope(
-    document: object, body_keys: set[str], now: datetime | None
+    document: object,
+    body_keys: set[str],
+    now: datetime | None,
+    source: str = AWS_PRICE_LIST_SOURCE,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Check keys, hash, source, version, gaps and age: the document and its parsed envelope."""
     if not isinstance(document, dict):
@@ -243,7 +247,7 @@ def verify_envelope(
 
     if document["schema_version"] != SCHEMA_VERSION or isinstance(document["schema_version"], bool):
         raise SnapshotRefusedError(_GENERIC)
-    if document["source"] != AWS_PRICE_LIST_SOURCE:
+    if document["source"] != source:
         raise SnapshotRefusedError(_GENERIC)
     version = document["price_list_version"]
     if not isinstance(version, str) or not _VERSION.fullmatch(version):

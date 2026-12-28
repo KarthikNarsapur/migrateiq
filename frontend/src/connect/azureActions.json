@@ -1,0 +1,19 @@
+[
+  "Microsoft.Compute/disks/read",
+  "Microsoft.Compute/skus/read",
+  "Microsoft.Compute/virtualMachineScaleSets/read",
+  "Microsoft.Compute/virtualMachines/read",
+  "Microsoft.CostManagement/query/read",
+  "Microsoft.DBforMySQL/flexibleServers/read",
+  "Microsoft.DBforPostgreSQL/flexibleServers/read",
+  "Microsoft.Insights/metrics/read",
+  "Microsoft.ResourceGraph/resources/read",
+  "Microsoft.Resources/subscriptions/read",
+  "Microsoft.Sql/managedInstances/read",
+  "Microsoft.Sql/servers/databases/read",
+  "Microsoft.Sql/servers/elasticPools/read",
+  "Microsoft.Sql/servers/read",
+  "Microsoft.SqlVirtualMachine/sqlVirtualMachines/read",
+  "Microsoft.Storage/storageAccounts/blobServices/read",
+  "Microsoft.Storage/storageAccounts/read"
+]

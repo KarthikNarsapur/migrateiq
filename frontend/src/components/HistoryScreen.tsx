@@ -79,7 +79,8 @@ function Row({
   readonly tracked: TrackedAssessment | undefined;
   readonly uploadFailed: boolean;
 }) {
-  const status = statusOf(row, tracked, uploadFailed);
+  const found = statusOf(row, tracked, uploadFailed);
+  const status = found === STATUS.READING && row.kind === "azure_estate" ? { ...found, text: "Reading your subscriptions" } : found;
   // Two uploads can have the same file name.
   const createdId = `created-${row.assessmentId}`;
   return (

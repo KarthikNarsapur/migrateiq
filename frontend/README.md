@@ -51,6 +51,7 @@ API Gateway error responses). React escapes all text; there is no
 | `/aws-to-aws/connect` | Connect an AWS account, test it and read it; the overview while that is off (see "Connecting an AWS account") |
 | `/azure-to-aws` | The steps for an Azure estate: the collector script, the AWS Region to move to and the upload of its file. Marked "Preview" |
 | `/azure-to-aws/history` | The same for Azure assessments |
+| `/azure-to-aws/connect` | Connect Azure subscriptions, test and read them; the overview while that is off (see "Connecting Azure") |
 | `/gcp-to-aws` | The option's own page: "Coming soon" |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
@@ -92,6 +93,26 @@ connection's external ID, both checked again right before use. The 13 allowed ca
   answer, 5xx), the page says to look in History first, because each reading costs the customer.
 
 An assessment that was started here can be opened, followed and deleted while the feature is off.
+
+## Connecting Azure
+
+Off unless both optional keys are in `/config.json`: `azureIssuer` (`https://` and a host name, nothing after it) and
+`azureReaderRoleArn` (`arn:aws:iam::<12 digits>:role/migrateiq-azure-reader-<a-z, 0-9, ->`). For local builds they are
+`VITE_AZURE_ISSUER` and `VITE_AZURE_READER_ROLE_ARN`. One without the other, or any other value, shows the configuration
+error page. The design and the contract are in `docs/azure-connect-design.md`.
+
+The page is the one for AWS (`Connections` in `components/ConnectScreen.tsx`) with its own texts and steps
+(`components/AzureConnectScreen.tsx`). Each page lists only its own `kind`; the limit of 10 is for both together.
+
+- **The commands** run in the customer's Azure Cloud Shell with the rights of an Owner. They are fixed text in
+  `connect/azure*.sh`. `connect/azure.ts` puts only the issuer, the role ARN and the connection's external ID into them,
+  each checked against its exact pattern right before use, and never the name that the user typed. The permissions of the
+  role are in `connect/azureActions.json`. `tests/azureCommands.test.ts` runs the commands against `tests/fakeAz.mjs`.
+  Keep `!` and tabs out of the `.sh` files: an interactive shell changes them when they are pasted.
+- **Test.** The first one sends the two IDs that the commands show, later ones send `{}`. The page then shows how many
+  subscriptions we see and asks the user to compare.
+- **Read.** The question asks for the AWS Region, which goes with the first start call. If the service has none (the page
+  was closed too early), its 400 makes the assessment ask for it, also while the subscriptions are still being read.
 
 ## Landing page
 
@@ -243,7 +264,8 @@ Two sources, one strict validator (`src/config.ts`):
   missing file with `index.html`, which the app rejects by its type). Exactly these keys, all strings:
   `apiBaseUrl`, `cognitoDomain`, `clientId`, `userPoolId`, `region`, `redirectUri`, `logoutUri`,
   `uploadOrigin`, `reportsOrigin`. Unknown or missing keys, `http` URLs, and a `redirectUri` or
-  `logoutUri` on another origin than the page are refused.
+  `logoutUri` on another origin than the page are refused. Optional keys: `selfSignUpEnabled`, `accountReaderRoleArn`,
+  `azureIssuer` and `azureReaderRoleArn`.
 - **Local development: `VITE_*` at build time.** If any `VITE_*` value is set, the build-time
   values are used and `/config.json` is not fetched. Copy `.env.example` to `.env.local`.
   `http://localhost` is accepted only here.

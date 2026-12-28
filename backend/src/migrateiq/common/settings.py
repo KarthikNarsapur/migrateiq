@@ -42,6 +42,9 @@ class Settings:
     # serves /connections sends to them.
     reads_queue_url: str | None = None
     tests_queue_url: str | None = None
+    # The same for connected Azure directories: both or neither. Without them Azure is switched off.
+    azure_reads_queue_url: str | None = None
+    azure_tests_queue_url: str | None = None
     # How long an assessment's data is kept (DynamoDB TTL). The value is a CloudThat business
     # decision that is still open, so the default is deliberately short.
     retention_days: int = DEFAULT_RETENTION_DAYS
@@ -50,6 +53,10 @@ class Settings:
     # Must equal maxReceiveCount of the queue's redrive policy: the worker marks an assessment
     # FAILED on its last delivery instead of letting a poison message cycle.
     queue_max_receives: int = DEFAULT_QUEUE_MAX_RECEIVES
+
+    @property
+    def azure_available(self) -> bool:
+        return self.azure_reads_queue_url is not None and self.azure_tests_queue_url is not None
 
 
 def _read(environ: Mapping[str, str], name: str, pattern: re.Pattern[str]) -> str:
@@ -80,6 +87,11 @@ def allowed_origin_only(environ: Mapping[str, str] | None = None) -> str | None:
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     source = os.environ if environ is None else environ
+    azure_reads = _read_optional(source, "AZURE_READS_QUEUE_URL", _QUEUE_URL)
+    azure_tests = _read_optional(source, "AZURE_TESTS_QUEUE_URL", _QUEUE_URL)
+    if (azure_reads is None) != (azure_tests is None):
+        missing = "AZURE_READS_QUEUE_URL" if azure_reads is None else "AZURE_TESTS_QUEUE_URL"
+        raise InternalError(f"invalid_setting:{missing}")
     return Settings(
         table_name=_read(source, "TABLE_NAME", _TABLE),
         upload_bucket=_read(source, "UPLOAD_BUCKET", _BUCKET),
@@ -89,6 +101,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         queue_url=_read_optional(source, "QUEUE_URL", _QUEUE_URL),
         reads_queue_url=_read_optional(source, "READS_QUEUE_URL", _QUEUE_URL),
         tests_queue_url=_read_optional(source, "TESTS_QUEUE_URL", _QUEUE_URL),
+        azure_reads_queue_url=azure_reads,
+        azure_tests_queue_url=azure_tests,
         retention_days=_read_int(source, "RETENTION_DAYS", DEFAULT_RETENTION_DAYS, 1, 3650),
         pending_max_age_minutes=_read_int(
             source, "PENDING_MAX_AGE_MINUTES", DEFAULT_PENDING_MAX_AGE_MINUTES, 30, 10_080

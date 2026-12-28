@@ -238,6 +238,16 @@ class TestSettings:
             load_settings({**self.ENV, name: value})
         assert caught.value.reason == f"invalid_setting:{name}"
 
+    def test_the_azure_queues_are_both_set_or_neither(self) -> None:
+        url = "https://sqs.ap-south-1.amazonaws.com/123456789012/q"
+        names = ("AZURE_READS_QUEUE_URL", "AZURE_TESTS_QUEUE_URL")
+        assert load_settings(self.ENV).azure_available is False
+        assert load_settings({**self.ENV, **dict.fromkeys(names, url)}).azure_available is True
+        for given, missing in (names, names[::-1]):
+            with pytest.raises(InternalError) as caught:
+                load_settings({**self.ENV, given: url})
+            assert caught.value.reason == f"invalid_setting:{missing}"
+
     def test_good_values_are_read(self) -> None:
         url = "https://sqs.ap-south-1.amazonaws.com/123456789012/migrateiq-work"
         settings = load_settings(

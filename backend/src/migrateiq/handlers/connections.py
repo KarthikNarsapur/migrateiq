@@ -1,4 +1,4 @@
-"""The caller's connected AWS accounts: the routes in ROUTES.
+"""The caller's connected AWS accounts and Azure directories: the routes in ROUTES.
 
 One function for all of them: they work on the same few records, and every function costs two
 alarms a month.
@@ -28,6 +28,7 @@ from migrateiq.services.connections import (
     request_reading,
     request_test,
     validate_connection_request,
+    validate_test_request,
 )
 from migrateiq.services.work_queue import AccountQueues, WorkQueue
 
@@ -57,7 +58,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         elif route == CREATE:
             request = validate_connection_request(parse_json_body(event))
             result = create_connection(
-                request=request, own_account=aws.own_account_id(context), repo=repo
+                request=request,
+                own_account=aws.own_account_id(context),
+                repo=repo,
+                settings=settings,
             )
             status_code = 201
             logger.info("connection_created", connection_id=result["connection_id"])
@@ -68,7 +72,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 result = delete_connection(connection_id=connection_id, repo=repo)
                 logger.info("connection_deleted")
             else:
-                if parse_json_body(event):
+                body = parse_json_body(event)
+                if route == TEST:
+                    validate_test_request(body)
+                elif body:
                     raise ValidationError("unexpected_fields")
                 sqs = aws.sqs_client(settings)
                 queues = AccountQueues(sqs, settings)
@@ -77,8 +84,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     result = request_test(
                         tenant=tenant,
                         connection_id=connection_id,
+                        body=body,
                         repo=repo,
                         queues=queues,
+                        settings=settings,
                         logger=logger,
                     )
                     logger.info("connection_test_queued")
