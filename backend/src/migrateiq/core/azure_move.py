@@ -887,7 +887,9 @@ def _estimate(
     inventory: AzureInventory, raw: Iterable[_Raw], prices: Mapping[str, AzurePrices]
 ) -> None:
     """Gives each item its list price as the cost of today. `prices` is by Azure region."""
-    machines = {one.id: one for one in (*inventory.servers, *inventory.scale_sets)}
+    # An ID is unique only within its list.
+    servers = {one.id: one for one in inventory.servers}
+    sets = {one.id: one for one in inventory.scale_sets}
     disks = {one.id: one for one in inventory.disks}
     accounts = {one.id: one for one in inventory.storage_accounts}
     for one in raw:
@@ -897,8 +899,10 @@ def _estimate(
         amount = None
         if region is None:
             pass
-        elif one.kind in (Kind.SERVER, Kind.SCALE_SET):
-            amount = machine_cost(machines[one.id], region)
+        elif one.kind is Kind.SERVER:
+            amount = machine_cost(servers[one.id], region)
+        elif one.kind is Kind.SCALE_SET:
+            amount = machine_cost(sets[one.id], region)
         elif one.kind is Kind.DISK:
             amount = disk_cost(disks[one.id], region)
         elif one.kind is Kind.STORAGE:
@@ -952,9 +956,12 @@ def _totals(
 
 
 def _too_few_prices(raw: Iterable[_Raw]) -> bool:
-    """Without a price an item has no cost here, so the share of the cost does not show it."""
-    known = [one.usd is not None for one in raw if not one.reasons & _FREE]
-    return sum(known) < MIN_PRICED_SHARE * len(known)
+    """Without a price an item has no cost here, so the share of the cost does not show it. Its AWS
+    price shows whether it is a large one."""
+    items = [one for one in raw if not one.reasons & _FREE]
+    known = [one for one in items if one.usd is not None]
+    aws, known_aws = (_sum(one.on_demand or Decimal(0) for one in some) for some in (items, known))
+    return len(known) < MIN_PRICED_SHARE * len(items) or known_aws < MIN_PRICED_SHARE * aws
 
 
 def _compare(raw: Sequence[_Raw], estimated: bool) -> Comparison:

@@ -108,11 +108,17 @@ def get_service_prices(region: str) -> ServicePrices:
     return prices
 
 
+@lru_cache(maxsize=1)
+def _azure_files(directory: Path) -> dict[str, Path]:
+    """Read once: a file can name thousands of regions."""
+    return {path.stem: path for path in directory.glob("*.json")}
+
+
 def get_azure_prices(region: str) -> AzurePrices | None:
     """Azure's list prices for an estimate, or None. `region` comes from the customer's file, so it
     is only compared with the names of the packaged files. A refused file leaves an assessment
     without an estimate, and the same alarm as for the AWS prices."""
-    paths = {path.stem: path for path in AZURE_PRICES_DIR.glob("*.json")}
+    paths = _azure_files(AZURE_PRICES_DIR)
     if region not in paths:
         return None
     now = datetime.now(UTC)

@@ -148,18 +148,20 @@ always call it an estimate. The code is `core/azure_list_cost.py`.
   the alarm for refused price files goes off. Build them again together with the AWS files (`aws-service-prices.md`).
 - All amounts are USD for 730 hours, on both sides. No discount, reservation or savings plan is in them.
 - A resource is priced as a whole or not at all: `no_azure_price`. There is no saving when fewer than 80 percent of the items that cost
-  money have a price.
+  money have a price, or when these items are less than 80 percent of the AWS prices: so one large server without a price counts too.
 
 | Resource | Price | No price for |
 |---|---|---|
 | Server, scale set | Its size, with Windows unless the customer brings the licence. Licences of SQL Server, Red Hat and SUSE are in neither side | Spot |
 | Disk | The next size that is offered, or its performance tier. Operations are not in it | Premium SSD v2, Ultra |
 | Blobs | Tier and redundancy, with the price steps of one account. Requests are not in it | Untiered, premium and page blobs |
-| PostgreSQL, MySQL | vCores of its series, or its burstable size, and storage. Twice with a standby: Microsoft says so for PostgreSQL, and we take it for MySQL too | Series that the list names differently |
+| PostgreSQL, MySQL | vCores of its series, or its burstable size, and storage. Twice with a standby, as Microsoft bills it | Series that the list names differently |
 | Azure SQL, Managed Instance | General Purpose and Business Critical on Gen5: vCores, licence unless the customer brings it, maximum storage. The first 32 GiB of a Managed Instance are included | Serverless, Hyperscale, other hardware, General Purpose over several zones, an unknown licence |
 | Azure SQL with DTUs | Price of a day for the DTUs, with the storage that is included | Elastic pools with DTUs |
 
-What is left out makes Azure look a little cheaper than it is, so a saving is rather too low. A customer with discounts pays less than the list
+What is left out makes Azure look a little cheaper than it is, so a saving is rather too low. One thing goes the other way: the price steps of
+blobs start again for each account, but on S3 they count all accounts together. With many accounts above 50 TB, Azure can look up to a few percent
+too dear. A customer with discounts pays less than the list
 prices, and then a saving is too high. The page says so.
 
 **Data to move**: all disks in full, the storage of databases, and all blobs, as an upper estimate for one copy. What Microsoft charges for it is

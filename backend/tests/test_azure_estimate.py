@@ -12,13 +12,13 @@ from typing import Any
 import pytest
 
 from migrateiq.common.errors import ServiceUnavailableError
-from migrateiq.core.azure_move import AzureMovePlan, NoSaving, Note, Reason, plan_azure_move
+from migrateiq.core.azure_move import AzureMovePlan, Kind, NoSaving, Note, Reason, plan_azure_move
 from migrateiq.core.azure_prices import FLAT_GROUPS, TIERED_GROUPS, AzurePrices, parse_azure_prices
 from migrateiq.core.price_snapshot import seal
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_RETAIL_SOURCE
 from migrateiq.services import pricing_source, results
 from migrateiq.services.azure_estate import azure_document
-from test_azure_inventory import accept, valid
+from test_azure_inventory import accept, scale_set, valid
 from test_azure_move import (
     EMPTY,
     GIB,
@@ -53,7 +53,10 @@ LISTED: dict[str, dict[str, Any]] = {
     "sql_licence": {"database gp": "0.1", "database bc": "0.375", "instance gp": "0.1"},
     "sql_dtu": {"standard 50": "2.4", "basic 5": "0.18"},
     "storage": {"postgresql": "0.1", "mysql": "0.1", "database gp": "0.13", "instance gp": "0.13"},
-    "blob": {"hot lrs": [[0, "0.02"], [1000, "0.01"]], "cool ra-grs": [[0, "0.03"]]},
+    "blob": {
+        "hot lrs": [[0, "0.02"], [51200, "0.01"], [512000, "0.005"]],
+        "cool ra-grs": [[0, "0.03"]],
+    },
     "lake": {"hot lrs": [[0, "0.025"]]},
 }
 
@@ -119,6 +122,24 @@ def test_a_server(changes: dict[str, Any], hourly: str | None) -> None:
         assert (item.currency, item.reasons) == ("USD", ())
 
 
+def test_a_scale_set_costs_all_its_servers_and_shares_no_id_with_a_server() -> None:
+    """A server and a scale set can have the same name in one resource group."""
+    same = scale_set(id=vm()["id"], size="Standard_D4s_v5", count=20, spot=False)
+    items = {one.kind: one for one in estimate(servers=[vm()], scale_sets=[same]).items}
+    assert items[Kind.SERVER].today == cents(Decimal("0.2") * HOURS)
+    assert items[Kind.SCALE_SET].today == cents(20 * Decimal("0.2") * HOURS)
+    assert Reason.COUNT_CAN_DIFFER not in items[Kind.SCALE_SET].reasons
+
+
+def test_a_region_without_a_file_leaves_only_its_own_items_without_a_price() -> None:
+    plan = estimate(servers=[vm("here"), vm("there", region="eastus")])
+    assert [(one.region, one.today is None) for one in plan.items] == [
+        (REGION, False),
+        ("eastus", True),
+    ]
+    assert plan.comparison.no_saving is NoSaving.TOO_FEW_PRICES
+
+
 def test_a_deallocated_server_needs_no_price() -> None:
     item = only(estimate(servers=[vm(state="deallocated")]))
     assert (item.today, item.reasons) == (None, (Reason.DEALLOCATED,))
@@ -153,7 +174,7 @@ def test_a_disk_costs_the_next_size_that_is_offered(changes: Any, monthly: str |
     ("changes", "monthly"),
     [
         ({}, "2.00"),
-        ({"blobs": blobs(Hot=1500)}, "25.00"),
+        ({"blobs": blobs(Hot=60_000)}, "1112.00"),
         ({"blobs": blobs(Hot=100, Cool=100)}, None),
         ({"data_lake": True}, "2.50"),
         ({"blobs": blobs(Untiered=100)}, None),
@@ -209,6 +230,9 @@ DTU = {"sku": "Standard", "tier": "Standard", "capacity": 50, "capacity_unit": "
         (db(**SQL | {"sku": "BC_Gen5", "tier": "BusinessCritical"}), None),  # no storage price
         (db(**SQL | DTU), Decimal("2.4") * HOURS / 24),
         (db(**SQL | DTU | {"capacity": 75}), None),
+        (flexible(**PG, nodes=2), None),
+        (flexible(**PG, state="stopped"), None),
+        (managed(**SQL | {"storage_gib": 16}), 4 * Decimal("0.27") * HOURS),  # not below zero
         (managed(**SQL), 4 * Decimal("0.27") * HOURS + 68 * Decimal("0.13")),
     ],
 )
@@ -225,6 +249,24 @@ def test_a_database_in_a_pool_costs_what_the_pool_costs() -> None:
     # One database without a price leaves the server without one.
     item = only(estimate(databases=[*rows, db("odd", **SQL | {"licence": None})]))
     assert (item.today, item.reasons) == (None, (Reason.NO_AZURE_PRICE,))
+
+
+def test_a_server_whose_pool_is_missing_is_not_priced_in_part() -> None:
+    item = only(estimate(databases=[member("a"), db("own", **SQL)]))
+    assert item.today is None and Reason.NO_AZURE_PRICE in item.reasons
+
+
+def test_one_large_server_without_a_price_leaves_no_saving() -> None:
+    small = [account(f"files{n}", hot=1, **LOCAL) for n in range(9)]
+    plan = estimate(servers=[vm(size="Standard_D4s_v9", vcpus=4)], storage_accounts=small)
+    assert sum(one.today is not None for one in plan.items) == 9
+    assert plan.comparison.no_saving is NoSaving.TOO_FEW_PRICES
+
+
+def test_what_is_free_does_not_count_as_priced() -> None:
+    stopped = [vm(f"off{n}", state="deallocated") for n in range(9)]
+    plan = estimate(servers=[vm("on"), vm("odd", size="Standard_D4s_v9"), *stopped])
+    assert plan.comparison.no_saving is NoSaving.TOO_FEW_PRICES
 
 
 def test_the_saving_needs_prices_for_most_items() -> None:
@@ -254,6 +296,12 @@ def test_an_estimate_is_never_mixed_with_a_bill() -> None:
     assert asked == []
     assert document["azure"]["move"]["azure_prices_as_of"] is None
     assert "azure_pricing_source" not in document
+
+
+def test_an_estimate_from_old_prices_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert estimate(servers=[vm()]).customer_presentable
+    monkeypatch.setattr(type(LIST_PRICES), "presentable", property(lambda _: False))
+    assert not estimate(servers=[vm()]).customer_presentable
 
 
 def test_prices_of_another_azure_region_are_refused() -> None:

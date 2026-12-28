@@ -86,7 +86,10 @@ def storage_cost(account: StorageAccount, prices: AzurePrices) -> Decimal | None
 
 def databases_cost(databases: Iterable[Database], prices: AzurePrices) -> Decimal | None:
     """The databases that become one RDS instance. One in a pool costs what its pool costs."""
-    return _all(_database(one, prices) for one in databases if one.pool_id is None)
+    group = list(databases)
+    if not {one.pool_id for one in group} <= {None, *(one.id for one in group)}:
+        return None  # a pool that is not in the file
+    return _all(_database(one, prices) for one in group if one.pool_id is None)
 
 
 def _all(amounts: Iterable[Decimal | None]) -> Decimal | None:

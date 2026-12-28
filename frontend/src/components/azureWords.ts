@@ -97,7 +97,7 @@ export const NO_SAVING: Words = {
   nothing_compared: "Nothing in the file can be compared.",
   no_usd: "Azure gave no cost in USD for at least one subscription, and we make up no exchange rate.",
   share_too_small:
-    "Less than 80 percent of the cost that we analysed can be compared. The sum of a few items would look like the saving of the whole move.",
+    "Less than 80 percent of the Azure amounts that we analysed can be compared. The sum of a few items would look like the saving of the whole move.",
   too_few_azure_prices:
     "Fewer than 80 percent of the items that cost money have an Azure list price that fits. The sum of a few items would look like the saving of the whole move.",
 };
