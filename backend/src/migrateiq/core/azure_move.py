@@ -12,10 +12,10 @@ the sum of its items.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal, localcontext
+from decimal import Decimal, localcontext
 from enum import StrEnum
 from typing import Final
 
@@ -28,12 +28,10 @@ from migrateiq.core.aws_costs import (
 )
 from migrateiq.core.aws_move import (
     CONTEXT,
-    MIN_PRICED_SHARE,
-    MIN_REAL_TO_LIST,
+    MIN_PRICED_SHARE,  # noqa: F401 - the tests read it here
+    MIN_REAL_TO_LIST,  # noqa: F401 - the tests read it here
     NOT_PRICED_NEEDS,
-    Candidate,
     billing_gb,
-    candidates,
     cents,
     tier_share,
 )
@@ -54,6 +52,23 @@ from migrateiq.core.azure_list_cost import (
     storage_cost,
 )
 from migrateiq.core.azure_prices import AzurePrices
+from migrateiq.core.estate_move import (
+    Comparison,
+    CurrencyTotal,
+    NotAnalysed,
+    RawItem,
+    Rds,
+    check_cost,
+    compare,
+    known_sum,
+    not_analysed,
+    optional_cents,
+    sum_of,
+    too_few_prices,
+    totals,
+    volume,
+)
+from migrateiq.core.estate_move import MoveItem as AzureMoveItem
 from migrateiq.core.inventory import Environment, Server
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
@@ -63,12 +78,11 @@ from migrateiq.core.pricing import (
     OsFamily,
     PricingProvider,
 )
-from migrateiq.core.service_prices import Deployment, Payment, Plan, ServicePrices, TieredPrice
+from migrateiq.core.service_prices import Payment, Plan, ServicePrices
 from migrateiq.core.sizing import (
     HOURS_PER_MONTH,
     LICENCE_NOT_PRICED_NOTES,
     OS_UNRECOGNISED_NOTE,
-    Confidence,
     ServerSizing,
     SizingOptions,
     SizingStatus,
@@ -81,18 +95,6 @@ USAGE_WINDOW: Final = timedelta(days=14)
 WINDOW_HOURS: Final = 14 * 24
 ALWAYS_ON_SHARE: Final = Decimal("0.95")
 
-# One EBS volume. The first four and the largest size are in AWS's price list. How IOPS depend on
-# the size and on the throughput is not (docs/azure-move.md).
-GP3_MAX_IOPS: Final = 80_000
-GP3_MAX_MIBPS: Final = 2_000
-IO2_MAX_IOPS: Final = 256_000
-IO2_MAX_MIBPS: Final = 4_000
-MAX_VOLUME_GIB: Final = 65_536
-GP3_IOPS_PER_GIB: Final = 500
-IO2_IOPS_PER_GIB: Final = 1_000
-IOPS_PER_MIBPS: Final = 4
-
-MIN_DATABASE_GIB: Final = 20
 MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
 # Microsoft's own advice for the move from DTU to vCore.
 DTUS_PER_VCORE: Final = 100
@@ -207,60 +209,6 @@ class NoSaving(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class AzureMoveItem:
-    kind: Kind
-    # The ID in the file. For Azure SQL databases it is that of their logical server, which has no
-    # entry. A PostgreSQL server can have the same ID: `resources` tells them apart.
-    id: str
-    region: str
-    resources: tuple[str, ...]
-    target: str | None  # instance type, database class or volume type
-    count: int
-    multi_az: bool
-    currency: str | None
-    today: Decimal | None  # last month, in `currency`
-    today_usd: Decimal | None
-    aws_on_demand: Decimal | None
-    aws_savings_plan: Decimal | None  # servers and scale sets only
-    reasons: tuple[Reason, ...]  # empty exactly when the item is compared
-    notes: tuple[Note, ...]
-    confidence: Confidence
-
-
-@dataclass(frozen=True, slots=True)
-class CurrencyTotal:
-    """`total` = `compared` + `not_compared` + `not_analysed`, to the cent."""
-
-    currency: str
-    total: Decimal
-    compared: Decimal
-    not_compared: Decimal
-    not_analysed: Decimal
-    compared_share: Decimal | None  # of the analysed cost. None without any
-
-
-@dataclass(frozen=True, slots=True)
-class NotAnalysed:
-    currency: str
-    category: str
-    amount: Decimal
-
-
-@dataclass(frozen=True, slots=True)
-class Comparison:
-    """The compared items only. A saving below zero means that AWS costs more."""
-
-    items: int
-    today_usd: Decimal | None
-    low_confidence_usd: Decimal | None  # the part of it with an unsure AWS price
-    aws_on_demand: Decimal | None
-    aws_savings_plan: Decimal | None  # with everything else on demand
-    saving_on_demand: Decimal | None
-    saving_savings_plan: Decimal | None
-    no_saving: NoSaving | None
-
-
-@dataclass(frozen=True, slots=True)
 class AzureDataToMove:
     """An upper estimate for one copy, except for what `unknown_sizes` counts."""
 
@@ -290,67 +238,9 @@ class AzureMovePlan:
 
 
 @dataclass(slots=True)
-class _Raw:
-    """An item before its cost of today is known, and before rounding."""
-
-    kind: Kind
-    id: str
-    region: str
-    resources: tuple[str, ...]
-    billed: frozenset[str]  # those that need a cost of their own
-    created: tuple[datetime | None, ...] = ()
-    target: str | None = None
-    count: int = 1
-    multi_az: bool = False
-    on_demand: Decimal | None = None
-    savings_plan: Decimal | None = None
-    reasons: set[Reason] = field(default_factory=set)
-    notes: set[Note] = field(default_factory=set)
-    low: bool = False
+class _Raw(RawItem):
     licence_cost: bool = False  # the licences on the bill can only be Windows
     databases: Sequence[Database] = ()
-    # Filled from the bill.
-    currency: str | None = None
-    today: Decimal | None = None
-    usd: Decimal | None = None
-    seen: set[str] = field(default_factory=set)
-
-    def with_plan(self) -> Decimal | None:
-        """The price in a total with Savings Plans, which are for servers only."""
-        return self.savings_plan if self.kind in (Kind.SERVER, Kind.SCALE_SET) else self.on_demand
-
-    def rounded(self) -> AzureMoveItem:
-        return AzureMoveItem(
-            kind=self.kind,
-            id=self.id,
-            region=self.region,
-            resources=self.resources,
-            target=self.target,
-            count=self.count,
-            multi_az=self.multi_az,
-            currency=self.currency,
-            today=_cents(self.today),
-            today_usd=_cents(self.usd),
-            aws_on_demand=_cents(self.on_demand),
-            aws_savings_plan=_cents(self.savings_plan),
-            reasons=tuple(reason for reason in Reason if reason in self.reasons),
-            notes=tuple(note for note in Note if note in self.notes),
-            confidence=Confidence.LOW if self.low else Confidence.NORMAL,
-        )
-
-
-def _cents(value: Decimal | None) -> Decimal | None:
-    return None if value is None else cents(value)
-
-
-def _sum(amounts: Iterable[Decimal]) -> Decimal:
-    return sum(amounts, Decimal(0))
-
-
-def _known_sum(amounts: Sequence[Decimal | None]) -> Decimal | None:
-    """None without any amount, and as soon as one is missing."""
-    known = [amount for amount in amounts if amount is not None]
-    return _sum(known) if known and len(known) == len(amounts) else None
 
 
 # ---------------------------------------------------------------------------
@@ -528,23 +418,12 @@ def _servers(
 # ---------------------------------------------------------------------------
 
 
-def _volume(disk: Disk) -> tuple[str, int, int] | Reason:
+def _volume(disk: Disk) -> tuple[str, int, int] | str:
     """Type, IOPS and MiB/s of the EBS volume."""
-    if disk.size_gib > MAX_VOLUME_GIB:
-        return Reason.TOO_LARGE
-    shared = len(disk.attached_to) > 1  # only io2 can be attached to several servers
+    shared = len(disk.attached_to) > 1
     if disk.type.startswith("Standard") and not shared:
-        return "gp3", GP3_IOPS, GP3_MIBPS
-    if disk.iops is None or disk.throughput_mibps is None:
-        return Reason.PERFORMANCE_UNKNOWN
-    mibps = disk.throughput_mibps
-    iops = max(disk.iops, mibps * IOPS_PER_MIBPS)
-    gp3_iops = max(GP3_IOPS, min(GP3_MAX_IOPS, disk.size_gib * GP3_IOPS_PER_GIB))
-    if not shared and iops <= gp3_iops and mibps <= GP3_MAX_MIBPS:
-        return "gp3", iops, mibps
-    if iops <= min(IO2_MAX_IOPS, disk.size_gib * IO2_IOPS_PER_GIB) and mibps <= IO2_MAX_MIBPS:
-        return "io2", iops, mibps
-    return Reason.TOO_FAST
+        return volume(disk.size_gib, GP3_IOPS, GP3_MIBPS, shared)
+    return volume(disk.size_gib, disk.iops, disk.throughput_mibps, shared)
 
 
 def _disk(disk: Disk, prices: ServicePrices) -> _Raw:
@@ -557,11 +436,11 @@ def _disk(disk: Disk, prices: ServicePrices) -> _Raw:
         raw.reasons.add(Reason.ZONE_COPIES)
     if len(disk.attached_to) > 1:
         raw.notes.add(Note.SHARED)
-    volume = _volume(disk)
-    if isinstance(volume, Reason):
-        raw.reasons.add(volume)
+    found = _volume(disk)
+    if isinstance(found, str):
+        raw.reasons.add(found)
         return raw
-    raw.target, iops, mibps = volume
+    raw.target, iops, mibps = found
     if (disk.iops or 0) > iops or (disk.throughput_mibps or 0) > mibps:
         raw.notes.add(Note.LOWER_PERFORMANCE)
     raw.on_demand = list_disk(prices, disk_items(raw.target, disk.size_gib, iops, mibps))
@@ -619,8 +498,7 @@ def _sql_memory(database: Database, vcores: Decimal) -> tuple[Decimal, bool]:
 
 class _Databases:
     def __init__(self, prices: ServicePrices) -> None:
-        self._prices = prices
-        self._classes: dict[tuple[str, Deployment], list[Candidate]] = {}
+        self._rds = Rds(prices)
 
     def item(self, key: tuple[str, str], members: Sequence[Database]) -> _Raw:
         first, own = members[0], _outside(members)
@@ -639,8 +517,8 @@ class _Databases:
         raw.multi_az = any(
             one.high_availability or (sql and one.tier.casefold() in _WITH_STANDBYS) for one in own
         )
-        vcores = _known_sum([_vcores(one) for one in own])
-        storage = _known_sum(
+        vcores = known_sum([_vcores(one) for one in own])
+        storage = known_sum(
             [None if one.storage_gib is None else Decimal(str(one.storage_gib)) for one in own]
         )
         if _is_warehouse(first):
@@ -659,7 +537,7 @@ class _Databases:
             return raw
         if sql:
             found = [_sql_memory(one, _vcores(one) or Decimal(0)) for one in own]
-            memory = _sum(size for size, _ in found)
+            memory = sum_of(size for size, _ in found)
             raw.notes |= {Note.CHECK_EDITION, Note.MAXIMUM_STORAGE}
             if not all(known for _, known in found):
                 raw.notes.add(Note.HARDWARE_UNKNOWN)
@@ -671,7 +549,9 @@ class _Databases:
             memory = Decimal(str(first.memory_gib))
         self._notes(raw, own, storage)
         burstable = not sql and first.tier.casefold() == "burstable"
-        self._price(raw, _ENGINES.get(first.kind, _SQL_ENGINE), vcores, memory, storage, burstable)
+        self._rds.price(
+            raw, _ENGINES.get(first.kind, _SQL_ENGINE), vcores, memory, storage, burstable
+        )
         return raw
 
     @staticmethod
@@ -688,49 +568,6 @@ class _Databases:
             if applies:
                 raw.notes.add(note)
         raw.low |= Note.STORAGE_ABOVE_LIMIT in raw.notes
-
-    def _price(
-        self,
-        raw: _Raw,
-        engine: tuple[str, str | None],
-        vcores: Decimal,
-        memory: Decimal,
-        storage: Decimal,
-        burstable: bool,
-    ) -> None:
-        deployment = Deployment.MULTI_AZ if raw.multi_az else Deployment.SINGLE_AZ
-        prices = self._prices
-        key = (engine[0], deployment)
-        if key not in self._classes:
-            self._classes[key] = sorted(
-                candidates(
-                    prices.database_classes(),
-                    prices.database_size,
-                    lambda name: prices.database_on_demand(name, *engine, deployment),
-                ),
-                key=lambda one: (one.price, one.name),
-            )
-        classes = self._classes[key]
-        cheapest = next(
-            (
-                one
-                for one in classes
-                if one.vcpu >= vcores
-                and one.memory_gib >= memory
-                and (burstable or not one.traits.shared_cpu)
-            ),
-            None,
-        )
-        disk = prices.database_storage(engine[0], deployment, "gp3_gb_month")
-        if cheapest is None and classes:
-            raw.reasons.add(Reason.TOO_LARGE)
-        elif cheapest is None or not isinstance(disk, TieredPrice):
-            raw.reasons.add(Reason.NOT_PRICED)
-        else:
-            raw.target = cheapest.name
-            raw.on_demand = cheapest.price * HOURS_PER_MONTH + disk.cost(
-                max(storage, Decimal(MIN_DATABASE_GIB))
-            )
 
 
 def _databases(databases: Iterable[Database], prices: ServicePrices) -> list[_Raw]:
@@ -785,7 +622,7 @@ def _storage(accounts: Sequence[StorageAccount], prices: ServicePrices) -> list[
         elif any(s3_type is None for s3_type, _ in blobs):
             raw.reasons.add(Reason.TIER_NOT_MAPPED)
         else:
-            raw.on_demand = _known_sum(
+            raw.on_demand = known_sum(
                 [
                     tier_share(
                         prices.bucket_storage(s3_type or ""), blob.size_bytes, everything[s3_type]
@@ -853,19 +690,11 @@ def _read_bill(inventory: AzureInventory, raw: Sequence[_Raw]) -> Mapping[tuple[
 def _check_both_sides(inventory: AzureInventory, raw: Iterable[_Raw]) -> None:
     months = {s.key: s.cost.month for s in inventory.subscriptions}
     for one in raw:
-        month = months[one.id.split("/", 1)[0]]
-        # As text, because year 1 has no month before it.
-        start = f"{month}-01T00:00:00+00:00"
-        if month and any(created and created.isoformat() > start for created in one.created):
-            one.reasons.add(Reason.NEW)
-        if one.today is None or one.today <= 0 or not one.billed <= one.seen:
-            one.reasons.add(Reason.NO_COST)
-        if one.on_demand is None or one.usd is None:
+        check_cost(one, months[one.id.split("/", 1)[0]])
+        if one.kind is not Kind.STORAGE or one.on_demand is None or one.usd is None:
             continue
-        if one.on_demand < one.usd * MIN_REAL_TO_LIST:
-            one.reasons.add(Reason.PRICE_FAR_BELOW_COST)
         other = one.reasons & {Reason.SECOND_REGION, Reason.PREMIUM_STORAGE}
-        if one.kind is Kind.STORAGE and not other and one.on_demand < one.usd * MIN_BLOB_TO_COST:
+        if not other and one.on_demand < one.usd * MIN_BLOB_TO_COST:
             one.reasons.add(Reason.COST_NOT_ONLY_BLOBS)
 
 
@@ -918,83 +747,6 @@ def _estimate(
 # ---------------------------------------------------------------------------
 # The plan
 # ---------------------------------------------------------------------------
-
-
-def _share(raw: Iterable[_Raw], amount: Callable[[_Raw], Decimal | None]) -> Decimal | None:
-    """The compared part of the analysed cost. A refund has no part in it."""
-    costs = [(max(amount(one) or Decimal(0), Decimal(0)), not one.reasons) for one in raw]
-    whole = _sum(cost for cost, _ in costs)
-    return _sum(cost for cost, compared in costs if compared) / whole if whole else None
-
-
-def _totals(
-    raw: Sequence[_Raw], rest: Mapping[tuple[str, str], Decimal]
-) -> tuple[CurrencyTotal, ...]:
-    found = []
-    currencies = {one.currency for one in raw if one.currency} | {currency for currency, _ in rest}
-    for currency in sorted(currencies):
-        items = [one for one in raw if one.currency == currency]
-        whole = _sum(one.today or Decimal(0) for one in items)
-        compared = cents(_sum(one.today or Decimal(0) for one in items if not one.reasons))
-        analysed = cents(whole)
-        total = cents(whole + _sum(cost for (name, _), cost in rest.items() if name == currency))
-        share = _share(items, lambda one: one.today)
-        found.append(
-            CurrencyTotal(
-                currency=currency,
-                total=total,
-                compared=compared,
-                # Differences of rounded figures, so that the three add up to the cent.
-                not_compared=analysed - compared,
-                not_analysed=total - analysed,
-                compared_share=None
-                if share is None
-                else share.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP),
-            )
-        )
-    return tuple(found)
-
-
-def _too_few_prices(raw: Iterable[_Raw]) -> bool:
-    """Without a price an item has no cost here, so the share of the cost does not show it. Its AWS
-    price shows whether it is a large one."""
-    items = [one for one in raw if not one.reasons & _FREE]
-    known = [one for one in items if one.usd is not None]
-    aws, known_aws = (_sum(one.on_demand or Decimal(0) for one in some) for some in (items, known))
-    return len(known) < MIN_PRICED_SHARE * len(items) or known_aws < MIN_PRICED_SHARE * aws
-
-
-def _compare(raw: Sequence[_Raw], estimated: bool) -> Comparison:
-    items = [one for one in raw if not one.reasons]
-    today = _known_sum([one.usd for one in items])
-    on_demand = _known_sum([one.on_demand for one in items])
-    plan = _known_sum([one.with_plan() for one in items])
-    share = _share(raw, lambda one: one.usd)
-    gap = None
-    if not items:
-        gap = NoSaving.NOTHING_COMPARED
-    elif any(one.today is not None and one.usd is None for one in raw):
-        gap = NoSaving.NO_USD
-    elif estimated and _too_few_prices(raw):
-        gap = NoSaving.TOO_FEW_PRICES
-    elif share is None or share < MIN_PRICED_SHARE:
-        gap = NoSaving.SHARE_TOO_SMALL
-
-    def saving(aws: Decimal | None) -> Decimal | None:
-        return None if gap or today is None or aws is None else cents(today) - cents(aws)
-
-    return Comparison(
-        items=len(items),
-        today_usd=_cents(today),
-        low_confidence_usd=None
-        if today is None
-        else cents(_sum(one.usd or Decimal(0) for one in items if one.low)),
-        aws_on_demand=_cents(on_demand),
-        aws_savings_plan=_cents(plan),
-        saving_on_demand=saving(on_demand),
-        saving_savings_plan=saving(plan),
-        no_saving=gap,
-    )
 
 
 def _data(inventory: AzureInventory) -> AzureDataToMove:
@@ -1060,21 +812,18 @@ def _plan(
         _check_both_sides(inventory, raw)
     else:
         _estimate(inventory, raw, list_prices)
+    too_few = None
+    if list_prices is not None and too_few_prices(raw, _FREE):
+        too_few = NoSaving.TOO_FEW_PRICES
     priced = [one for one in raw if one.on_demand is not None]
     return AzureMovePlan(
         target_region=target_region,
-        items=tuple(one.rounded() for one in raw),
-        totals=_totals(raw, rest),
-        not_analysed=tuple(
-            NotAnalysed(currency, category, cents(amount))
-            for (currency, category), amount in sorted(
-                rest.items(), key=lambda one: (one[0][0], -one[1], one[0][1])
-            )
-            if amount
-        ),
-        comparison=_compare(raw, list_prices is not None),
-        aws_on_demand=_cents(_known_sum([one.on_demand for one in priced])),
-        aws_savings_plan=_cents(_known_sum([one.with_plan() for one in priced])),
+        items=tuple(one.rounded(Reason, Note) for one in raw),
+        totals=totals(raw, rest),
+        not_analysed=not_analysed(rest),
+        comparison=compare(raw, NoSaving, too_few),
+        aws_on_demand=optional_cents(known_sum([one.on_demand for one in priced])),
+        aws_savings_plan=optional_cents(known_sum([one.with_plan() for one in priced])),
         without_aws_price=len(raw) - len(priced),
         data=_data(inventory),
         not_priced=NOT_PRICED,
