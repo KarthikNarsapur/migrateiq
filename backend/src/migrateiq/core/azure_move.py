@@ -54,6 +54,7 @@ from migrateiq.core.azure_prices import AzurePrices
 from migrateiq.core.estate_move import (
     MAX_DATABASE_GIB,
     STANDARD_EDITION_GIB,
+    USAGE_WINDOW,  # noqa: F401 - the tests read it here
     Comparison,
     CurrencyTotal,
     NotAnalysed,
