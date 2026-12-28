@@ -257,6 +257,8 @@ function parse(value: unknown, reports: unknown): AzureEstate {
   check((move === null) !== (moveUnavailable === null));
   // Without a month there is no cost either: checked above.
   if (move !== null && move.azurePricesAsOf !== null) checkEstimate(move, month);
+  // Totals come from a bill, which has a month, or are an estimate, which says so with its date.
+  check(move === null || move.azurePricesAsOf !== null || month !== null || move.totals.length === 0);
   return {
     kind: "azure_estate",
     reports: reports === true,
