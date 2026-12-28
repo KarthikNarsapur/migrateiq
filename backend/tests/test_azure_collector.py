@@ -1950,6 +1950,8 @@ def test_one_part_denied_in_one_subscription_does_not_stop_the_run(
     assert world.one("servers", "web")["cpu"]
     shown = capsys.readouterr().out
     assert "HTTP 403 AuthorizationFailed" in shown
+    text = "You may not see the costs" if part == "cost" else "Could not read"
+    assert f"  Production: {text}" in shown
     assert f"Not read in Production: {part.replace('_', ' ')}" in shown
     for secret in ("alice", TOKEN, PROD):
         assert secret not in shown
@@ -2276,7 +2278,7 @@ def test_when_azure_asks_one_to_wait_the_others_wait_too(
 
     def wait(_: Any, seconds: float) -> None:
         if seconds == 40:
-            held.append(pace.is_held())
+            held.append(pace.held())
         world.sleep(seconds)
 
     monkeypatch.setattr(collect.Azure, "wait", wait)
@@ -2287,13 +2289,77 @@ def test_when_azure_asks_one_to_wait_the_others_wait_too(
         body={"subscriptions": [PROD], "query": "type =~ 'x'"},
     )
     assert [one.at for one in world.requests] == [1000, 1040]
-    assert held == [True]
+    assert held == [40]
 
-    pace.hold(100)
-    assert pace.is_held()
+    pace.hold(100, None)
+    pace.hold(5, None)  # a shorter wait does not end a longer one
+    assert pace.held() == 100
     assert 100 <= pace.reserve() < pace.reserve() < 103
     world.clock += 100
-    assert not pace.is_held()
+    assert not pace.held()
+
+
+def test_a_long_hold_is_not_taken_for_used_up_costs(world: World) -> None:
+    pace = collect.Pace(collect.COST_PACE)
+    pace.hold(299, None)
+    assert [round(pace.reserve()) for _ in range(5)] == [299, 300, 301, 302, 303]
+
+
+@pytest.mark.parametrize(
+    ("call", "status", "headers", "seconds"),
+    [
+        ("QUERY_RESOURCES", 500, {}, 0),
+        ("QUERY_COSTS", 500, {}, 0),
+        ("QUERY_COSTS", 0, {}, 0),
+        ("QUERY_RESOURCES", 429, {}, 2),
+        ("QUERY_RESOURCES", 503, {"Retry-After": "9"}, 9),
+        ("READ_SERVER_METRICS", 429, {"Retry-After": "9"}, 0),
+    ],
+)
+def test_the_others_wait_only_for_a_limit_that_they_share(
+    world: World, monkeypatch, call: str, status: int, headers: dict[str, str], seconds: int
+) -> None:
+    azure = collect.Azure()
+    held = []
+    answers = iter([(status, headers, b""), (200, {}, b"{}")])
+
+    def wait(_: Any, seconds: float) -> None:
+        held.append(azure._paces[getattr(collect, call)].held())
+        world.sleep(seconds)
+
+    monkeypatch.setattr(collect.Azure, "wait", wait)
+    monkeypatch.setattr(collect.Azure, "_exchange", lambda *_: next(answers))
+    azure.call(getattr(collect, call), {"subscription": PROD, "group": "a", "name": "b"})
+    # The waits: for its turn, after the answer, for its turn again.
+    assert held == [0, seconds, 0]
+
+
+@pytest.mark.parametrize("seconds", [400, 3600])
+def test_after_a_wait_that_is_too_long_nobody_sends_or_hangs(
+    world: World, capsys, seconds: int
+) -> None:
+    """The run ends as if each had asked: the lists are unread, and there is a file."""
+    many_subscriptions(world)
+    world.rules.insert(
+        0,
+        lambda seen: (
+            (429, {"Retry-After": str(seconds)}, b"") if seen.kind == "resources" else None
+        ),
+    )
+    before = world.clock
+    assert world.run() == 0
+    assert world.clock - before < 60
+    assert len(world.sent("resources")) <= collect.SUBSCRIPTIONS_AT_ONCE
+    assert all("servers" in one["unread"] for one in world.data["subscriptions"])
+    assert capsys.readouterr().out.count("Could not read servers (HTTP 429)") == 12
+
+
+def test_after_the_last_try_the_others_still_wait(world: World) -> None:
+    azure = collect.Azure()
+    world.rules.append(busy("query", -1, 429, {}, b""))
+    with pytest.raises(collect.Problem):
+        azure.call(collect.QUERY_COSTS, {"subscription": PROD})
+    assert azure._paces[collect.QUERY_COSTS].held() == 64
 
 
 def test_a_request_that_waits_when_azure_becomes_busy_waits_longer(
@@ -2305,14 +2371,14 @@ def test_a_request_that_waits_when_azure_becomes_busy_waits_longer(
 
     def wait(_: Any, seconds: float) -> None:
         world.sleep(seconds)
-        if not held:  # while it waits, another thread is told to wait
+        if len(held) < 2:  # each time it waits, another thread is told to wait
             held.append(True)
-            pace.hold(25)
+            pace.hold(25, None)
 
     monkeypatch.setattr(collect.Azure, "wait", wait)
     world.rules.append(lambda _: {})
     azure.call(collect.QUERY_COSTS, {"subscription": TEST})
-    assert [one.at for one in world.requests] == [1025]
+    assert [one.at for one in world.requests] == [1050]
 
 
 def test_a_slow_sign_in_does_not_gather_requests(world: World, monkeypatch) -> None:

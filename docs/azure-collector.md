@@ -34,9 +34,10 @@ Cloud Shell closes after 20 minutes without a key press, also while the script i
 storage (**ephemeral**) then loses its files, the result included. For many subscriptions, choose a session with a storage account.
 For 100 subscriptions and 5,000 servers, expect about a quarter of an hour.
 
-The script reads up to four subscriptions at the same time, so the lines on the screen are mixed. Each names its subscription. The file does
-not depend on which one is the fastest. The limits on the number of requests are for the whole script. If Azure asks it to wait with its
-lists or costs, it waits for all subscriptions.
+The script reads up to four subscriptions at the same time, so the lines on the screen are mixed. Each line about a subscription names
+it; "Azure is busy" can be about any of them. The file does not depend on which one is the fastest. The limits on the number of requests are for the whole script. If Azure asks it to wait with its
+lists or costs, it waits for all subscriptions. If that would take more than five minutes, it does not wait: these lists or costs are marked as not read,
+or the script stops because the cost requests are used up.
 
 If the run is cut off, or something could not be read, run the same command again. It reads only what is missing. The script shows until
 when this works: for 24 hours, but not beyond the end of the month (UTC). Costs that were read before day 6 are read again from day 6 on.

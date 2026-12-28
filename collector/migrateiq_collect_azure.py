@@ -225,6 +225,7 @@ class Pace:
         self._limits = limits
         self._times = []
         self._held_until = 0
+        self.problem = None  # the answer of Azure that asked for the longest wait
         self._lock = threading.Lock()
 
     def reserve(self):
@@ -243,14 +244,18 @@ class Pace:
             self._times.append(moment)
             return moment - now
 
-    def hold(self, seconds):
+    def hold(self, seconds, problem):
         """Azure asked one thread to wait. The others must not send in the meantime."""
         with self._lock:
-            self._held_until = max(self._held_until, time.monotonic() + seconds)
+            until = time.monotonic() + seconds
+            if until > self._held_until:
+                self._held_until, self.problem = until, problem
 
-    def is_held(self):
+    def held(self):
+        """The seconds that are left of such a wait."""
         with self._lock:
-            return self._held_until - time.monotonic() > 0.001  # clocks are not exact
+            left = self._held_until - time.monotonic()
+            return left if left > 0.001 else 0  # clocks are not exact
 
 
 def account_of(token):
@@ -335,6 +340,14 @@ class Azure:
         if self.stopped.wait(seconds):
             raise Stop("Stopped.")
 
+    def _wait_for_turn(self, pace):
+        while True:
+            if pace.held() > MAX_WAIT:
+                raise pace.problem  # nobody waits that long, so it ends like the first
+            self.wait(pace.reserve())
+            if not pace.held():  # or else another thread was told to wait in the meantime
+                return
+
     def _exchange(self, method, target, data, token):
         """One request and its answer. http.client never follows a redirect."""
         headers = {
@@ -373,9 +386,7 @@ class Azure:
             # Before the wait, because a new sign-in takes time. Requests that wait for it would
             # then all be sent at the same moment.
             token = self._current_token(refused)
-            self.wait(pace.reserve())
-            while pace.is_held():  # another thread was told to wait in the meantime
-                self.wait(pace.reserve())
+            self._wait_for_turn(pace)
             try:
                 status, headers, content = self._exchange(call[0], target, data, token)
             except (OSError, http.client.HTTPException):
@@ -400,11 +411,14 @@ class Azure:
             waited += wait
             if call == QUERY_COSTS and status == 429 and waited > MAX_WAIT:
                 raise Stop(COSTS_USED_UP)
-            if tries == MAX_TRIES or waited > MAX_WAIT:
-                raise Problem(text, status, code)
+            problem = Problem(text, status, code)
             # The limits of these are for all subscriptions together. A metric is only of one.
-            if call in (QUERY_RESOURCES, QUERY_COSTS):
-                pace.hold(wait)
+            # Without a limit, as after HTTP 500, the others need not wait.
+            limited = status == 429 or asked_wait(headers)
+            if limited and call in (QUERY_RESOURCES, QUERY_COSTS):
+                pace.hold(wait, problem)
+            if tries == MAX_TRIES or waited > MAX_WAIT:
+                raise problem
             if wait >= 30:
                 say(f"  Azure is busy. Waiting {wait} seconds.")
             self.wait(wait)
