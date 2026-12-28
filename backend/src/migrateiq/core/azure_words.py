@@ -56,6 +56,7 @@ REASON = {
     "created_after_the_month_began": (
         "It was created after the month of the bill began, so the bill has no full month of it."
     ),
+    "no_azure_price": "We have no Azure list price that fits it.",
     "no_cost": "The file does not have its full cost of last month, or the cost is not above zero.",
     "count_can_differ": (
         "A scale set can have had more or fewer servers last month than it has now."
@@ -159,6 +160,10 @@ NO_SAVING = {
     "share_too_small": (
         "Less than 80 percent of the cost that we analysed can be compared. The sum of a few items "
         "would look like the saving of the whole move."
+    ),
+    "too_few_azure_prices": (
+        "Fewer than 80 percent of the items that cost money have an Azure list price that fits. "
+        "The sum of a few items would look like the saving of the whole move."
     ),
 }
 OTHER_NO_SAVING = "This report cannot name the reason."
