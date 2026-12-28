@@ -141,7 +141,7 @@ the role's name.
 
 ## 5. Work
 
-**Step 0, the proof (owner, about 30 minutes, no code).** In AWS CloudShell, signed in with a role and not as root: switch on the federation and ask for a note with our own audience text. In a test Azure: an application that trusts it. Three checks: the right text gets in, another text is refused, and Microsoft's standard text is refused. We write the exact commands. If the first fails, plan B.
+**Step 0, the proof (owner, about 30 minutes, no code).** In AWS CloudShell, signed in with a role and not as root: switch on the federation and ask for a note with our own audience text. In a test Azure: an application that trusts it. Three checks: the right text gets in, another text is refused, and Microsoft's standard text is refused. The exact commands are in `azure-connect-proof.md`. If the first fails, plan B.
 
 | PR | Content | Needs | Protected or owner |
 |---|---|---|---|
