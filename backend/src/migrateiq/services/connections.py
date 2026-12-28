@@ -294,7 +294,8 @@ def store_azure_test(
     own. Then there is nothing left to do, and the message must not return to the queue.
 
     `problem` is None after a good test, with the number of `subscriptions` found, or else a key of
-    AZURE_PROBLEMS. A good test fixes the IDs for good (`connected_at`).
+    AZURE_PROBLEMS. A good test fixes the IDs for good (`connected_at`). So a reading that Azure
+    refuses can write CONNECTED to REFUSED itself, as for AWS.
     """
     good = problem is None
     if (

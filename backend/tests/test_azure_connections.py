@@ -311,20 +311,37 @@ class TestTheIds:
 
 
 class TestTheRace:
+    @pytest.mark.parametrize("changed", [NEW_IDS, IDS | {"application_id": OTHER}])
     @pytest.mark.parametrize("problem", [None, "azure_refused", "try_again"])
     def test_a_result_never_counts_for_other_ids_than_the_tested_ones(
-        self, azure: Any, problem: str | None
+        self, azure: Any, problem: str | None, changed: dict[str, str]
     ) -> None:
         connection_id = create()
         ask_test(connection_id, IDS)
         running = stored(azure, connection_id)  # what the test function signs in with
-        assert ask_test(connection_id, NEW_IDS)["statusCode"] == 202
+        assert ask_test(connection_id, changed)["statusCode"] == 202
         before = stored(azure, connection_id)
         assert finish(azure, connection_id, problem, tested=running) is False
         assert stored(azure, connection_id) == before
-        assert (before["status"], before["directory_id"]) == ("TESTING", OTHER)
+        assert before["status"] == "TESTING" and before.items() >= changed.items()
         assert len(messages(azure, azure.AZURE_TESTS_QUEUE_URL)) == 2  # the new IDs have their own
         assert finish(azure, connection_id)
+
+    def test_a_failed_send_does_not_undo_the_test_of_a_later_request(
+        self, azure: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connection_id = create()
+        real = service.AccountQueues.send_test
+
+        def meanwhile(*args: Any, **kwargs: Any) -> None:
+            monkeypatch.setattr(service.AccountQueues, "send_test", real)
+            assert ask_test(connection_id, NEW_IDS)["statusCode"] == 202
+            raise RuntimeError
+
+        monkeypatch.setattr(service.AccountQueues, "send_test", meanwhile)
+        assert ask_test(connection_id, IDS)["statusCode"] == 503
+        record = stored(azure, connection_id)
+        assert record["status"] == "TESTING" and record.items() >= NEW_IDS.items()
 
     @pytest.mark.parametrize("retest", [False, True])
     def test_ids_do_not_change_when_a_test_succeeds_during_the_request(
