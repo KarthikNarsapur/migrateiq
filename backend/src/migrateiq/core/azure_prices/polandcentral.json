@@ -1,7 +1,7 @@
 {
 "schema_version": 1,
 "source": "azure-retail-prices",
-"generated_at": "2026-12-28T05:05:58Z",
+"generated_at": "2026-12-28T05:14:13Z",
 "price_list_version": "2023-01-01-preview",
 "coverage_gaps": [
 {
@@ -2757,5 +2757,5 @@
 ]
 }
 },
-"content_sha256": "5d9fb14e1bf4576a62ff86ffe1f0dd06ebeccfea209b12fd456bd8fc689a27eb"
+"content_sha256": "2c1467c1fe6cf6b3bae0c76291b7b06cadd3a894dde1a43ff8dd1fa3b8db5a2c"
 }
