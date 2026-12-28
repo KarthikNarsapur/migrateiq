@@ -9,15 +9,19 @@ from __future__ import annotations
 
 import ast
 import base64
+import contextlib
 import importlib.util
 import io
 import json
+import random
 import re
+import shutil
 import ssl
 import stat
 import subprocess
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -33,6 +37,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "collector" / "migrateiq_collect_
 _spec = importlib.util.spec_from_file_location("migrateiq_collect_azure", SCRIPT)
 collect = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(collect)
+REAL_WAIT = collect.Azure.wait  # the fixture replaces it
 
 TENANT = "7e4a7000-0000-4000-8000-00000000000a"
 PROD = "5b000000-0000-4000-8000-000000000001"
@@ -367,6 +372,7 @@ class World:
         self.estates = {PROD: ESTATE, TEST: SMALL_ESTATE}
         self.costs = {PROD: COSTS, TEST: []}
         self.page = 1000
+        self.delay: Callable[[str, bytes | None], Any] = lambda target, body: None
 
     # The clock. Nothing in these tests waits in real time.
 
@@ -557,6 +563,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
             self.asked = (method, target, body, headers)
 
         def getresponse(self) -> Any:
+            made.delay(*self.asked[1:3])  # without the lock, so that others can be faster
             answer = made.answer(*self.asked)
             status, headers, content = answer if isinstance(answer, tuple) else (200, {}, answer)
             if not isinstance(content, bytes):
@@ -577,8 +584,14 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(collect.http.client, "HTTPSConnection", Connection)
     monkeypatch.setattr(collect.subprocess, "run", made.program)
     monkeypatch.setattr(collect, "datetime", FixedDatetime)
+
+    def wait(azure: Any, seconds: float) -> None:
+        if azure.stopped.is_set():
+            raise collect.Stop("Stopped.")
+        made.sleep(seconds)
+
     clock = SimpleNamespace(monotonic=lambda: made.clock, time=made.time)
-    monkeypatch.setattr(collect.Azure, "wait", lambda azure, seconds: made.sleep(seconds))
+    monkeypatch.setattr(collect.Azure, "wait", wait)
     monkeypatch.setattr(collect, "time", clock)
     return made
 
@@ -1222,7 +1235,7 @@ def test_files_are_written_only_by_the_helper() -> None:
         for node in ast.walk(TREE)
         if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "open"
     ]
-    assert opened == [
+    assert sorted(opened) == [
         "cache.open('sizes')",
         "cache.open(subscription)",
         "open(os.path.join(self._folder, name), encoding='utf-8')",
@@ -1458,7 +1471,7 @@ def test_it_waits_as_long_as_azure_asks(
     assert world.run("--subscription", "Production") == 0
     assert world.about()["cost"]["status"] == "available"
     first, second = world.sent("query")[:2]
-    assert second.at - first.at == wait
+    assert second.at - first.at == pytest.approx(wait)
 
 
 def test_it_does_not_wait_for_ever(world: World) -> None:
@@ -1482,7 +1495,8 @@ def test_when_the_cost_requests_are_used_up_it_continues_later(world: World, cap
 
     world.rules.append(used_up)
     before = world.clock
-    assert world.run() == 1
+    with one_at_a_time():
+        assert world.run() == 1
     assert world.clock - before < 60
     assert "again in an hour" in capsys.readouterr().out
     assert not world.output.exists()
@@ -1505,7 +1519,7 @@ def test_a_service_that_stays_busy_is_given_up(world: World) -> None:
     assert world.run("--subscription", "Production") == 0
     times = [one.at for one in world.sent("query")]
     waits = [later - times[place] for place, later in enumerate(times[1:])]
-    assert waits == [2, 4, 8, 16, 32]
+    assert waits == pytest.approx([2, 4, 8, 16, 32])
     assert world.about()["unread"] == ["cost"]
     assert len(world.sent("query")) == collect.MAX_TRIES
 
@@ -1650,9 +1664,27 @@ def test_two_threads_never_get_the_same_place(world: World) -> None:
 
 def test_the_pace_of_the_costs() -> None:
     """Under Microsoft's limits: 12 in 10 seconds, 60 a minute, 600 an hour."""
-    assert collect.COST_PACE == ((10, 10), (50, 60), (500, 3600))
-    assert collect.RESOURCE_PACE == ((12, 5),)
-    assert collect.OTHER_PACE == ((20, 1),)
+    assert collect.COST_PACE == ((1, 1), (10, 10), (50, 60), (500, 3600))
+    assert collect.RESOURCE_PACE == ((1, 0.4), (12, 5))
+    assert collect.OTHER_PACE == ((1, 0.05), (20, 1))
+
+
+@pytest.mark.parametrize(
+    ("limits", "microsoft"),
+    [("RESOURCE_PACE", {5: 15}), ("COST_PACE", {10: 12, 60: 60})],
+)
+def test_requests_that_arrive_late_stay_under_the_limits(
+    world: World, limits: str, microsoft: dict[int, int]
+) -> None:
+    """Azure counts when a request arrives, which can be a second after it was sent."""
+    chance = random.Random(4)  # noqa: S311 - not for a secret
+    pace = collect.Pace(getattr(collect, limits))
+    late = []
+    for _ in range(300):
+        world.clock += pace.reserve()
+        late.append(SimpleNamespace(at=world.clock + chance.uniform(0, 1.1)))
+    for seconds, most in microsoft.items():
+        assert most_in(late, seconds) <= most
 
 
 def test_sixteen_servers_are_read_at_a_time(world: World) -> None:
@@ -2065,6 +2097,242 @@ def test_a_stop_does_not_wait_for_the_other_threads(world: World) -> None:
         assert azure.stopped.is_set()  # so that a thread that waits for a busy Azure ends
     finally:
         released.set()
+
+
+# --- Several subscriptions at a time ----------------------------------------------------------
+
+
+def many_subscriptions(world: World, count: int = 12) -> list[str]:
+    """Each has a GUID in its name, some have the same name, and one bill is refused."""
+    ids = [f"5b000000-0000-4000-8000-{number:012}" for number in range(count)]
+    world.subscriptions = [
+        {"subscriptionId": one, "displayName": f"Shop {place // 2}", "state": "Enabled"}
+        for place, one in enumerate(ids)
+    ]
+    world.estates = {
+        one: [
+            *(vm(f"web-{ids[n]}", subscription=one) for n in range(1 + place % 3)),
+            vm("strange", None, "Standard_Made_Up", subscription=one),
+            disk(f"pvc-{one}") | {"id": azure_id(DISK, f"pvc-{one}", subscription=one)},
+            disk("pvc") | {"id": azure_id(DISK, f"pvc-{OTHER_GUID}", subscription=one)},
+        ]
+        for place, one in enumerate(ids)
+    }
+    world.costs = {
+        one: [cost(azure_id(VM, f"web-{ids[0]}", subscription=one), str(place + 1))]
+        for place, one in enumerate(ids)
+    }
+    world.rules += [
+        denied("query", ids[2]),
+        denied("resources", ids[3], DISK),
+        denied("metrics", ids[5]),
+        denied("skus", ids[0]),
+        denied("skus", ids[1]),
+        denied("skus", ids[7]),
+    ]
+    return ids
+
+
+def test_the_file_does_not_depend_on_which_subscription_is_the_fastest(
+    world: World, capsys
+) -> None:
+    ids = many_subscriptions(world)
+    with one_at_a_time():
+        assert world.run() == 0
+    expected, sizes = world.output.read_bytes(), len(world.sent("skus"))
+    screen = capsys.readouterr().out.splitlines()
+    unread = [one["unread"] for one in world.data["subscriptions"]]
+    # The third is the first that can read the sizes. The later ones use its list.
+    assert unread == [
+        ["sizes"], ["sizes"], ["cost"], ["disks"], [], ["usage"], [], [], [], [], [], [],
+    ]  # fmt: skip
+
+    def slow(places: dict[str, float]) -> Callable[[str, bytes | None], None]:
+        def delay(target: str, body: bytes | None) -> None:
+            text = target + str(body)
+            time.sleep(next((places[one] for one in ids if one in text), 0))
+
+        return delay
+
+    chance = random.Random(4)  # noqa: S311 - not for a secret
+    delays = [
+        {one: 0.0 for one in ids} | {ids[0]: 0.02},  # the first is the last to end
+        {one: 0.004 * (place % 4 == 0) for place, one in enumerate(ids)},
+        *({one: chance.uniform(0, 0.006) for one in ids} for _ in range(4)),
+    ]
+    for places in delays:
+        shutil.rmtree(world.cache)
+        world.output.unlink()
+        world.requests.clear()
+        world.delay = slow(places)
+        assert world.run() == 0
+        assert world.output.read_bytes() == expected
+        assert len(world.sent("skus")) == sizes
+        # The lines of the subscriptions can come in another order, but none is lost or mixed.
+        assert sorted(capsys.readouterr().out.splitlines()) == sorted(screen)
+
+
+def test_four_subscriptions_are_read_at_a_time(world: World, monkeypatch) -> None:
+    many_subscriptions(world)
+    together = threading.Barrier(4, timeout=10)
+    lock = threading.Lock()
+    now, most = [0], [0]
+
+    def read(*_: Any) -> Any:
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        together.wait()
+        with lock:
+            now[0] -= 1
+        return lambda _: ({}, True)
+
+    monkeypatch.setattr(collect, "read_subscription", read)
+    monkeypatch.setattr(collect, "check_all_limits", lambda _: None)
+    monkeypatch.setattr(collect, "summary", lambda _: None)
+    assert world.run() == 0
+    assert most == [4]
+    assert collect.SUBSCRIPTIONS_AT_ONCE == 4
+
+
+def test_a_stop_in_one_subscription_ends_the_others_and_says_why(
+    world: World, monkeypatch, capsys
+) -> None:
+    ids = many_subscriptions(world, 8)
+    monkeypatch.setitem(collect.LIMITS, "servers", 6)
+    # Only the last of the first four is over the limit by itself, while the others still read.
+    world.estates[ids[3]] = [vm(f"v{n}", subscription=ids[3]) for n in range(7)]
+
+    def delay(_: str, body: bytes | None) -> None:
+        if ids[3] not in str(body):
+            time.sleep(0.02)
+
+    world.delay = delay
+    assert world.run() == 1
+    shown = capsys.readouterr().out
+    assert "There are 7 servers, more than the 6" in shown
+    assert "Stopped." not in shown
+    assert not world.output.exists()
+    assert {one.subscription for one in world.requests if one.subscription} <= set(ids[:4])
+    assert no_thread_is_left()
+
+
+def test_ctrl_c_ends_all_subscriptions_at_once_and_keeps_what_was_read(
+    world: World, monkeypatch, capsys
+) -> None:
+    ids = many_subscriptions(world, 8)
+    world.rules.clear()
+    waiting = threading.Semaphore(0)
+
+    def wait(azure: Any, seconds: float) -> None:
+        """Azure is busy for a long time, and the waiting is real."""
+        if seconds >= 200:
+            waiting.release()
+        REAL_WAIT(azure, seconds if seconds >= 200 else 0)
+
+    original = threading.Condition.wait_for
+
+    def interrupted(changed: Any, *rest: Any) -> Any:
+        if threading.current_thread() is not threading.main_thread():
+            return original(changed, *rest)
+        for _ in range(7):  # all servers of the first four
+            assert waiting.acquire(timeout=10)
+        raise KeyboardInterrupt
+
+    busy_metrics = [429, {"Retry-After": "290"}, b""]
+    world.rules.append(lambda seen: tuple(busy_metrics) if seen.kind == "metrics" else None)
+    monkeypatch.setattr(collect.Azure, "wait", wait)
+    monkeypatch.setattr(threading.Condition, "wait_for", interrupted)
+    before = time.monotonic()
+    assert world.run() == 130
+    assert time.monotonic() - before < 5
+    assert "Stopped.\nWhat was read is kept until" in capsys.readouterr().out
+    assert not world.output.exists()
+    assert no_thread_is_left()
+
+    monkeypatch.setattr(threading.Condition, "wait_for", original)
+    world.rules.clear()
+    world.requests.clear()
+    assert world.run() == 0
+    # The lists and the costs of the first four were kept, at the least.
+    assert {one.subscription for one in world.sent("query")}.isdisjoint(ids[:4])
+
+
+def no_thread_is_left() -> bool:
+    ours = [one for one in threading.enumerate() if "(work)" in one.name]
+    for thread in ours:
+        thread.join(5)
+    return not any(thread.is_alive() for thread in ours)
+
+
+@pytest.mark.parametrize("call", ["QUERY_RESOURCES", "QUERY_COSTS"])
+def test_when_azure_asks_one_to_wait_the_others_wait_too(
+    world: World, monkeypatch, call: str
+) -> None:
+    """These limits are for all subscriptions together."""
+    azure = collect.Azure()
+    pace = azure._paces[getattr(collect, call)]
+    held = []
+
+    def wait(_: Any, seconds: float) -> None:
+        if seconds == 40:
+            held.append(pace.is_held())
+        world.sleep(seconds)
+
+    monkeypatch.setattr(collect.Azure, "wait", wait)
+    world.rules.append(lambda seen: (429, {"Retry-After": "40"}, b"") if seen.at < 1040 else {})
+    azure.call(
+        getattr(collect, call),
+        {"subscription": PROD},
+        body={"subscriptions": [PROD], "query": "type =~ 'x'"},
+    )
+    assert [one.at for one in world.requests] == [1000, 1040]
+    assert held == [True]
+
+    pace.hold(100)
+    assert pace.is_held()
+    assert 100 <= pace.reserve() < pace.reserve() < 103
+    world.clock += 100
+    assert not pace.is_held()
+
+
+def test_a_request_that_waits_when_azure_becomes_busy_waits_longer(
+    world: World, monkeypatch
+) -> None:
+    azure = collect.Azure()
+    pace = azure._paces[collect.QUERY_COSTS]
+    held = []
+
+    def wait(_: Any, seconds: float) -> None:
+        world.sleep(seconds)
+        if not held:  # while it waits, another thread is told to wait
+            held.append(True)
+            pace.hold(25)
+
+    monkeypatch.setattr(collect.Azure, "wait", wait)
+    world.rules.append(lambda _: {})
+    azure.call(collect.QUERY_COSTS, {"subscription": TEST})
+    assert [one.at for one in world.requests] == [1025]
+
+
+def test_a_slow_sign_in_does_not_gather_requests(world: World, monkeypatch) -> None:
+    """The moment to send is taken after the sign-in, not before."""
+    azure = collect.Azure()
+    order: list[str] = []
+    program, reserve = world.program, collect.Pace.reserve
+
+    def signing_in(*rest: Any, **options: Any) -> Any:
+        order.append("sign-in")
+        return program(*rest, **options)
+
+    def reserving(pace: Any) -> float:
+        order.append("moment")
+        return reserve(pace)
+
+    monkeypatch.setattr(collect.subprocess, "run", signing_in)
+    monkeypatch.setattr(collect.Pace, "reserve", reserving)
+    azure.call(collect.LIST_SUBSCRIPTIONS)
+    assert order == ["sign-in", "moment"]
 
 
 # --- Metrics ----------------------------------------------------------------------------------
@@ -2648,6 +2916,14 @@ def test_the_month_before(now: datetime, first: str, last: str) -> None:
 # --- Continuing a run -------------------------------------------------------------------------
 
 
+@contextlib.contextmanager
+def one_at_a_time() -> Iterator[None]:
+    """So that a test knows what is finished when a subscription ends the run."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(collect, "SUBSCRIPTIONS_AT_ONCE", 1)
+        yield
+
+
 def interrupt(world: World) -> None:
     """Finish the first subscription, then lose the session in the second."""
 
@@ -2657,7 +2933,8 @@ def interrupt(world: World) -> None:
         return None
 
     world.rules.append(cut)
-    assert world.run() == 130
+    with one_at_a_time():
+        assert world.run() == 130
     world.rules.remove(cut)
     world.requests.clear()
 
@@ -2677,7 +2954,9 @@ def test_a_run_that_was_cut_off_continues(world: World, capsys) -> None:
 
     world.now += timedelta(hours=23)
     assert world.run() == 0
-    assert {one.subscription for one in world.requests} == {None, TEST}
+    # The sizes are added when a subscription is complete, so the end of the run was before that.
+    assert {one.kind for one in world.requests if one.subscription == PROD} <= {"skus"}
+    assert world.sent("resources", subscription=TEST)
     assert "Production: reading what an earlier run did not" in capsys.readouterr().out
     assert len(world.data["servers"]) == 5
     assert [one.name for one in world.folder.iterdir()] == [collect.OUTPUT]

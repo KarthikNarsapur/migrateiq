@@ -32,7 +32,11 @@ still have costs.
 
 Cloud Shell closes after 20 minutes without a key press, also while the script is running. Press Enter now and then. A session without
 storage (**ephemeral**) then loses its files, the result included. For many subscriptions, choose a session with a storage account.
-For 100 subscriptions and 5,000 servers, expect about half an hour.
+For 100 subscriptions and 5,000 servers, expect about a quarter of an hour.
+
+The script reads up to four subscriptions at the same time, so the lines on the screen are mixed. Each names its subscription. The file does
+not depend on which one is the fastest. The limits on the number of requests are for the whole script. If Azure asks it to wait with its
+lists or costs, it waits for all subscriptions.
 
 If the run is cut off, or something could not be read, run the same command again. It reads only what is missing. The script shows until
 when this works: for 24 hours, but not beyond the end of the month (UTC). Costs that were read before day 6 are read again from day 6 on.

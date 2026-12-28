@@ -244,7 +244,7 @@ export function AzureScreen({
                 <>
                   <strong>Keep Cloud Shell awake.</strong> It closes after 20 minutes without a key press, also
                   while the script is running. Press Enter now and then. For 100 subscriptions and 5,000 servers,
-                  expect about half an hour.
+                  expect about a quarter of an hour.
                 </>,
                 <>
                   <strong>If it is cut off, run the same command again.</strong> For 24 hours, but not beyond the

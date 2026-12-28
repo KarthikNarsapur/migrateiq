@@ -601,7 +601,7 @@ describe("the page", () => {
       "az login --tenant",
       "from day 6 of a month",
       "after 20 minutes without a key press",
-      "100 subscriptions and 5,000 servers, expect about half an hour",
+      "100 subscriptions and 5,000 servers, expect about a quarter of an hour",
       "1,000,000 requests",
       "0.01 USD",
       "Azure Government, Azure in China and other special clouds are not supported.",
