@@ -411,10 +411,26 @@ def test_only_public_regions_are_built(builder: Any, monkeypatch: pytest.MonkeyP
     assert builder.regions() == ["eastus", "westeurope"]
 
 
-def test_the_licence_is_the_global_one(builder: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    found = [{"location": "Global"}, {"location": "US Gov"}]
-    monkeypatch.setattr(builder, "rows", lambda _query: found)
-    assert builder.licences() == [{"location": "Global"}]
+def test_the_licence_is_the_global_one_and_all_must_be_there(
+    builder: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    everywhere = [{"location": "Global", "productName": name} for name in builder._SQL_LICENCE]
+    government = {"location": "US Gov", "productName": everywhere[0]["productName"]}
+    monkeypatch.setattr(builder, "rows", lambda _query: [*everywhere, government])
+    assert builder.licences() == everywhere
+    monkeypatch.setattr(builder, "rows", lambda _query: [*everywhere[1:], government])
+    with pytest.raises(builder.BuildError):
+        builder.licences()
+
+
+def test_one_series_of_mysql_has_a_price_for_each_size(builder: Any) -> None:
+    service = "Azure Database for MySQL"
+    product = f"{service} Flexible Server Memory Optimized Edsv5 Series Compute"
+    rows = [
+        row(service, product, "Standard_E4d_v5", "0.539", meterName="4 vCore"),
+        row(service, product, "Standard_E104id_v5", "9", meterName="104 vCore"),
+    ]
+    assert picked(builder, *rows) == {"mysql": {"e4ds_v5": "0.539"}}
 
 
 def test_a_region_that_fails_keeps_its_file_and_the_others_are_written(

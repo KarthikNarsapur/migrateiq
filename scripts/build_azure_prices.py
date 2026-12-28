@@ -193,6 +193,11 @@ def _storage(row: Row) -> Found | None:
     return None
 
 
+# This series of MySQL has a price for each size, whose name lacks the "s" of the real one.
+_BY_SIZE = "Azure Database for MySQL Flexible Server Memory Optimized Edsv5 Series Compute"
+_SIZE = re.compile(r"Standard_(E[0-9]{1,3}d)_v5")
+
+
 def _flexible(row: Row) -> Found | None:
     """PostgreSQL and MySQL. The price of a size is that of its vCores, but for burstable ones."""
     group, start = _FLEXIBLE[row["serviceName"]]
@@ -207,6 +212,9 @@ def _flexible(row: Row) -> Found | None:
     if product.endswith("Burstable BS Series Compute"):
         size = _BURSTABLE.fullmatch(row["meterName"])
         return (group, size[1]) if size else None
+    if product == _BY_SIZE:
+        size = _SIZE.fullmatch(name)
+        return (group, f"{size[1]}s_v5") if size else None
     series = _SERIES.fullmatch(product)
     # Some series have the price of one vCore under two names.
     return (group, series[1]) if series and name in ("vCore", "1 vCore") else None
@@ -290,11 +298,14 @@ def build_document(region: str, found: Iterable[Row], generated_at: str) -> dict
 def licences() -> list[Row]:
     """One price for all public regions. The API gives it no region, only a place."""
     names = " or ".join(f"productName eq '{name}'" for name in _SQL_LICENCE)
-    return [
+    found = [
         row
         for row in rows(f"priceType eq 'Consumption' and ({names})")
         if row["location"] == "Global"
     ]
+    if {row["productName"] for row in found} != set(_SQL_LICENCE):
+        raise BuildError("the licence price of SQL Server is missing")
+    return found
 
 
 def regions() -> list[str]:

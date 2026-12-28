@@ -32,7 +32,6 @@ _SMALLEST_HDD_GIB: Final = 32
 _DISK_LETTER: Final = {"Premium": "p", "StandardSSD": "e", "Standard": "s"}
 _TIER = re.compile(r"[PES][0-9]{1,2}", re.IGNORECASE)
 
-_BURSTABLE = re.compile(r"standard_(b[0-9]{1,2}m?s)")
 _SERIES = re.compile(r"standard_([de])([0-9]{1,3})([a-z]*)_(v[0-9])")
 
 _COPIES: Final = {
@@ -114,14 +113,12 @@ def _database(database: Database, prices: AzurePrices) -> Decimal | None:
 
 def _flexible(database: Database, prices: AzurePrices) -> Decimal | None:
     sku = database.sku.lower()
-    if found := _BURSTABLE.fullmatch(sku):
-        hourly = prices.price(database.kind, found[1])
-    elif found := _SERIES.fullmatch(sku):
+    # Burstable sizes and one series have a price of their own.
+    hourly = prices.price(database.kind, sku.removeprefix("standard_"))
+    if hourly is None and (found := _SERIES.fullmatch(sku)):
         letter, vcores, features, version = found.groups()
         one = prices.price(database.kind, f"{letter}{features}{version}")
         hourly = None if one is None else one * int(vcores)
-    else:
-        return None
     monthly = _with_storage(hourly, database.kind, Decimal(str(database.storage_gib)), prices)
     # Microsoft bills a standby like the server itself.
     copies = 2 if database.high_availability else 1

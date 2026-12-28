@@ -31,7 +31,7 @@ from migrateiq.core.pricing import AZURE_RETAIL_SOURCE
 #   vm_linux, vm_windows     an hour          "standard_d4s_v5"
 #   disk                     a month          "p10 lrs"
 #   blob, lake               a GB and month   "hot ra-grs", with the size in GB where a step starts
-#   postgresql, mysql        an hour          "b2ms", or "ddsv5" for one vCore of the series
+#   postgresql, mysql        an hour          "b2ms", "e4ds_v5", or "ddsv5": a vCore of the series
 #   sql                      an hour          "database gp" or "instance bc": one vCore, Gen5
 #   sql_licence              an hour          the same keys: one vCore
 #   sql_dtu                  a day            "standard 50"
