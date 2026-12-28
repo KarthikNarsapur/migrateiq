@@ -74,6 +74,7 @@ REASON = {
     "zone_copies": (
         "The disk keeps copies in several zones. An EBS volume keeps its copies in one zone."
     ),
+    "no_azure_price": "We have no Azure list price that fits it.",
 }
 OTHER_REASON = "It is not compared, for a reason that this report cannot name."
 

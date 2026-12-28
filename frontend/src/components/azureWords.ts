@@ -52,6 +52,7 @@ export const REASON: Words = {
   second_region: "It keeps copies in a second region. The AWS price has no second copy.",
   premium_storage: "It is premium storage. S3 Standard is slower to answer.",
   zone_copies: "The disk keeps copies in several zones. An EBS volume keeps its copies in one zone.",
+  no_azure_price: "We have no Azure list price that fits it.",
 };
 
 /** What a reader must know about an amount. */
@@ -97,6 +98,8 @@ export const NO_SAVING: Words = {
   no_usd: "Azure gave no cost in USD for at least one subscription, and we make up no exchange rate.",
   share_too_small:
     "Less than 80 percent of the cost that we analysed can be compared. The sum of a few items would look like the saving of the whole move.",
+  too_few_azure_prices:
+    "Fewer than 80 percent of the items that cost money have an Azure list price that fits. The sum of a few items would look like the saving of the whole move.",
 };
 
 /** What a move can also need and has no price here. */
