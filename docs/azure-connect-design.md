@@ -125,12 +125,15 @@ An AWS connection does not change in any way. An Azure one:
 | `POST /connections/{id}/test` | `{"directory_id", "application_id"}`, or `{}` to test again with the stored ones | 202, the connection, `TESTING`. 400 `ids_missing` for `{}` without stored ones, 400 `invalid_ids`, 409 `ids_fixed` for other IDs once it was `CONNECTED` |
 | `GET`, `DELETE`, `POST .../assessments` | As for AWS | As for AWS |
 
+Where Azure is switched off, `POST .../test` and `POST .../assessments` of an Azure connection answer 400 `azure_not_available` too. Listing and
+deleting still work. If two calls change the same connection at once, one of them gets 409 `conflict` and changes nothing.
+
 A connection in an answer: `connection_id`, `kind` (`"azure"`; an AWS connection has no such field), `external_id` (a random UUID made by us),
 `label`, `status`, `created_at`, `tested_at`, `problem`, `directory_last4` and `application_last4` (null until the first test), and `subscriptions`
 (the number found by the last good test, or null). There is no `account_last4`.
 
 `problem` is null or one of: `azure_refused` (wrong IDs, or the trust is missing or different), `no_subscriptions` (signed in, but no role on
-any subscription), `try_again`.
+any subscription), `try_again`. After the first two the status is `REFUSED`, after the last one `UNTESTED`, as for AWS.
 
 The page makes the commands from `external_id` and two public values in `/config.json`: `azureIssuer` (an `https://` address) and `azureReaderRoleArn`.
 Without both, the page shows no Azure connection. The audience is `migrateiq-<environment>-azure-<external_id>`, and the environment is the end of

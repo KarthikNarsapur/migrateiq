@@ -343,6 +343,32 @@ class TestGuardRemovalIsDetected:
         )
 
 
+class TestUnchanged:
+    def test_writes_only_while_the_named_attributes_hold_these_values(
+        self, table: Any, repo: TenantRepository, tenant_b: TenantContext
+    ) -> None:
+        same = {"expected": "UPLOAD_PENDING", "new": "UPLOAD_PENDING"}
+        first = {"file_name": "servers.csv", "note": None}  # None: it is not there
+        assert repo.transition_status(SK, **same, attributes={"note": "a"}, unchanged=first)
+        assert not repo.transition_status(SK, **same, attributes={"note": "b"}, unchanged=first)
+        assert not repo.transition_status(
+            SK, expected="UPLOAD_PENDING", new="QUEUED", unchanged={"note": "b"}
+        )
+        other = TenantRepository(table, tenant_b)
+        assert not other.transition_status(SK, **same, unchanged={"note": None})
+        stored = repo.get_item(SK)
+        assert stored is not None
+        assert (stored["note"], stored[STATUS_ATTRIBUTE]) == ("a", "UPLOAD_PENDING")
+        assert table.scan()["Count"] == 1
+
+    @pytest.mark.parametrize("name", ["pk", "sk", "status", "Bad-Name", ""])
+    def test_refuses_key_status_and_odd_names(self, repo: TenantRepository, name: str) -> None:
+        with pytest.raises(ValidationError):
+            repo.transition_status(
+                SK, expected="UPLOAD_PENDING", new="QUEUED", unchanged={name: "a"}
+            )
+
+
 class TestReplaceAttributeIf:
     def test_changes_only_when_status_and_value_match(self, repo: TenantRepository) -> None:
         repo.transition_status(SK, expected="UPLOAD_PENDING", new="QUEUED",
