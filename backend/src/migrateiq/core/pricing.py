@@ -21,6 +21,7 @@ AWS_PRICE_LIST_SOURCE = "aws-price-list"
 # The cost source of an AWS account assessment: the customer's own bill, not a price list.
 COST_EXPLORER_SOURCE = "aws-cost-explorer"
 AZURE_COST_SOURCE = "azure-cost-management"  # the same for Azure
+GCP_COST_SOURCE = "gcp-billing-export"  # and for Google Cloud
 AZURE_RETAIL_SOURCE = "azure-retail-prices"  # Microsoft's public list prices, only for an estimate
 FIXTURE_SOURCE = "fixture"
 
