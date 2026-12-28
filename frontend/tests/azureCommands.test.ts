@@ -65,6 +65,7 @@ interface Azure {
   rights: { id: string; scope: string; who: string; role: string }[];
   log: string[][];
   failAt?: number;
+  closed?: string[];
 }
 
 describe("what the commands do", () => {
@@ -111,12 +112,13 @@ describe("what the commands do", () => {
     expect(existsSync(join(folder, "hacked"))).toBe(false);
     return { status, stdout, stderr };
   };
+  const connect = (numbers: string, text = CONNECT) => run(text, `${numbers}\nyes`);
   /** The calls that change something. */
   const changes = () => azure().log.map((call) => call.join(" ")).filter((call) => /^[a-z -]*\b(create|update|delete)\b/.test(call));
   const rights = () => azure().rights.map((one) => one.scope).sort();
 
   it("one subscription: everything as in the design, and the two IDs", () => {
-    const { status, stdout, stderr } = run(CONNECT, "2");
+    const { status, stdout, stderr } = connect("2");
     expect([status, stderr]).toEqual([0, ""]);
     const { apps, identities, roles, log } = azure();
     expect(apps).toEqual([
@@ -141,35 +143,41 @@ describe("what the commands do", () => {
   });
 
   it("several, and run again: nothing is made twice", () => {
-    expect(run(CONNECT, "1, 3").status).toBe(0);
+    expect(connect("1, 3").status).toBe(0);
     expect(rights()).toEqual([scope(1), scope(3)]);
     const before = azure();
     change({});
-    expect(run(CONNECT, "1 3").status).toBe(0);
+    expect(connect("1 3").status).toBe(0);
     expect(changes()).toEqual([]);
     expect({ ...azure(), log: [] }).toEqual({ ...before, log: [] });
   });
 
   it("a role that is only there for another subscription gets the new ones too, and keeps the old", () => {
-    run(CONNECT, "3");
-    expect(run(CONNECT, "1 2").status).toBe(0);
+    connect("3");
+    expect(connect("1 2").status).toBe(0);
     expect(azure().roles).toHaveLength(1);
     expect(azure().roles[0]?.scopes).toEqual([scope(3), scope(1), scope(2)]);
     expect(rights()).toEqual([scope(1), scope(2), scope(3)]);
   });
 
   it("a role with other permissions gets exactly ours", () => {
-    run(CONNECT, "1");
+    connect("1");
     const role = azure().roles[0] as Azure["roles"][number];
     for (const over of [{ actions: ["*"] }, { actions: ACTIONS.slice(1) }, { dataActions: ["Microsoft.Storage/*"] }, { notActions: ["*/read"] }]) {
       change({ roles: [{ ...role, ...over }] });
-      expect(run(CONNECT, "1").status).toBe(0);
+      const before = azure();
+      expect(connect("1")).toMatchObject({ status: 1, stderr: expect.stringContaining("The role was not changed") });
+      expect(changes()).toEqual([]);
+      const { status, stdout } = run(CONNECT, "1\nyes\nyes");
+      expect(status).toBe(0);
+      expect(stdout).toContain("set back to our 17 permissions, for every connection that uses it");
+      expect(stdout).toContain(before.roles[0]?.actions.join(" "));
       expect(azure().roles).toEqual([role]);
     }
   });
 
   it("an application that is not only ours is never given a role", () => {
-    run(CONNECT, "1");
+    connect("1");
     const app = azure().apps[0] as Azure["apps"][number];
     const trust = app.trust[0] as Azure["apps"][number]["trust"][number];
     for (const apps of [
@@ -179,24 +187,110 @@ describe("what the commands do", () => {
       [{ ...app, trust: [trust, { ...trust, issuer: "https://evil.example.com" }] }],
     ]) {
       change({ apps });
-      expect(run(CONNECT, "2")).toMatchObject({ status: 1, stderr: expect.stringContaining("Stopped: ") });
+      expect(connect("2")).toMatchObject({ status: 1, stderr: expect.stringContaining("add a new connection in MigrateIQ") });
       expect(changes()).toEqual([]);
     }
   });
 
-  it.each(["", "0", "4", "all 1", "1 x", "*", "$(touch hacked)", "a[$(touch hacked)]", "1;touch hacked"])(
+  it.each(["0", "4", "all 1", "1 x", "*", "$(touch hacked)", "yes", "a[$(touch hacked)]", "1;touch hacked"])(
     "changes nothing after the answer %j",
     (answer) => {
-      expect(run(CONNECT, answer)).toMatchObject({ status: 1, stderr: expect.stringContaining("Nothing was changed.") });
+      expect(connect(answer)).toMatchObject({ status: 1, stderr: expect.stringContaining("Nothing was changed.") });
       expect(changes()).toEqual([]);
     },
   );
 
+  it("shows the choice and changes nothing without a yes", () => {
+    for (const answer of ["3 1\nno", "3 1\ny", "3 1"]) {
+      const { status, stdout, stderr } = run(CONNECT, answer);
+      expect([status, changes()]).toEqual([1, []]);
+      expect(stdout).toContain(`You chose 2:\n  ${sub(3)}  Third\n  ${sub(1)}  Shop\n`);
+      expect(stderr).toContain("Nothing was changed.");
+    }
+    run(CONNECT, "all\nno");
+    expect(changes()).toEqual([]);
+  });
+
+  it("an empty answer is asked again, as after pasting", () => {
+    expect(run(CONNECT, "\n\n1\n\nyes").status).toBe(0);
+    expect(rights()).toEqual([scope(1)]);
+    expect(run(REMOVE, "\nyes").status).toBe(0);
+    expect(run(CONNECT, "")).toMatchObject({ status: 1, stderr: expect.stringContaining("No answer. Nothing was changed.") });
+  });
+
+  it("asks Azure exactly this", () => {
+    const known = () => {
+      const { apps, identities, roles, rights: given } = azure();
+      return [[apps[0]?.id, "APP"], [identities[0]?.id, "SP"], [given[0]?.id, "RIGHT"], [roles[0]?.name, "ROLE"]] as [string, string][];
+    };
+    const calls = (names: [string, string][]) =>
+      azure().log.map((call) => names.reduce((text, [id, name]) => text.replaceAll(id, name), call.join(" ")));
+    change({ subscriptions: [[sub(1), "Shop"]] });
+    const roleQuery =
+      "[].[name, length(permissions[].dataActions[]), length(permissions[].notActions[]), join(' ', assignableScopes), join(' ', sort(permissions[].actions[]))]";
+    const start = [
+      "account show --query tenantId -o tsv",
+      `account list --query [?state=='Enabled' && tenantId=='${DIRECTORY}' && (homeTenantId || tenantId)=='${DIRECTORY}'].[id, name] -o tsv`,
+    ];
+    const findRole = `role definition list --name MigrateIQ Inventory Reader --custom-role-only true --scope ${scope(1)} --query ${roleQuery} -o tsv`;
+    const byName = `ad app list --filter displayName eq 'MigrateIQ dev reader ${CODE}' --query`;
+    connect("1");
+    // The second time everything is there, so this is all that it reads.
+    change({});
+    connect("1");
+    const names = known();
+    expect(calls(names)).toEqual([
+      ...start,
+      `${byName} [].[appId, length(passwordCredentials), length(keyCredentials)] -o tsv`,
+      "ad sp list --filter appId eq 'APP' --query [].id -o tsv",
+      "ad app federated-credential list --id APP --query [].[issuer, subject, join(' ', audiences)] -o tsv",
+      findRole,
+      `role assignment list --scope ${scope(1)} --assignee-object-id SP --fill-principal-name false --query [?ends_with(roleDefinitionId, '/ROLE')].id -o tsv`,
+    ]);
+    change({});
+    run(REMOVE, "yes");
+    expect(calls(names)).toEqual([
+      ...start,
+      `${byName} [].appId -o tsv`,
+      "ad sp list --filter appId eq 'APP' --query [].id -o tsv",
+      `role assignment list --all --subscription ${sub(1)} --assignee-object-id SP --fill-principal-name false --query [].id -o tsv`,
+      "role assignment delete --ids RIGHT",
+      "ad app delete --id APP",
+      findRole,
+      `role definition delete --name ROLE --custom-role-only true --scope ${scope(1)}`,
+    ]);
+  });
+
+  it("connect: skips other subscriptions whose roles cannot be read, but stops for a chosen one", () => {
+    connect("3");
+    change({ closed: [sub(1)] });
+    expect(connect("2").status).toBe(0);
+    expect(azure().roles[0]?.scopes).toEqual([scope(3), scope(2)]);
+    change({ closed: [sub(1)] });
+    expect(connect("1")).toMatchObject({ status: 1, stderr: expect.stringContaining(`The roles in subscription ${sub(1)} could not be read`) });
+  });
+
+  it("remove: a closed subscription never keeps the application alive", () => {
+    connect("2 3");
+    change({ closed: [sub(1)] });
+    const first = run(REMOVE, "yes");
+    expect(first.status).toBe(1);
+    expect(first.stdout).toContain("can no longer sign in through this connection");
+    expect(first.stdout).toContain(`could not be read or removed:\n  ${sub(1)}\nIf this connection`);
+    expect(azure()).toMatchObject({ apps: [], rights: [], roles: [] });
+
+    connect("2 3");
+    change({ closed: [sub(2)] });
+    expect(run(REMOVE, "yes").status).toBe(1);
+    expect(azure().apps).toEqual([]);
+    expect(rights()).toEqual([scope(2)]);
+  });
+
   it.each([
-    ["connect", CONNECT, "1", 12],
+    ["connect", CONNECT, "1\nyes", 12],
     ["remove", REMOVE, "yes", 11],
   ])("%s: stops at the first error with a clear text, and works when it is run again", (name, text, answer, calls) => {
-    if (name === "remove") run(CONNECT, "1");
+    if (name === "remove") connect("1");
     const start = azure();
     change({});
     expect(run(text, answer).status).toBe(0);
@@ -204,8 +298,10 @@ describe("what the commands do", () => {
     expect(good.log).toHaveLength(calls);
     for (let failAt = 1; failAt <= calls; failAt += 1) {
       change({ ...start, log: [], failAt });
-      const { status, stderr, stdout } = run(text, answer);
       const failed = good.log[failAt - 1]?.join(" ") ?? "";
+      // The removal goes on without the subscriptions and the role: see its own tests.
+      if (name === "remove" && failed.startsWith("role")) continue;
+      const { status, stderr, stdout } = run(text, answer);
       expect(status, failed).toBe(1);
       expect(stderr, failed).toMatch(/\nStopped: [A-Z][^\n]+\n$/);
       expect(stdout, failed).not.toContain("Done.");
@@ -222,15 +318,18 @@ describe("what the commands do", () => {
   });
 
   it("removal: rights, application, role, in this order, and only of this connection", () => {
-    run(CONNECT, "1 2");
+    connect("1 2");
     const other = connectCommands(AZURE_READER, CODE.replace(/1$/, "2"));
-    run(other, "2");
+    connect("2", other);
     change({});
     expect(run(REMOVE, "no").status).toBe(1);
     expect(changes()).toEqual([]);
 
     // The role is still used by the other connection.
-    expect(run(REMOVE, "yes")).toMatchObject({ status: 1, stderr: expect.stringContaining("MigrateIQ has no access any more") });
+    const { status, stdout } = run(REMOVE, "yes");
+    expect(status).toBe(1);
+    expect(stdout).toMatch(/can no longer sign in through this connection\.[^]*Another connection can be using it, you may lack the right/);
+    expect(stdout).not.toContain("Done.");
     expect(azure().apps.map(({ name }) => name)).toEqual([`MigrateIQ dev reader ${CODE.replace(/1$/, "2")}`]);
     expect(rights()).toEqual([scope(2)]);
     expect(azure().roles).toHaveLength(1);
@@ -240,6 +339,9 @@ describe("what the commands do", () => {
     expect(changes().map((call) => call.split(" --")[0])).toEqual(["role assignment delete", "ad app delete", "role definition delete"]);
     expect(azure()).toMatchObject({ apps: [], rights: [], roles: [] });
     // Nothing is left: it does not claim more than it knows.
-    expect(run(REMOVE, "yes")).toMatchObject({ status: 0, stdout: expect.stringContaining("Nothing of this connection is in this directory") });
+    const again = run(REMOVE, "yes");
+    expect(again.status).toBe(0);
+    expect(again.stdout).toContain("There was no application of this connection in this directory.");
+    expect(again.stdout).not.toMatch(/no longer|no access/);
   });
 });

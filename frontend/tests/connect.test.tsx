@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { UnexpectedResponseError } from "../src/api/assessments";
-import { addConnection, deleteConnection, listConnections, readAccount, testConnection } from "../src/api/connections";
+import { addConnection, deleteConnection, listConnections, readAccount, testConnection, type AwsConnection } from "../src/api/connections";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import READ_ACTIONS from "../src/connect/readActions.json";
 import { DEPLOY_COMMAND, permissionsPolicy, roleTemplate, trustPolicy } from "../src/connect/role";
@@ -129,7 +129,7 @@ describe("the calls", () => {
     signIn();
     return vi.spyOn(window, "fetch").mockImplementation(() => Promise.resolve(jsonResponse(status, body)));
   };
-  const list = () => listConnections(ON, new AbortController().signal);
+  const list = () => listConnections<AwsConnection>(ON, undefined, new AbortController().signal);
 
   it("send the ID token and exactly the contract's body", async () => {
     const fetchMock = answer(201, connection(1));
@@ -151,7 +151,7 @@ describe("the calls", () => {
 
   it("read the list in its order", async () => {
     answer(200, { connections: [connection(2, { status: "CONNECTED", tested_at: "2026-12-23T09:15:00Z" }), connection(1)] });
-    expect((await list()).map((one) => [one.connectionId, one.status])).toEqual([[id(2), "CONNECTED"], [id(1), "UNTESTED"]]);
+    expect((await list()).connections.map((one) => [one.connectionId, one.status])).toEqual([[id(2), "CONNECTED"], [id(1), "UNTESTED"]]);
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -189,7 +189,7 @@ describe("the calls", () => {
 
   it("show a list that went over the limit, so that one can be disconnected", async () => {
     answer(200, { connections: Array.from({ length: 100 }, (_, n) => connection(n)) });
-    await expect(list()).resolves.toHaveLength(100);
+    expect((await list()).connections).toHaveLength(100);
   });
 
   it("refuse the answer for another account", async () => {

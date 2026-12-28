@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { UnexpectedResponseError } from "../src/api/assessments";
-import { addAzureConnection, addConnection, listConnections, testConnection } from "../src/api/connections";
+import { addAzureConnection, addConnection, listConnections, testConnection, type AwsConnection, type AzureConnection } from "../src/api/connections";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { connectCommands, removeCommands } from "../src/connect/azure";
 import { AZURE_READER, choose, jsonResponse, READER_ROLE_ARN, testConfig } from "./helpers";
@@ -73,7 +73,8 @@ describe("the calls", () => {
     signIn();
     return vi.spyOn(window, "fetch").mockImplementation(() => Promise.resolve(jsonResponse(status, body)));
   };
-  const list = () => listConnections(ON, new AbortController().signal);
+  const list = () => listConnections<AzureConnection>(ON, "azure", new AbortController().signal);
+  const listAws = () => listConnections<AwsConnection>(ON, undefined, new AbortController().signal);
 
   it("add: the kind and the name, and only an Azure connection back", async () => {
     const fetchMock = answer(201, azure(1));
@@ -95,18 +96,28 @@ describe("the calls", () => {
     await expect(addAzureConnection(ON, "x")).rejects.toBeInstanceOf(UnexpectedResponseError);
   });
 
-  it("read a list of both kinds", async () => {
+  it("read those of one kind from a list of both, and count the others", async () => {
     answer(200, { connections: [azure(2, CONNECTED), aws(1)] });
-    const [first, second] = await list();
-    expect(first).toMatchObject({ kind: "azure", ids: { directoryLast4: "d1d1", applicationLast4: "a2a2" }, subscriptions: 3 });
-    expect(second).toMatchObject({ accountLast4: "6666" });
-    expect(second).not.toHaveProperty("kind");
+    expect(await list()).toEqual({
+      connections: [expect.objectContaining({ kind: "azure", ids: { directoryLast4: "d1d1", applicationLast4: "a2a2" }, subscriptions: 3 })],
+      others: 1,
+    });
+    const listed = await listAws();
+    expect(listed).toEqual({ connections: [expect.objectContaining({ accountLast4: "6666" })], others: 1 });
+    expect(listed.connections[0]).not.toHaveProperty("kind");
+  });
+
+  it("a bad row of another kind breaks no page, and still counts; one of its own does", async () => {
+    const unknown = [{ kind: "gcp" }, { kind: null }, { kind: 7 }];
+    answer(200, { connections: [azure(2), { ...aws(1), status: "NEW" }, {}, null, ...unknown] });
+    expect(await list()).toEqual({ connections: [expect.objectContaining({ connectionId: id(2) })], others: 6 });
+    await expect(listAws()).rejects.toBeInstanceOf(UnexpectedResponseError);
+    answer(200, { connections: [azure(2, { status: "NEW" }), aws(1), ...unknown] });
+    expect(await listAws()).toEqual({ connections: [expect.objectContaining({ connectionId: id(1) })], others: 4 });
+    await expect(list()).rejects.toBeInstanceOf(UnexpectedResponseError);
   });
 
   it.each<[string, Json]>([
-    ["another kind", { kind: "gcp" }],
-    ["no kind and no account", { kind: undefined }],
-    ["a kind of null", { kind: null }],
     ["an external ID that is not random", { external_id: "7d1f0c52-93ab-1c1e-8f00-000000000001" }],
     ["an external ID with more after it", { external_id: `${externalId(1)}';id;'` }],
     ["a whole directory ID", { ...IDS, directory_last4: DIRECTORY }],
@@ -127,7 +138,7 @@ describe("the calls", () => {
 
   it.each(["azure_refused", "no_subscriptions"])("refuse the problem %s for AWS", async (problem) => {
     answer(200, { connections: [{ ...aws(1), problem }] });
-    await expect(list()).rejects.toBeInstanceOf(UnexpectedResponseError);
+    await expect(listAws()).rejects.toBeInstanceOf(UnexpectedResponseError);
   });
 
   it("test: with two IDs or with none, and never with anything else", async () => {
@@ -338,7 +349,7 @@ describe("the page", () => {
   });
 
   it.each([
-    ["azure_refused", "REFUSED", /did not let MigrateIQ in.*up to 10 minutes.*check both IDs/],
+    ["azure_refused", "REFUSED", /did not let MigrateIQ in.*up to 10 minutes.*check both IDs.*was deleted, add a new connection/],
     ["no_subscriptions", "REFUSED", /sees no subscription.*up to 10 minutes.*choose your subscriptions/],
     ["try_again", "UNTESTED", /Azure did not answer clearly.*in a minute/],
   ])("explains %s, and tests again with the stored IDs", async (problem, status, words) => {
@@ -368,7 +379,7 @@ describe("the page", () => {
   it.each([
     [400, "ids_missing", /Enter the directory ID and the application ID/],
     [400, "invalid_ids", /IDs were not accepted/],
-    [409, "ids_fixed", /cannot be changed.*add a new connection/],
+    [409, "ids_fixed", /cannot be changed.*deleted and made again, add a new connection/],
     [409, "test_in_progress", /changed at the same moment/],
     [429, "limit_reached", /limit of 10 tests an hour/],
     [404, "not_found", /connection was not found/],
@@ -448,7 +459,7 @@ describe("the page", () => {
   });
 
   it.each([
-    ["azure_refused", /did not let MigrateIQ in.*test the connection/],
+    ["azure_refused", /did not let MigrateIQ in.*test the connection.*add a new connection/],
     ["no_subscriptions", /saw no subscription.*Run the setup commands again/],
     ["try_again", /did not finish.*in an hour/],
     ["account_too_large", /too large.*Connect fewer/],

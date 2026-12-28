@@ -1,6 +1,7 @@
 /**
  * Stands in for the Azure CLI in tests of our commands: it keeps a small Azure in the file $STATE and answers as `-o tsv` does.
- * `failAt` makes the call with that number fail. The queries (JMESPath) are not run: each answer is what the query means.
+ * `failAt` makes the call with that number fail; in the subscriptions of `closed` nothing about roles can be read or changed. The queries (JMESPath) are not run: each answer is what the query
+ * means, and a test compares every call, with its query and its flags, with the exact text.
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -83,5 +84,6 @@ const COMMANDS = {
 };
 
 if (azure.failAt === azure.log.length) end([], "(AuthorizationFailed) a failure for the test");
+if (command.startsWith("role") && azure.closed?.some((id) => args.join(" ").includes(id))) end([], "(AuthorizationFailed) closed");
 if (!Object.hasOwn(COMMANDS, command)) end([], `unknown command: ${command}`);
 end(COMMANDS[command]() ?? []);

@@ -45,7 +45,7 @@ const READING_FAILURES: ReadonlyMap<string, string> = new Map([
 const AZURE_READING_FAILURES: ReadonlyMap<string, string> = new Map([
   [
     "azure_refused",
-    "Azure did not let MigrateIQ in. Check that the application still exists and was made with the commands of this connection, test the connection, then read the subscriptions again.",
+    "Azure did not let MigrateIQ in. Check that the application still exists and was made with the commands of this connection, test the connection, then read the subscriptions again. If the application was deleted, add a new connection.",
   ],
   [
     "no_subscriptions",

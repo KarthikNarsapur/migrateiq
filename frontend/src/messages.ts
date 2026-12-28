@@ -44,7 +44,7 @@ const AZURE_CONNECTION_CODES: ReadonlyMap<string | null, string> = new Map([
   ["too_many_connections", "You already have 10 connections, AWS and Azure together. Disconnect one you do not need, then try again."],
   ["ids_missing", "Enter the directory ID and the application ID in the setup steps, then test again."],
   ["invalid_ids", "The IDs were not accepted. Copy both again from the end of the commands."],
-  ["ids_fixed", "This connection has worked with other IDs, so they cannot be changed. For another directory or application, add a new connection."],
+  ["ids_fixed", "This connection has worked with other IDs, so they cannot be changed. For another directory or application, also one that you deleted and made again, add a new connection."],
 ]);
 
 function describeAzureConnection(error: unknown, context: ErrorContext): string | null {

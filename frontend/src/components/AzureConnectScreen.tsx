@@ -21,7 +21,7 @@ import { Command, Step } from "./Steps";
 const WAIT = "Azure can take up to 10 minutes to accept a new connection.";
 
 const PROBLEM_TEXT: Record<AzureProblem, string> = {
-  azure_refused: `Azure did not let MigrateIQ in. ${WAIT} If you have just run the commands, wait and test again. If it still does not work, open the setup steps, check both IDs, and run the commands of this connection again.`,
+  azure_refused: `Azure did not let MigrateIQ in. ${WAIT} If you have just run the commands, wait and test again. If it still does not work, open the setup steps, check both IDs, and run the commands of this connection again. If the connection worked before and its application was deleted, add a new connection: a new application has another ID.`,
   no_subscriptions: `MigrateIQ could sign in, but it sees no subscription. ${WAIT} Wait and test again. If it still sees none, open the setup steps, run the commands again and choose your subscriptions.`,
   try_again: "Azure did not answer clearly. Test again in a minute.",
 };
@@ -172,7 +172,7 @@ const CLOUD_SHELL = (
 const REMOVAL = (
   <p>
     The commands first remove the rights, which ends our access within about 10 minutes, then delete the application, then the
-    role if no other connection uses it. They ask before they change anything.
+    role if no other connection uses it. They ask before they change anything, and say at the end what is left.
   </p>
 );
 
@@ -222,7 +222,8 @@ function Setup({
         </Step>
         <Step number={2} title="Copy the commands and run them there">
           <p>
-            Paste them and press Enter. They list your subscriptions and ask which ones MigrateIQ may read. If they stop, they
+            Paste them and press Enter. They list your subscriptions, ask which ones MigrateIQ may read, and change something only
+              after you type <code>yes</code>. If they stop, they
             say why, and you can run them again.
           </p>
           <Command block label="the commands" text={connectCommands(reader, asked.externalId)} />
@@ -232,8 +233,8 @@ function Setup({
               <li>They make an application in your directory. It has no password and no other rights.</li>
               <li>The application trusts only MigrateIQ, and only for this connection.</li>
               <li>
-                They make the role {AZURE_ROLE_NAME}. If it is already there, it gets these permissions and the subscriptions
-                that it does not have yet.
+                They make the role {AZURE_ROLE_NAME}. If it is already there, they add the missing subscriptions. If its
+                permissions are not these, they ask before they set them back, for all connections that use it.
               </li>
               <li>They give this role to the application, in the subscriptions that you choose.</li>
             </ul>

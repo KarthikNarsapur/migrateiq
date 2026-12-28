@@ -411,8 +411,10 @@ interface ConnectionsProps<C extends Connection> {
 }
 
 export function Connections<C extends Connection>({ config, cloud, onReading, onOpen }: ConnectionsProps<C>) {
-  /** Of every kind, because they share one limit. Null until the list has been loaded once. */
-  const [connections, setConnections] = useState<readonly Connection[] | null>(null);
+  /** Null until the list has been loaded once. */
+  const [connections, setConnections] = useState<readonly C[] | null>(null);
+  /** How many there are for the other cloud. */
+  const [others, setOthers] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState<"loading" | "adding" | "testing" | "reading" | "disconnecting" | null>("loading");
   const [listError, setListError] = useState<unknown>(null);
@@ -433,16 +435,15 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
   const shown = useRef(false);
   const [gone, setGone] = useState<C | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  /** Those of this page. */
-  const mine = connections?.filter((one): one is C => one.kind === cloud.kind) ?? null;
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    listConnections(config, signal)
+    listConnections<C>(config, cloud.kind, signal)
       .then((next) => {
         if (signal.aborted) return;
-        setConnections(next);
+        setConnections(next.connections);
+        setOthers(next.others);
         setBusy(null);
       })
       .catch((caught: unknown) => {
@@ -451,7 +452,7 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
         setBusy(null);
       });
     return () => controller.abort();
-  }, [config, attempt]);
+  }, [config, cloud.kind, attempt]);
 
   useEffect(() => {
     shown.current = true;
@@ -461,7 +462,7 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
   }, []);
 
   // Ask for the result of a test. Leaving the page ends it, and in a hidden tab nothing is asked.
-  const waiting = !lost && busy !== "testing" && mine?.some(({ status }) => status === "TESTING") === true;
+  const waiting = !lost && busy !== "testing" && connections?.some(({ status }) => status === "TESTING") === true;
   useEffect(() => {
     if (!waiting) return undefined;
     const controller = new AbortController();
@@ -473,7 +474,7 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
         if (document.visibilityState === "hidden") continue;
         polls += 1;
         // One failed question does not matter: the next one follows.
-        const next = await listConnections(config, signal).catch(() => []);
+        const next = await listConnections<C>(config, cloud.kind, signal).then((listed) => listed.connections, () => []);
         signal.throwIfAborted();
         // Only the tested ones: the answer can be older than what was done to the others here.
         setConnections(
@@ -487,7 +488,7 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
     };
     ask().catch(() => undefined); // only ever aborted
     return () => controller.abort();
-  }, [config, waiting]);
+  }, [config, cloud.kind, waiting]);
 
   // After a refused submit, go to the field to correct.
   useEffect(() => {
@@ -550,7 +551,8 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
     if (ids !== undefined) document.getElementById(`connection-${connectionId}`)?.focus();
     testConnection(config, connectionId, ids)
       .then((next) => {
-        setConnections((now) => now?.map((one) => (one.connectionId === connectionId ? next : one)) ?? null);
+        const tested = (one: Connection): one is C => one.kind === cloud.kind;
+        setConnections((now) => now?.map((one) => (one.connectionId === connectionId && tested(next) ? next : one)) ?? null);
         setBusy(null);
       })
       .catch((error: unknown) => {
@@ -676,7 +678,7 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
               ? "Loading your connections…"
               : listError !== null || connections === null
                 ? ""
-                : countText(mine?.length ?? 0, connections.length, cloud.otherName)}
+                : countText(connections.length, connections.length + others, cloud.otherName)}
           </p>
         </div>
         {listError !== null && (
@@ -690,7 +692,7 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
           </>
         )}
         <ul>
-          {mine?.map((connection) => {
+          {connections?.map((connection) => {
             const { connectionId, label: name, status, createdAt, testedAt } = connection;
             const { text, tone, icon } = stateOf(connection, lost);
             const questionId = `question-${connectionId}`;
@@ -822,7 +824,7 @@ export function Connections<C extends Connection>({ config, cloud, onReading, on
         <Fragment key={setup.connectionId}>
           {cloud.setup(
             setup,
-            mine?.find(({ connectionId }) => connectionId === setup.connectionId) ?? setup,
+            connections?.find(({ connectionId }) => connectionId === setup.connectionId) ?? setup,
             busy !== null,
             (ids) => test(setup, ids),
           )}

@@ -18,7 +18,7 @@
 import type { AppConfig } from "../config";
 import { EXTERNAL_ID } from "../connect/role";
 import { UnexpectedResponseError, UUID } from "./assessments";
-import { BadValue, check, isUtcTimestamp, list, oneOf, orNull, count, record, SHORT_TEXT, text } from "./check";
+import { BadValue, check, isRecord, isUtcTimestamp, oneOf, orNull, count, record, SHORT_TEXT, text } from "./check";
 import { apiRequest } from "./client";
 
 export const MAX_CONNECTIONS = 10;
@@ -116,9 +116,27 @@ function parsed<T>(parse: () => T): T {
   }
 }
 
-export async function listConnections(config: AppConfig, signal: AbortSignal): Promise<readonly Connection[]> {
+export interface Listed<C extends Connection> {
+  /** Of the kind that was asked for. */
+  readonly connections: readonly C[];
+  /** How many there are of other kinds. They count for the same limit. */
+  readonly others: number;
+}
+
+/** Those of one kind. A row of another kind is only counted: whatever is in it must not break this page. */
+export async function listConnections<C extends Connection>(
+  config: AppConfig,
+  kind: C["kind"],
+  signal: AbortSignal,
+): Promise<Listed<C>> {
   const { body } = await apiRequest(config, { method: "GET", path: "/connections", signal });
-  return parsed(() => list(record(body).connections, MAX_LISTED, parseConnection));
+  return parsed(() => {
+    const { connections: rows } = record(body);
+    check(Array.isArray(rows) && rows.length <= MAX_LISTED);
+    const own = rows.filter((row: unknown) => (isRecord(row) ? row.kind : undefined) === kind);
+    const connections = own.map((row: unknown) => parseConnection(record(row))).filter((one): one is C => one.kind === kind);
+    return { connections, others: rows.length - own.length };
+  });
 }
 
 export async function addConnection(config: AppConfig, accountId: string, label: string): Promise<AwsConnection> {

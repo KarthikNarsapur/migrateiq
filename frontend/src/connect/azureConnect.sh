@@ -1,17 +1,18 @@
 
 printf '\nMigrateIQ gets a role that can only read, in the subscriptions that you choose.\n'
-read -r -p 'Type their numbers with spaces between them, or the word all: ' ANSWER || stop 'No answer. Nothing was changed.'
-PICKED=()
-if [ "$ANSWER" = all ]; then
-  PICKED=("${IDS[@]}")
-else
-  read -r -a NUMBERS <<< "${ANSWER//,/ }"
-  for NUMBER in "${NUMBERS[@]}"; do
-    [[ "$NUMBER" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$NUMBER" -le "${#IDS[@]}" ] || stop 'That is not a number in the list. Nothing was changed.'
-    PICKED+=("${IDS[NUMBER - 1]}")
-  done
-fi
+ask 'Type their numbers with spaces between them, or the word all: ' 'Nothing was changed.'
+[ "$ANSWER" = all ] && ANSWER=$(seq -s ' ' "${#IDS[@]}")
+PICKED=() CHOSEN=''
+read -r -a NUMBERS <<< "${ANSWER//,/ }"
+for NUMBER in "${NUMBERS[@]}"; do
+  [[ "$NUMBER" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$NUMBER" -le "${#IDS[@]}" ] || stop 'That is not a number in the list. Nothing was changed.'
+  PICKED+=("${IDS[NUMBER - 1]}")
+  CHOSEN="$CHOSEN  ${IDS[NUMBER - 1]}  ${TITLES[NUMBER - 1]}"$'\n'
+done
 [ "${#PICKED[@]}" -gt 0 ] || stop 'You chose no subscription. Nothing was changed.'
+printf '\nYou chose %s:\n%s' "${#PICKED[@]}" "$CHOSEN"
+ask 'Type yes to give MigrateIQ the role there: ' 'Nothing was changed.'
+[ "$ANSWER" = yes ] || stop 'Nothing was changed.'
 
 # Azure can need some time before it knows everywhere what was just made. A missing right does not come with time.
 again() {
@@ -33,7 +34,7 @@ if [ -z "$APP" ]; then
 else
   CLEAN=$'^[0-9a-f-]{36}\t0\t0$'
   [[ "$APP" =~ $CLEAN ]] ||
-    stop 'There is more than one application with this name, or it has a password or a certificate, which we never make. Delete it in Microsoft Entra ID, App registrations, then run the commands again.'
+    stop 'There is more than one application with this name, or it has a password or a certificate, which we never make. Delete it in Microsoft Entra ID, App registrations. Then add a new connection in MigrateIQ and run its commands.'
   APP_ID=${APP%%$'\t'*}
 fi
 [[ "$APP_ID" =~ $UUID ]] || stop 'Azure gave no application ID.'
@@ -54,7 +55,7 @@ if [ -z "$TRUST" ]; then
 elif [ "$TRUST" = "$ISSUER"$'\t'"$SUBJECT"$'\t'"$AUDIENCE" ]; then
   :
 else
-  stop 'The application trusts something else. Delete it in Microsoft Entra ID, App registrations, then run the commands again.'
+  stop 'The application trusts something else. Delete it in Microsoft Entra ID, App registrations. Then add a new connection in MigrateIQ and run its commands.'
 fi
 
 printf '4. The role %s\n' "$ROLE_NAME"
@@ -67,7 +68,19 @@ save_role() {
     [[ "$ROLE_ID" =~ $UUID ]] || stop 'Azure gave no ID for the role.'
     read -r -a SCOPES <<< "$SCOPES_NOW"
   fi
-  [ "$DATA$EXCEPT" = 00 ] && [ "$ACTIONS_NOW" = "$ACTIONS" ] || CHANGED=yes
+  if [ "$DATA$EXCEPT" = 00 ] && [ "$ACTIONS_NOW" = "$ACTIONS" ]; then
+    :
+  else
+    CHANGED=yes
+    if [ -n "$ROLE_ID" ]; then
+      printf '   This role exists with other permissions than ours:\n'
+      printf '     %s\n' "${ACTIONS_NOW//[[:cntrl:]]/}"
+      [ "$DATA$EXCEPT" = 00 ] || printf '     and permissions for data, or exceptions\n'
+      printf '   It is set back to our %s permissions, for every connection that uses it.\n' "$(wc -w <<< "$ACTIONS")"
+      ask '   Type yes to change it: ' "The role was not changed. $AGAIN"
+      [ "$ANSWER" = yes ] || stop "The role was not changed, and no subscription got it now. $AGAIN"
+    fi
+  fi
   for ID in "${PICKED[@]}"; do
     case " ${SCOPES[*]} " in
       *" /subscriptions/$ID "*) ;;
@@ -81,13 +94,13 @@ save_role() {
   done
   JSON="$ROLE_JSON,\"AssignableScopes\":[${JSON#,}]"
   if [ -n "$ROLE_ID" ]; then
-    printf '   It exists. It gets the same permissions and the missing subscriptions.\n'
+    printf '   It exists. It gets our permissions and the missing subscriptions.\n'
     az role definition update -o none --role-definition "{\"id\":\"/subscriptions/${PICKED[0]}/providers/Microsoft.Authorization/roleDefinitions/$ROLE_ID\",\"roleName\":\"$ROLE_NAME\",$JSON}"
   else
     ROLE_ID=$(az role definition create --query name -o tsv --role-definition "{\"Name\":\"$ROLE_NAME\",$JSON}")
   fi
 }
-find_role "${PICKED[0]}"
+find_role "${PICKED[0]}" || stop "The roles in subscription ${PICKED[0]} could not be read. $AGAIN"
 if [ -n "$ROLE" ]; then
   save_role || stop "The role could not be changed. You must be Owner or User Access Administrator of every subscription that already uses it. $AGAIN"
 elif save_role; then
@@ -95,7 +108,7 @@ elif save_role; then
 else
   # Its name can exist only once in a directory. It may be there for other subscriptions only.
   for ID in "${IDS[@]}"; do
-    find_role "$ID"
+    find_role "$ID" || continue
     [ -z "$ROLE" ] || break
   done
   [ -n "$ROLE" ] || stop "The role could not be made. You must be Owner or User Access Administrator of each subscription that you chose. If Azure says that the name exists, the role belongs to a subscription that you cannot see: ask its owner. $AGAIN"

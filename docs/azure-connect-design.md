@@ -70,13 +70,13 @@ Costs can still be hidden: in an Enterprise Agreement the administrator must all
 They need the right to register an application (all users have it unless the company switched it off) and the role **Owner** or **User Access Administrator** on the subscriptions.
 
 1. On our page: enter a label. The page shows the commands, with our three values already in them.
-2. Open Azure Cloud Shell (Bash) and paste. The commands list the subscriptions, ask which ones, and then: `az ad app create`, `az ad sp create`, `az ad app federated-credential create`, `az role definition create` (skipped if the role is there), and `az role assignment create` for each subscription. They end by showing two IDs.
+2. Open Azure Cloud Shell (Bash) and paste. The commands list the subscriptions and ask which ones, show the choice and ask for `yes`, and then: `az ad app create`, `az ad sp create`, `az ad app federated-credential create`, `az role definition create` (if the role is there, they only add the missing subscriptions; if its permissions are not ours, they ask for `yes` before they set them back, for all connections that use it), and `az role assignment create` for each subscription. They end by showing two IDs.
 3. Paste the **directory ID** and the **application ID** into our page and click **Test connection**. Azure can need up to 10 minutes. The page says so.
 4. The page says how many subscriptions we can see. The customer compares the number and clicks **Read my subscriptions**.
 
-To add or remove a subscription they add or remove the role assignment. There is nothing to change on our side.
+To add or remove a subscription they add or remove the role assignment. There is nothing to change on our side. If they delete the application of a connection that has worked, they need a new connection: a new application has another ID.
 
-**To remove us:** the page gives the commands. First the role assignments, which ends our access within about 10 minutes, then the application, then the custom role. This works without us. **Disconnect** on our page deletes our record, but only the customer can delete what is in their Azure.
+**To remove us:** the page gives the commands. First the role assignments, which ends our access within about 10 minutes, then the application, then the custom role. A subscription that cannot be read or changed does not stop them: the application is always deleted, which ends our sign-in, and they list what is left. This works without us. **Disconnect** on our page deletes our record, but only the customer can delete what is in their Azure.
 
 ## 3. Threats and answers
 
