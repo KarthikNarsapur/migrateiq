@@ -1,10 +1,10 @@
 """What the move of an estate from another cloud to AWS has in common: the item, the totals, the
-comparison, and the choice of an EBS volume and an RDS class. Pure.
+comparison, and the choice of an EC2 size, an EBS volume and an RDS class. Pure.
 
-A caller makes one `RawItem` for each thing it maps, gives it the AWS price (`volume`, `Rds.price`)
-and the cost of today, and passes all of them to `totals` and `compare`, inside
-`localcontext(CONTEXT)` of core/aws_move.py. It has its own enums of codes, for `rounded` and
-`compare`: its Reason needs every code that is added or returned here as text, and its NoSaving
+A caller makes one `RawItem` for each thing it maps, gives it the AWS price (`price_servers`,
+`volume`, `Rds.price`) and the cost of today, and passes all of them to `totals` and `compare`,
+inside `localcontext(CONTEXT)` of core/aws_move.py. It has its own enums of codes, for `rounded` and
+`compare`: its Reason and Note need every code that is added or returned here as text, its NoSaving
 `nothing_compared`, `no_usd` and `share_too_small`. A server has the kind `servers` or `scale_sets`.
 core/azure_move.py is the example.
 """
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Final
@@ -26,8 +26,26 @@ from migrateiq.core.aws_move import (
     candidates,
     cents,
 )
-from migrateiq.core.service_prices import Deployment, ServicePrices, TieredPrice
-from migrateiq.core.sizing import HOURS_PER_MONTH, Confidence
+from migrateiq.core.inventory import Server
+from migrateiq.core.inventory_checks import Usage
+from migrateiq.core.pricing import (
+    Architecture,
+    InstancePrice,
+    InstanceType,
+    OsFamily,
+    PricingProvider,
+)
+from migrateiq.core.service_prices import Deployment, Payment, Plan, ServicePrices, TieredPrice
+from migrateiq.core.sizing import (
+    HOURS_PER_MONTH,
+    LICENCE_NOT_PRICED_NOTES,
+    OS_UNRECOGNISED_NOTE,
+    Confidence,
+    ServerSizing,
+    SizingOptions,
+    SizingStatus,
+    size_servers,
+)
 
 # One EBS volume. The first four and the largest size are in AWS's price list. How IOPS depend on
 # the size and on the throughput is not (docs/azure-move.md).
@@ -41,6 +59,15 @@ IO2_IOPS_PER_GIB: Final = 1_000
 IOPS_PER_MIBPS: Final = 4
 
 MIN_DATABASE_GIB: Final = 20
+MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
+# SQL Server 2022 Standard uses at most 128 GiB for its data. Its limit of 48 vCPU needs no check:
+# they have more memory than that on any hardware above.
+STANDARD_EDITION_GIB: Final = 128
+
+# The window of the usage figures, and the share of it from which a server counts as always on.
+USAGE_WINDOW: Final = timedelta(days=14)
+WINDOW_HOURS: Final = 14 * 24
+ALWAYS_ON_SHARE: Final = Decimal("0.95")
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +203,83 @@ def volume(
     if iops <= min(IO2_MAX_IOPS, size_gib * IO2_IOPS_PER_GIB) and mibps <= IO2_MAX_MIBPS:
         return "io2", iops, mibps
     return "too_fast"
+
+
+class ArmOnly:
+    """The Graviton types of a price file."""
+
+    def __init__(self, sizes: PricingProvider) -> None:
+        self._sizes = sizes
+        self.source, self.region = sizes.source, sizes.region
+
+    def instance_types(self) -> Sequence[InstanceType]:
+        types = self._sizes.instance_types()
+        return [one for one in types if one.architecture is Architecture.ARM64]
+
+    def instance_price(self, name: str, os_family: OsFamily) -> InstancePrice | None:
+        return self._sizes.instance_price(name, os_family)
+
+    def storage_gb_month(self) -> Decimal:
+        return self._sizes.storage_gb_month()
+
+
+def ran_part_time(
+    created_at: datetime | None, usage: Iterable[Usage | None], collected_at: datetime
+) -> bool:
+    """Of a running server. A new one had no chance to run all the time."""
+    if created_at is not None and collected_at - created_at < USAGE_WINDOW:
+        return False
+    hours = max((one.hours for one in usage if one), default=WINDOW_HOURS)
+    return hours < ALWAYS_ON_SHARE * WINDOW_HOURS
+
+
+def _price_server(raw: RawItem, sizing: ServerSizing, prices: ServicePrices) -> None:
+    if sizing.sized_on_allocated_capacity:
+        raw.notes.add("sized_on_allocated")
+    if "os_licence_not_priced" in sizing.notes:
+        raw.notes.add("os_licence_not_priced")
+    elif LICENCE_NOT_PRICED_NOTES.intersection(sizing.notes):
+        raw.notes.add("database_licence_not_priced")
+    if OS_UNRECOGNISED_NOTE in sizing.notes:
+        raw.notes.add("os_unknown")
+    if sizing.status is not SizingStatus.SIZED or sizing.instance_type is None:
+        no_fit = sizing.status is SizingStatus.NO_FIT
+        raw.reasons.add("too_large" if no_fit else "not_priced")
+        return
+    monthly = sizing.compute_on_demand_monthly
+    server_price(raw, sizing.instance_type, monthly, sizing.os_family, prices)
+
+
+def server_price(
+    raw: RawItem,
+    instance_type: str,
+    monthly: Decimal | None,
+    os_family: OsFamily,
+    prices: ServicePrices,
+) -> None:
+    """Both prices of `raw.count` servers. `monthly` is one of them, on demand."""
+    raw.target = instance_type
+    raw.on_demand = None if monthly is None else monthly * raw.count
+    operation = "RunInstances:0002" if os_family is OsFamily.WINDOWS else "RunInstances"
+    hourly = prices.ec2_savings_plan(instance_type, operation, Plan.COMPUTE, 1, Payment.NO_UPFRONT)
+    if hourly is None:
+        raw.notes.add("no_savings_plan_price")
+    else:
+        raw.savings_plan = hourly * HOURS_PER_MONTH * raw.count
+
+
+def price_servers(
+    x86: Sequence[tuple[RawItem, Server]],
+    arm: Sequence[tuple[RawItem, Server]],
+    prices: ServicePrices,
+    sizes: PricingProvider,
+) -> None:
+    """The size and both prices, or a reason. A server on Arm stays on Graviton."""
+    for wanted, provider, graviton in ((x86, sizes, False), (arm, ArmOnly(sizes), True)):
+        options = SizingOptions(prefer_graviton=graviton)
+        report = size_servers([server for _, server in wanted], provider, options)
+        for (raw, _), sizing in zip(wanted, report.results, strict=True):
+            _price_server(raw, sizing, prices)
 
 
 class Rds:
