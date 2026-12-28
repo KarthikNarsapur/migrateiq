@@ -10,8 +10,8 @@ It takes about ten minutes. `--region <name>` (repeatable) builds only some regi
 cannot be built is named with the reason, its existing file is left alone, and the exit code is 1.
 
 A price that is missing or has two different values is never guessed: it is left out, and one with
-two values is listed in `coverage_gaps`. The files expire after 35 days, like the AWS prices. Never
-edit one by hand.
+two values or a missing size step is listed in `coverage_gaps`. The files expire after 35 days, like
+the AWS prices. Never edit one by hand.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 
 from migrateiq.core.azure_prices import (  # noqa: E402
     FLAT_GROUPS,
+    STEPS,
     TIERED_GROUPS,
     parse_azure_prices,
 )
@@ -64,7 +65,7 @@ NOT_PUBLIC = re.compile(r"(?:att|sgx|usgov|usdod|ussec|usnat)[a-z0-9]*")
 REGION = re.compile(r"[a-z][a-z0-9]{1,31}")
 
 Row = Mapping[str, Any]
-Found = tuple[str, str, int]  # group, key, and the size where a price step starts
+Found = tuple[str, str]  # group and key
 
 _DISKS = {
     "Premium SSD Managed Disks": "P",
@@ -131,13 +132,19 @@ class BuildError(Exception):
     """A region cannot be built. The message names the reason."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None  # an unexpected redirect becomes an HTTPError
+
+
 def fetch(url: str) -> Any:
     # The addresses of further pages name the port.
     if not url.startswith((HOST, "https://prices.azure.com:443/")):
         raise BuildError("the price API named an address outside its own host")
+    opener = urllib.request.build_opener(_NoRedirect)
     for attempt in range(TRIES):
         try:
-            with urllib.request.urlopen(url, timeout=60) as answer:  # noqa: S310  # https, checked above
+            with opener.open(url, timeout=60) as answer:
                 body = answer.read(MAX_BYTES + 1)
             if len(body) > MAX_BYTES:
                 raise BuildError("an answer of the price API is too large")
@@ -168,38 +175,41 @@ def _virtual_machine(row: Row) -> Found | None:
         return None
     if row["unitOfMeasure"] != "1 Hour" or not row["armSkuName"]:
         return None
-    group = "vm_windows" if "Windows" in product else "vm_linux"
-    return group, row["armSkuName"], 0
+    if row["meterName"].endswith("Expired"):  # an offer that has ended
+        return None
+    # Some products end in "Win".
+    group = "vm_windows" if "Win" in product else "vm_linux"
+    return group, row["armSkuName"]
 
 
 def _storage(row: Row) -> Found | None:
     product, name, meter = row["productName"], row["skuName"], row["meterName"]
     if product in _DISKS and (disk := _DISK.fullmatch(name)) and disk[1][0] == _DISKS[product]:
         ours = meter == f"{name} Disk" and row["unitOfMeasure"] == "1/Month"
-        return ("disk", name, 0) if ours else None
+        return ("disk", name) if ours else None
     if product in _BLOBS and _BLOB.fullmatch(name):
         ours = meter == f"{name} Data Stored" and row["unitOfMeasure"] == "1 GB/Month"
-        return (_BLOBS[product], name, int(row["tierMinimumUnits"])) if ours else None
+        return (_BLOBS[product], name) if ours else None
     return None
 
 
 def _flexible(row: Row) -> Found | None:
-    """PostgreSQL and MySQL. The price of a size is that of its vCores, apart from burstable ones."""
+    """PostgreSQL and MySQL. The price of a size is that of its vCores, but for burstable ones."""
     group, start = _FLEXIBLE[row["serviceName"]]
     product, name, unit = row["productName"], row["skuName"], row["unitOfMeasure"]
     if not product.startswith(start):
         return None
     if product.endswith("Storage") and name == "Storage":
         ours = row["meterName"] == "Storage Data Stored" and unit == "1 GB/Month"
-        return ("storage", group, 0) if ours else None
+        return ("storage", group) if ours else None
     if unit != "1 Hour":
         return None
     if product.endswith("Burstable BS Series Compute"):
         size = _BURSTABLE.fullmatch(row["meterName"])
-        return (group, size[1], 0) if size else None
+        return (group, size[1]) if size else None
     series = _SERIES.fullmatch(product)
     # Some series have the price of one vCore under two names.
-    return (group, series[1], 0) if series and name in ("vCore", "1 vCore") else None
+    return (group, series[1]) if series and name in ("vCore", "1 vCore") else None
 
 
 def _sql(row: Row) -> Found | None:
@@ -207,14 +217,14 @@ def _sql(row: Row) -> Found | None:
     unit = row["unitOfMeasure"]
     if unit == "1 Hour" and name in ("vCore", "1 vCore") and meter == "vCore":
         if product in _SQL_COMPUTE:
-            return "sql", _SQL_COMPUTE[product], 0
+            return "sql", _SQL_COMPUTE[product]
         if product in _SQL_LICENCE:
-            return "sql_licence", _SQL_LICENCE[product], 0
+            return "sql_licence", _SQL_LICENCE[product]
     if unit == "1 GB/Month" and product in _SQL_STORAGE and meter == f"{name} Data Stored":
         plain = name in ("General Purpose", "Business Critical")
-        return ("storage", _SQL_STORAGE[product], 0) if plain else None
+        return ("storage", _SQL_STORAGE[product]) if plain else None
     if unit == "1/Day" and name in _SQL_DTU.get(product, {}):
-        return "sql_dtu", _SQL_DTU[product][name], 0
+        return "sql_dtu", _SQL_DTU[product][name]
     return None
 
 
@@ -235,26 +245,27 @@ def _text(price: Decimal) -> str:
 
 def build_document(region: str, found: Iterable[Row], generated_at: str) -> dict[str, Any]:
     """The sealed file of a region from the rows of the API. Pure."""
-    values: dict[Found, set[Decimal]] = defaultdict(set)
+    # By the size where a price step starts.
+    values: dict[Found, dict[Any, set[Decimal]]] = defaultdict(lambda: defaultdict(set))
     for row in found:
         if row["type"] != "Consumption" or row["currencyCode"] != "USD":
             continue
         where = _READERS[row["serviceName"]](row)
         price = Decimal(row["retailPrice"])
         if where is not None and price > 0:
-            group, key, start = where
-            values[group, key.lower(), start].add(price)
-    unclear = sorted({(group, key) for (group, key, _), prices in values.items() if len(prices) > 1})
+            group, key = where
+            values[group, key.lower()][row["tierMinimumUnits"]].add(price)
+    gaps: list[dict[str, str]] = []
     prices: dict[str, dict[str, Any]] = {name: {} for name in (*FLAT_GROUPS, *TIERED_GROUPS)}
-    for (group, key, start), [price, *_] in sorted(
-        (where, sorted(one)) for where, one in values.items()
-    ):
-        if (group, key) in unclear:
-            continue
-        if group in TIERED_GROUPS:
-            prices[group].setdefault(key, []).append([start, _text(price)])
+    for (group, key), steps in sorted(values.items()):
+        tiered = group in TIERED_GROUPS
+        if any(len(one) > 1 for one in steps.values()):
+            gaps.append({"item": f"{group} {key}", "reason": "several prices"})
+        elif tuple(sorted(steps)) not in (STEPS if tiered else ((0,),)):
+            gaps.append({"item": f"{group} {key}", "reason": "unexpected price steps"})
         else:
-            prices[group][key] = _text(price)
+            table = [[int(start), _text(price)] for start, (price,) in sorted(steps.items())]
+            prices[group][key] = table if tiered else table[0][1]
     if not prices["vm_linux"] or not prices["disk"]:
         raise BuildError("there are no prices for servers or for disks")
     document = seal(
@@ -263,9 +274,7 @@ def build_document(region: str, found: Iterable[Row], generated_at: str) -> dict
             "source": AZURE_RETAIL_SOURCE,
             "generated_at": generated_at,
             "price_list_version": API_VERSION,
-            "coverage_gaps": [
-                {"item": f"{group} {key}", "reason": "several prices"} for group, key in unclear
-            ],
+            "coverage_gaps": gaps,
             "region": region,
             "currency": "USD",
             "prices": prices,
@@ -281,7 +290,11 @@ def build_document(region: str, found: Iterable[Row], generated_at: str) -> dict
 def licences() -> list[Row]:
     """One price for all public regions. The API gives it no region, only a place."""
     names = " or ".join(f"productName eq '{name}'" for name in _SQL_LICENCE)
-    return [row for row in rows(f"priceType eq 'Consumption' and ({names})") if row["location"] == "Global"]
+    return [
+        row
+        for row in rows(f"priceType eq 'Consumption' and ({names})")
+        if row["location"] == "Global"
+    ]
 
 
 def regions() -> list[str]:

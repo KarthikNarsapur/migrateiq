@@ -48,13 +48,15 @@ FLAT_GROUPS: Final = (
     "storage",
 )
 TIERED_GROUPS: Final = ("blob", "lake")
+# Where the prices of a tiered group change, in GB: never, or at 50 TB and at 500 TB. Any other
+# table has a step missing, or Microsoft has changed them.
+STEPS: Final = ((0,), (0, 51_200, 512_000))
 BODY_KEYS: Final = {"region", "currency", "prices"}
 
 _REGION = re.compile(r"[a-z][a-z0-9]{1,31}", re.ASCII)
 _KEY = re.compile(r"[a-z0-9][a-z0-9 _\-]{0,79}", re.ASCII)
 _PRICE = re.compile(r"[0-9]{1,7}(?:\.[0-9]{1,9})?", re.ASCII)
 _MAX_KEYS = 10_000
-_MAX_STEPS = 10
 
 
 class AzurePrices(VerifiedSnapshot):
@@ -100,15 +102,14 @@ def _price(value: object) -> Decimal:
 
 
 def _steps(value: object) -> tuple[tuple[Decimal, Decimal], ...]:
-    if not isinstance(value, list) or not 1 <= len(value) <= _MAX_STEPS:
+    if not isinstance(value, list):
         raise SnapshotRefusedError("Azure price is not usable")
     steps = []
     for start, price in value:
         if type(start) is not int:
             raise SnapshotRefusedError("Azure price is not usable")
         steps.append((Decimal(start), _price(price)))
-    starts = [start for start, _ in steps]
-    if starts[0] != 0 or any(b <= a for a, b in zip(starts, starts[1:], strict=False)):
+    if tuple(start for start, _ in steps) not in STEPS:
         raise SnapshotRefusedError("Azure price is not usable")
     return tuple(steps)
 
