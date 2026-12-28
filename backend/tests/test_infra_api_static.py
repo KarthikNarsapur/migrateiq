@@ -566,11 +566,16 @@ def test_environment_names_match_what_settings_reads() -> None:
     module_names = _module_env_names()
     settings_names = _settings_env_names()
     assert settings_names >= BASE_ENV_NAMES
+    # Optional, and not set until the module has the queues of connected Azure directories.
+    pending = {"AZURE_READS_QUEUE_URL", "AZURE_TESTS_QUEUE_URL"}
+    assert settings_names >= pending
+    settings_names -= pending - module_names
     # Everything the backend reads is set by the module (queue names only on queue functions).
     assert settings_names <= module_names
     if "QUEUE_URL" in settings_names:  # T1-3 merged: the two sets must be identical
         assert module_names == settings_names
-    assert module_names == BASE_ENV_NAMES | QUEUE_ENV_NAMES | {"READS_QUEUE_URL", "TESTS_QUEUE_URL"}
+    account_queues = {"READS_QUEUE_URL", "TESTS_QUEUE_URL"}
+    assert module_names - pending == BASE_ENV_NAMES | QUEUE_ENV_NAMES | account_queues
 
 
 def test_queue_environment_goes_to_the_queue_functions() -> None:

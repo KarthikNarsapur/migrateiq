@@ -20,6 +20,8 @@ export class ApiError extends Error {
     readonly retryAfterSeconds: number | null = null,
     /** A 429 of the backend: what the customer may do in an hour or a day is used up. API Gateway's own 429 is not that. */
     readonly limitReached = false,
+    /** The backend's own word for the error. Only compared with known ones, never shown. */
+    readonly code: string | null = null,
   ) {
     super(`API request failed with status ${status}`);
     this.name = "ApiError";
@@ -57,8 +59,9 @@ function correlationIdFrom(body: unknown, header: string | null): string | null 
   return null;
 }
 
-function isLimit(status: number, body: unknown): boolean {
-  return status === 429 && isRecord(body) && isRecord(body.error) && body.error.code === "limit_reached";
+function codeFrom(body: unknown): string | null {
+  const code = isRecord(body) && isRecord(body.error) ? body.error.code : null;
+  return typeof code === "string" && /^[a-z_]{1,64}$/.test(code) ? code : null;
 }
 
 function retryAfter(header: string | null): number | null {
@@ -144,11 +147,13 @@ export async function apiRequest(
     throw new SessionExpiredError();
   }
   if (!response.ok) {
+    const code = codeFrom(body);
     throw new ApiError(
       response.status,
       correlationIdFrom(body, response.headers.get("X-Correlation-Id")),
       retryAfter(response.headers.get("Retry-After")),
-      isLimit(response.status, body),
+      response.status === 429 && code === "limit_reached",
+      code,
     );
   }
   return { status: response.status, body };

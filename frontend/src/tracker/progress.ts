@@ -14,6 +14,8 @@ export const STATUS_TEXT: Record<AssessmentState["status"], string> = {
   EXPIRED: "The assessment expired before it finished. Upload the file again to retry.",
 };
 
+const READING_AZURE = "Reading your Azure subscriptions. This can take up to 15 minutes.";
+
 /** Why a connected account was not read, and what to do next. */
 /** The reading may have got as far as the calls that cost money. */
 const CHARGED = "AWS may charge you again for a new reading.";
@@ -39,13 +41,36 @@ const READING_FAILURES: ReadonlyMap<string, string> = new Map([
   ["connection_gone", "The connection was removed before the account was read. Connect the account again to read it."],
 ]);
 
-/** How it ended. For a connected account there is no file to upload again. */
-export function endText(state: AssessmentState, connected: boolean): string {
+/** The same for connected Azure subscriptions. */
+const AZURE_READING_FAILURES: ReadonlyMap<string, string> = new Map([
+  [
+    "azure_refused",
+    "Azure did not let MigrateIQ in. Check that the application still exists and was made with the commands of this connection, test the connection, then read the subscriptions again. If the application was deleted, add a new connection.",
+  ],
+  [
+    "no_subscriptions",
+    "MigrateIQ could sign in but saw no subscription. Run the setup commands again and choose your subscriptions, test the connection, then read them again.",
+  ],
+  ["try_again", "The reading did not finish. Read the subscriptions again in an hour: Azure limits how often costs can be asked for."],
+  [
+    "account_too_large",
+    "These subscriptions are too large to be read this way. Connect fewer of them, or run our script in Azure instead and upload the file it writes.",
+  ],
+  [
+    "account_not_read",
+    "Your subscriptions could not be read. Read them again, or run our script in Azure instead and upload the file it writes.",
+  ],
+  ["connection_gone", "The connection was removed before the subscriptions were read. Connect Azure again to read them."],
+]);
+
+/** How it ended. For a connected account or connected subscriptions there is no file to upload again. */
+export function endText(state: AssessmentState, connected: boolean, azure = false): string {
   const code = state.status === "FAILED" ? state.code : undefined;
-  const known = code === undefined ? undefined : READING_FAILURES.get(code);
+  const known = code === undefined ? undefined : (azure ? AZURE_READING_FAILURES : READING_FAILURES).get(code);
   if (known !== undefined) return known;
   const text = STATUS_TEXT[state.status];
   if (!connected && code === undefined) return text;
+  if (azure) return text.replace("Upload the file again", "Read the subscriptions again");
   const own = text.replace("Upload the file again", "Read the account again");
   return own === text ? text : `${own} ${CHARGED}`;
 }
@@ -65,6 +90,7 @@ export function stageOf({ phase, state }: TrackedAssessment): number {
 /** What a running assessment is doing. */
 export function runningText(assessment: TrackedAssessment): string {
   if (assessment.phase === "uploading") return "Uploading the file…";
+  if (assessment.state?.status === "READING" && assessment.option === "azure-to-aws") return READING_AZURE;
   return STATUS_TEXT[assessment.state?.status ?? "PENDING"];
 }
 

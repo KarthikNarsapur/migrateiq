@@ -38,6 +38,41 @@ export const BAD_ROLE_ARNS = [
   `arn:aws:iam::111122223333:role/migrateiq-account-reader-${"a".repeat(40)}`,
 ];
 
+/** An invented account and address. Setting them turns the page for connecting Azure on. */
+export const AZURE_READER = {
+  issuer: "https://0a1b2c3d-1111-4222-8333-444455556666.tokens.sts.global.api.aws",
+  roleArn: "arn:aws:iam::111122223333:role/migrateiq-azure-reader-dev",
+} as const;
+
+/** Values that must never get into the commands that a customer runs as Owner. */
+export const BAD_ISSUERS = [
+  "",
+  "http://issuer.example.com",
+  "https://issuer",
+  "https://issuer.example.com/",
+  "https://issuer.example.com/path",
+  "https://issuer.example.com:8443",
+  "https://user@issuer.example.com",
+  "https://Issuer.example.com",
+  "https://issuer.example.com\n",
+  " https://issuer.example.com",
+  "https://issuer.example.com'",
+  "https://issuer.example.com';id;'",
+  "https://$(id).example.com",
+  "https://`id`.example.com",
+  "https://issuer.example.com?x=$HOME",
+  `https://${"a".repeat(250)}.com`,
+];
+export const BAD_AZURE_ROLE_ARNS = [
+  // One name is 2 characters shorter, so the one that is too long needs more.
+  ...BAD_ROLE_ARNS.map((arn) => arn.replaceAll("account-reader", "azure-reader").replace(/a{40}$/, "a".repeat(42))),
+  READER_ROLE_ARN,
+  `${AZURE_READER.roleArn}'`,
+  `${AZURE_READER.roleArn}$(id)`,
+  `${AZURE_READER.roleArn}';id;'`,
+  `${AZURE_READER.roleArn}\nid`,
+];
+
 export function testConfig(): AppConfig {
   return loadConfig(VALID_ENV);
 }

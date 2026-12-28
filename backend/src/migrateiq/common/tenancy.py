@@ -215,6 +215,7 @@ class TenantRepository:
         expected: str,
         new: str,
         attributes: Mapping[str, Any] | None = None,
+        unchanged: Mapping[str, Any] | None = None,
     ) -> bool:
         """Move an item from one status to another, only if it is still in `expected`.
 
@@ -223,14 +224,20 @@ class TenantRepository:
         got there first). It never creates an item. The partition key comes from the tenant
         context. Attribute names must be lower snake case and cannot be a key or the status
         attribute; names and values only ever reach DynamoDB as expression placeholders.
+
+        `unchanged` names attributes that must still hold these values too, or nothing is written
+        and the answer is False. None also matches an attribute that is not there. Only with it
+        may `expected` and `new` be the same status.
         """
         self._validate_sk(sk)
         self._validate_status(expected)
         self._validate_status(new)
-        if expected == new:
+        if expected == new and not unchanged:
             raise ValidationError("transition_to_same_status")
         changes: Mapping[str, Any] = {} if attributes is None else attributes
         self._validate_transition_attributes(changes)
+        same: Mapping[str, Any] = {} if unchanged is None else unchanged
+        self._validate_transition_attributes(same)
 
         item_key = {PK_ATTRIBUTE: self._pk, SK_ATTRIBUTE: sk}
         names = {"#pk": PK_ATTRIBUTE, "#status": STATUS_ATTRIBUTE}
@@ -240,11 +247,19 @@ class TenantRepository:
             names[f"#a{index}"] = name
             values[f":v{index}"] = value
             assignments.append(f"#a{index} = :v{index}")
+        conditions = ["attribute_exists(#pk)", "#status = :expected"]
+        for index, (name, value) in enumerate(same.items()):
+            names[f"#c{index}"] = name
+            values[f":c{index}"] = value
+            equal = f"#c{index} = :c{index}"
+            conditions.append(
+                f"(attribute_not_exists(#c{index}) OR {equal})" if value is None else equal
+            )
         try:
             response = self._table.update_item(
                 Key=item_key,
                 UpdateExpression="SET " + ", ".join(assignments),
-                ConditionExpression="attribute_exists(#pk) AND #status = :expected",
+                ConditionExpression=" AND ".join(conditions),
                 ExpressionAttributeNames=names,
                 ExpressionAttributeValues=values,
                 ReturnValues="ALL_NEW",
