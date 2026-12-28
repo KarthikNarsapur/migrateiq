@@ -73,6 +73,7 @@ REASON = {
     "zone_copies": (
         "The disk keeps copies in several zones. An EBS volume keeps its copies in one zone."
     ),
+    "no_azure_price": "We have no Azure list price that fits it.",
 }
 OTHER_REASON = "It is not compared, for a reason that this report cannot name."
 
@@ -159,6 +160,10 @@ NO_SAVING = {
     "share_too_small": (
         "Less than 80 percent of the cost that we analysed can be compared. The sum of a few items "
         "would look like the saving of the whole move."
+    ),
+    "too_few_azure_prices": (
+        "Fewer than 80 percent of the items that cost money have an Azure list price that fits. "
+        "The sum of a few items would look like the saving of the whole move."
     ),
 }
 OTHER_NO_SAVING = "This report cannot name the reason."
