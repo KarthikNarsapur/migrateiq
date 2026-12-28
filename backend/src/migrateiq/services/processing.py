@@ -117,6 +117,7 @@ from migrateiq.services.models import (
 )
 from migrateiq.services.pricing_source import (
     available_regions,
+    get_azure_prices,
     get_service_prices,
     service_price_regions,
 )
@@ -622,7 +623,13 @@ def _azure_estate(
     if isinstance(parsed, AzureInventoryError):
         return parsed
     document = azure_document(
-        assessment_id, parsed, target_region, get_service_prices, load_sizes, logger
+        assessment_id,
+        parsed,
+        target_region,
+        get_service_prices,
+        load_sizes,
+        get_azure_prices,
+        logger,
     )
     deadline.check()
     payload = _encode(document)

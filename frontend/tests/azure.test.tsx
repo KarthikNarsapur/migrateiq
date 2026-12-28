@@ -108,6 +108,25 @@ const completed = (value: unknown, reports = false): Json => ({
   azure: value,
 });
 
+/** The file has no cost, so the Azure side is list prices. `over` is for the move. */
+const estimated = (over: Json = {}, estate: Json = {}): Json => ({
+  month: null,
+  cost: [],
+  subscriptions: [subscription({ cost_status: "denied" })],
+  move: move({
+    azure_prices_as_of: "2026-12-28",
+    totals: [{ ...TOTAL, currency: "USD", total: "108.00", compared: "95.00", not_compared: "13.00", not_analysed: "0.00", compared_share: "0.87" }],
+    items: [
+      item({ currency: "USD", today: "95.00" }),
+      item({ id: "s1/web/web-2", currency: null, today: null, today_usd: null, reasons: ["no_azure_price"], notes: [] }),
+    ],
+    items_count: 2,
+    not_analysed: [],
+    ...over,
+  }),
+  ...estate,
+});
+
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 function mount(element: React.ReactNode): HTMLElement {
@@ -160,6 +179,13 @@ describe("the completed body", () => {
     expect(parseAzureEstate(azure({ move: move({ items: [bare] }) }))).not.toBeNull();
   });
 
+  it("has the date of the Azure list prices only when the file has no cost", () => {
+    expect(parseAzureEstate(azure())?.move?.azurePricesAsOf).toBeNull();
+    expect(parseAzureEstate(azure({ move: move({ azure_prices_as_of: null }) }))?.move?.azurePricesAsOf).toBeNull();
+    expect(parseAzureEstate(azure(estimated()))?.move?.azurePricesAsOf).toBe("2026-12-28");
+    expect(parseAzureEstate(azure(estimated({ totals: [] })))).not.toBeNull();
+  });
+
   const without = (from: Json, key: string): Json => Object.fromEntries(Object.entries(from).filter(([name]) => name !== key));
   it.each<[string, unknown]>([
     ["nothing", undefined],
@@ -187,6 +213,14 @@ describe("the completed body", () => {
     ["over 500 items", azure({ move: move({ items: Array.from({ length: 501 }, () => item()), items_count: 501 }) })],
     ["more items than it counts", azure({ move: move({ items_count: 0 }) })],
     ["an amount without a currency", azure({ move: move({ items: [item({ currency: null })] }) })],
+    ["Azure list prices of no date", azure(estimated({ azure_prices_as_of: "soon" }))],
+    ["an estimate beside a cost", azure({ ...estimated(), month: "2026-11", cost: azure().cost })],
+    ["an estimate with a month", azure({ ...estimated(), month: "2026-11" })],
+    ["an estimate with a cost and no month", azure({ ...estimated(), cost: azure().cost })],
+    ["an estimate with a cost that is not analysed", azure(estimated({ not_analysed: move().not_analysed }))],
+    ["an estimate with a total that is not analysed", azure(estimated({ totals: [{ ...TOTAL, currency: "USD" }] }))],
+    ["an estimate with a total in INR", azure(estimated({ totals: [{ ...TOTAL, not_analysed: "0.00" }] }))],
+    ["an estimate with an item in INR", azure(estimated({ items: [item()], items_count: 1 }))],
   ])("is refused with %s", (_label, value) => {
     expect(() => parseState(completed(value))).toThrow(UnexpectedResponseError);
   });
@@ -252,13 +286,62 @@ describe("the results", () => {
     expect(view.textContent).not.toContain("0.00 a month");
   });
 
-  it.each(["nothing_compared", "no_usd", "share_too_small", NEW_CODE])("state no saving and say why: %s", (code) => {
+  it.each(["nothing_compared", "no_usd", "share_too_small", "too_few_azure_prices", NEW_CODE])("state no saving and say why: %s", (code) => {
     const none = { saving_on_demand: null, saving_savings_plan: null, no_saving: code };
     const view = results({ move: move({ comparison: { ...COMPARISON, ...none } }) });
     expect(section(view, "comparison-heading")).toContain(`We state no saving. ${words.NO_SAVING[code] ?? "There is another reason"}`);
     expect(tiles(view)).toEqual([]);
     expect(section(view, "comparison-heading")).not.toMatch(/USD [0-9]/);
     expect(view.textContent).not.toContain(NEW_CODE);
+  });
+
+  const FORBIDDEN = /last month|today's cost|cost today|your cost|you pay today|the cost of|no cost of|cost to split|\bbill\b/i;
+
+  it("say that the Azure side is an estimate, before any figure", () => {
+    const view = results(estimated());
+    expect(section(view, "today-heading")).toContain("Your cost on Azure is not known.");
+    const comparison = section(view, "comparison-heading");
+    const notice =
+      "This is an estimate. The file has no cost, so the Azure side is Microsoft's public list prices of 28 December 2026, for a full month of 730 hours. It is not what you pay. Discounts, reservations, savings plans, disk operations, storage requests, backups and network traffic are not in it. For a real comparison, run the script with a role that can read costs.";
+    expect(comparison).toContain(notice);
+    expect((view.textContent ?? "").search(/USD [0-9]/)).toBeGreaterThan((view.textContent ?? "").indexOf(notice));
+    expect(tiles(view)[0]?.[2]).toBe("Compares 87% of the sum of the Azure list prices that we found");
+    expect(comparison).toContain("This counts only the 1 item that has an Azure list price and an AWS price that fits it.");
+    expect(comparison).toContain("On Azure a month, at list pricesUSD 95.00");
+    expect(rows(view, "How the Azure list prices are split")).toEqual([["USD", "USD 95.00", "USD 13.00", "USD 108.00"]]);
+    const label = `table[aria-label="${ITEMS}"] thead th:nth-child(2)`;
+    expect(view.querySelector(label)?.textContent).toBe("Azure list price, a month");
+    expect(rows(view, ITEMS).map((row) => row[1])).toEqual(["USD 95.00", "Not priced"]);
+    expect(rows(view, ITEMS)[1]?.[4]).toContain("Not comparedWe have no Azure list price that fits it.");
+  });
+
+  it.each<[string, Json]>([
+    ["a saving", {}],
+    ["no share", { totals: [{ ...TOTAL, currency: "USD", not_analysed: "0.00", compared_share: null }] }],
+    ["no Azure price at all", { totals: [] }],
+    ["no saving", { comparison: { ...COMPARISON, saving_on_demand: null, saving_savings_plan: null, no_saving: "too_few_azure_prices" } }],
+    ["every note", { items: Object.keys(words.NOTE).filter((note) => !note.startsWith("today_has_")).map((note) => item({ currency: "USD", notes: [note] })), items_count: 50 }],
+  ])("never call list prices a cost of the customer: %s", (_label, over) => {
+    const view = results(estimated(over));
+    expect(section(view, "comparison-heading")).toContain("This is an estimate.");
+    for (const heading of ["comparison-heading", "outside-heading", "items-heading", "subscriptions-heading", "rest-heading"]) {
+      expect(section(view, heading), heading).not.toMatch(FORBIDDEN);
+    }
+  });
+
+  it("keep the words for a real bill", () => {
+    const view = results();
+    expect(view.textContent).not.toMatch(/estimate|Azure list price/i);
+    expect(section(view, "comparison-heading")).toContain("This counts only the 1 item that has a known cost today and an AWS price that fits it.");
+    expect(section(view, "comparison-heading")).toContain("On Azure, last monthUSD 95.00");
+    expect(section(view, "outside-heading")).toContain(
+      "This total adds up the cost of each resource. It can differ a little from the total above, which adds up the cost of each service. Each amount is rounded to cents, so a sum can differ by a few cents.",
+    );
+    expect(section(view, "outside-heading")).toContain(
+      "One item can have several reasons and is then in several rows. The list of items below has the cost of each.",
+    );
+    expect(view.querySelector(`table[aria-label="${ITEMS}"] thead`)?.textContent).toContain("Azure, last month");
+    expect(section(results({ month: null, cost: [], move: move({ totals: [] }) }), "outside-heading")).toContain("There is no cost to split.");
   });
 
   it("keep the currencies apart and give every amount its own", () => {
@@ -567,6 +650,9 @@ describe("the page", () => {
       "Step 4: Download the result at once",
       "Step 5: Upload it here",
     ]);
+    expect(view.querySelector(".aws-steps")?.textContent).toContain(
+      "Without costs, the comparison is an estimate from Microsoft's public list prices.",
+    );
     const link = view.querySelector("a[download]");
     expect(link?.getAttribute("download")).toBe("migrateiq_collect_azure.py");
     expect(link?.getAttribute("href")).toMatch(/^\/assets\/migrateiq_collect_azure\.py\?v=[0-9a-f]{16}$/);

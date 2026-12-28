@@ -32,11 +32,12 @@ from migrateiq.common.tenancy import (
     VIOLATION_EVENT,
     TenantRepository,
 )
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_RETAIL_SOURCE
 from migrateiq.core.tco import suppress_unavailable_savings_plan
 from migrateiq.services.aws_advice import OLDER_RESULT, no_advice
 from migrateiq.services.models import (
     ADVICE_SOURCE,
+    ESTIMATE_SOURCE,
     KIND_AZURE_ESTATE,
     KIND_SERVERS,
     MAX_RESULT_BYTES,
@@ -97,6 +98,10 @@ def _azure_estate(document: dict[str, Any]) -> dict[str, Any]:
         raise ServiceUnavailableError("result_not_customer_presentable")
     if not isinstance(move, dict) or not isinstance(move.get("items"), list):
         raise InternalError("result_corrupt")
+    # One stored before this field existed has none, and is not an estimate.
+    move = {"azure_prices_as_of": None} | move
+    if move["azure_prices_as_of"] and document.get(ESTIMATE_SOURCE) != AZURE_RETAIL_SOURCE:
+        raise ServiceUnavailableError("result_not_customer_presentable")
     return estate | {"move": move | {"items": move["items"][:MAX_ITEMS_SHOWN]}}
 
 

@@ -4,7 +4,7 @@
  */
 
 import type { AppConfig } from "../config";
-import type { AzureCount, AzureEstate, AzureItem, AzureMove, AzureSubscription } from "../api/azureEstate";
+import type { AzureCount, AzureEstate, AzureItem, AzureMove, AzureSubscription, AzureTotal } from "../api/azureEstate";
 import { regionText } from "../regions";
 import { day, FilteredTable, Sentences, StackTable, Tile, TileNote, usd, Warning } from "./AwsParts";
 import { CostTable, MONTH, TIME } from "./AwsResultsView";
@@ -98,6 +98,29 @@ function Today({ estate: { cost, month, subscriptions } }: { readonly estate: Az
   );
 }
 
+/** What the Azure side is when the file has no cost. It comes before any figure. */
+function Estimate({ asOf }: { readonly asOf: string }) {
+  return (
+    <Notice>
+      <p>
+        <strong>This is an estimate.</strong> The file has no cost, so the Azure side is Microsoft's public list prices of{" "}
+        {day(asOf)}, for a full month of 730 hours. It is not what you pay. Discounts, reservations, savings plans, disk
+        operations, storage requests, backups and network traffic are not in it. For a real comparison, run the script with a
+        role that can read costs.
+      </p>
+    </Notice>
+  );
+}
+
+/** What `share` is a part of. An item without a list price is not in it. */
+function shareNote({ currency, compared, comparedShare }: AzureTotal, isEstimate: boolean): string {
+  if (comparedShare === null) {
+    return isEstimate ? "There was no Azure list price of an item to compare" : `In ${currency}, there was no cost of an item to compare`;
+  }
+  const share = sharePercent(comparedShare, compared);
+  return isEstimate ? `Compares ${share} of the sum of the Azure list prices that we found` : `Compares ${share} of the cost of all items in ${currency}`;
+}
+
 /** One saving, with what limits it beside it. */
 function SavingTile({ title, saving, move }: { readonly title: string; readonly saving: string; readonly move: AzureMove }) {
   const { lowConfidenceUsd, todayUsd } = move.comparison;
@@ -109,12 +132,8 @@ function SavingTile({ title, saving, move }: { readonly title: string; readonly 
       value={`${money(more ? saving.slice(1) : saving, "USD")} a month`}
       main={!more && !none}
     >
-      {move.totals.map(({ currency, compared, comparedShare }) => (
-        <TileNote key={currency}>
-          {comparedShare === null
-            ? `In ${currency}, there was no cost of an item to compare`
-            : `Compares ${sharePercent(comparedShare, compared)} of the cost of all items in ${currency}`}
-        </TileNote>
+      {move.totals.map((total) => (
+        <TileNote key={total.currency}>{shareNote(total, move.azurePricesAsOf !== null)}</TileNote>
       ))}
       <TileNote>
         {lowConfidenceUsd !== null && isAboveZero(lowConfidenceUsd) ? (
@@ -132,8 +151,10 @@ function SavingTile({ title, saving, move }: { readonly title: string; readonly 
 
 function Comparison({ move }: { readonly move: AzureMove }) {
   const { items, todayUsd, awsOnDemand, awsSavingsPlan, savingOnDemand, savingSavingsPlan, noSaving } = move.comparison;
+  const isEstimate = move.azurePricesAsOf !== null;
   return (
     <>
+      {move.azurePricesAsOf !== null && <Estimate asOf={move.azurePricesAsOf} />}
       {savingOnDemand === null ? (
         <Notice>
           <p>
@@ -154,12 +175,13 @@ function Comparison({ move }: { readonly move: AzureMove }) {
           </dl>
           <Panel title="The two sides">
             <p>
-              This counts only the {things(items)} that {items === 1 ? "has" : "have"} a known cost today and an AWS price that fits it.
+              This counts only the {things(items)} that {items === 1 ? "has" : "have"}{" "}
+              {isEstimate ? "an Azure list price" : "a known cost today"} and an AWS price that fits it.
             </p>
             <table className="key-values">
               <tbody>
                 <tr>
-                  <th scope="row">On Azure, last month</th>
+                  <th scope="row">{isEstimate ? "On Azure a month, at list prices" : "On Azure, last month"}</th>
                   <td>{usd(todayUsd, "Not known")}</td>
                 </tr>
                 <tr>
@@ -185,34 +207,39 @@ function Comparison({ move }: { readonly move: AzureMove }) {
 
 function NotCompared({ move }: { readonly move: AzureMove }) {
   const { totals, notCompared, notAnalysed } = move;
+  const isEstimate = move.azurePricesAsOf !== null;
+  const split = isEstimate ? "How the Azure list prices are split" : "How your cost is split";
   return (
     <section className="results" aria-labelledby="outside-heading">
       <h2 id="outside-heading">What is not in the comparison</h2>
-      <Panel title="How your cost is split" wide>
+      <Panel title={split} wide>
         {totals.length === 0 ? (
-          <p>There is no cost to split.</p>
+          <p>{isEstimate ? "There is no Azure list price to split." : "There is no cost to split."}</p>
         ) : (
           <>
             <StackTable
-              label="How your cost is split"
+              label={split}
               columns={[
                 { title: "Currency" },
                 { title: "Compared", num: true },
                 { title: "Not compared", num: true },
-                { title: "Not analysed", num: true },
+                // An estimate has nothing of this. A zero would look like a cost of zero.
+                ...(isEstimate ? [] : [{ title: "Not analysed", num: true }]),
                 { title: "Total", num: true },
               ]}
               rows={totals.map(({ currency, compared, notCompared: left, notAnalysed: rest, total }) => [
                 currency,
                 money(compared, currency),
                 money(left, currency),
-                money(rest, currency),
+                ...(isEstimate ? [] : [money(rest, currency)]),
                 <strong key="total">{money(total, currency)}</strong>,
               ])}
             />
             <p className="muted">
-              This total adds up the cost of each resource. It can differ a little from the total above, which adds up the
-              cost of each service. Each amount is rounded to cents, so a sum can differ by a few cents.
+              {isEstimate
+                ? "This total adds up the Azure list prices that we found. An item without one is not in it."
+                : "This total adds up the cost of each resource. It can differ a little from the total above, which adds up the cost of each service."}{" "}
+              Each amount is rounded to cents, so a sum can differ by a few cents.
             </p>
           </>
         )}
@@ -222,7 +249,10 @@ function NotCompared({ move }: { readonly move: AzureMove }) {
           <p>Every item is compared.</p>
         ) : (
           <>
-            <p>One item can have several reasons and is then in several rows. The list of items below has the cost of each.</p>
+            <p>
+              One item can have several reasons and is then in several rows. The list of items below{" "}
+              {isEstimate ? "shows each of them" : "has the cost of each"}.
+            </p>
             <StackTable
               label="Not compared, and why"
               columns={[{ title: "Items" }, { title: "Why" }]}
@@ -250,9 +280,9 @@ function NotCompared({ move }: { readonly move: AzureMove }) {
   );
 }
 
-const COLUMNS = [
+const columns = (isEstimate: boolean) => [
   { title: "Azure resource" },
-  { title: "Azure, last month", num: true },
+  { title: isEstimate ? "Azure list price, a month" : "Azure, last month", num: true },
   { title: "On AWS" },
   { title: "AWS, a month", num: true },
   { title: "Compared, and what to know", wide: true },
@@ -265,7 +295,7 @@ function place(id: string, subscriptions: ReadonlyMap<string, string>): readonly
   return subscription === undefined || rest.length === 0 ? [id, null] : [rest.join("/"), `${subscription}, ${group}`];
 }
 
-function itemRow(one: AzureItem, subscriptions: ReadonlyMap<string, string>) {
+function itemRow(one: AzureItem, subscriptions: ReadonlyMap<string, string>, isEstimate: boolean) {
   const [name, where] = place(one.id, subscriptions);
   const more = one.resourcesCount - one.resources.length;
   const isStorage = one.kind === "storage_accounts" && one.awsOnDemand !== null;
@@ -293,7 +323,7 @@ function itemRow(one: AzureItem, subscriptions: ReadonlyMap<string, string>) {
       )}
     </>,
     <>
-      {one.today === null || one.currency === null ? "Not known" : money(one.today, one.currency)}
+      {one.today === null || one.currency === null ? (isEstimate ? "Not priced" : "Not known") : money(one.today, one.currency)}
       {one.todayUsd !== null && one.currency !== "USD" && <span className="cell-detail">{usd(one.todayUsd, "Not known")}</span>}
     </>,
     one.target === null && !isStorage ? (
@@ -334,6 +364,7 @@ function itemRow(one: AzureItem, subscriptions: ReadonlyMap<string, string>) {
 function Items({ move, subscriptions }: { readonly move: AzureMove; readonly subscriptions: readonly AzureSubscription[] }) {
   const names = new Map(subscriptions.map(({ key, name }) => [key, name]));
   const { items, itemsCount, awsOnDemand, awsSavingsPlan, withoutAwsPrice } = move;
+  const isEstimate = move.azurePricesAsOf !== null;
   return (
     <section className="results" aria-labelledby="items-heading">
       <h2 id="items-heading">Every item</h2>
@@ -350,12 +381,12 @@ function Items({ move, subscriptions }: { readonly move: AzureMove; readonly sub
             <FilteredTable
               id="azure-kind"
               label="Azure resources and what replaces them"
-              columns={COLUMNS}
+              columns={columns(isEstimate)}
               items={items}
               all={itemsCount}
               order="most expensive"
               kindOf={({ kind }) => kindWords(kind)[1]}
-              row={(one) => itemRow(one, names)}
+              row={(one) => itemRow(one, names, isEstimate)}
             />
           </>
         )}

@@ -119,7 +119,7 @@
 
 **Today's cost**
 
-- It is the real cost of last month from the file, for each resource, never a list price. Only the meter categories of the service itself
+- It is the real cost of last month from the file, for each resource. Only a file without any cost has list prices (below). Only the meter categories of the service itself
   count: `Virtual Machines` for a server, `Storage` for a disk or a storage account, and for a database the categories of the five kinds and of
   data warehouses. That of a database also has its backups, which are not in the AWS price: note.
 - `Virtual Machines Licenses` counts only for a Windows server without a paid SQL Server. The category has Windows, but also SQL Server, Red Hat and SUSE,
@@ -136,6 +136,33 @@
 - The warnings of the file (`month_not_final` and so on) and its unread parts stay with the result.
 - There is no total saving when less than 80 percent of the analysed cost can be compared (`MIN_PRICED_SHARE`), because the sum of a
   few items would look like the cost of the move. An item with a refund counts as zero in this share.
+
+**Without any cost in the file: an estimate at list prices**
+
+A person without the right to read costs, or a new account, gives a file without a cost. Then the Azure side is Microsoft's public list prices. They
+are used only when no subscription in the file has a cost: a bill and an estimate are never mixed, and the result, the page and the reports
+always call it an estimate. The code is `core/azure_list_cost.py`.
+
+- The prices come from the public API `prices.azure.com`, which needs no account. `scripts/build_azure_prices.py` makes one file for each public
+  Azure region in `core/azure_prices/`. They have the same checks as the AWS price files, and expire after 35 days too. Then there is no estimate, and
+  the alarm for refused price files goes off. Build them again together with the AWS files (`aws-service-prices.md`).
+- All amounts are USD for 730 hours, on both sides. No discount, reservation or savings plan is in them.
+- A resource is priced as a whole or not at all: `no_azure_price`. There is no saving when fewer than 80 percent of the items that cost
+  money have a price, or when these items are less than 80 percent of the AWS prices: so one large server without a price counts too.
+
+| Resource | Price | No price for |
+|---|---|---|
+| Server, scale set | Its size, with Windows unless the customer brings the licence. Licences of SQL Server, Red Hat and SUSE are in neither side | Spot |
+| Disk | The next size that is offered, or its performance tier. Operations are not in it | Premium SSD v2, Ultra |
+| Blobs | Tier and redundancy, with the price steps of one account. Requests are not in it | Untiered, premium and page blobs |
+| PostgreSQL, MySQL | vCores of its series, or its burstable size, and storage. Twice with a standby, as Microsoft bills it | Series that the list names differently |
+| Azure SQL, Managed Instance | General Purpose and Business Critical on Gen5: vCores, licence unless the customer brings it, maximum storage. The first 32 GiB of a Managed Instance are included | Serverless, Hyperscale, other hardware, General Purpose over several zones, an unknown licence |
+| Azure SQL with DTUs | Price of a day for the DTUs, with the storage that is included | Elastic pools with DTUs |
+
+What is left out makes Azure look a little cheaper than it is, so a saving is rather too low. One thing goes the other way: the price steps of
+blobs start again for each account, but on S3 they count all accounts together. With many accounts above 50 TB, Azure can look up to a few percent
+too dear. A customer with discounts pays less than the list
+prices, and then a saving is too high. The page says so.
 
 **Data to move**: all disks in full, the storage of databases, and all blobs, as an upper estimate for one copy. What Microsoft charges for it is
 not priced here.

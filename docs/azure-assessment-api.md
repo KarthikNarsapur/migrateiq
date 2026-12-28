@@ -41,6 +41,7 @@ a month. `today` is last month's cost in `currency`.
     ],
     "move": {
       "prices_as_of": "2026-12-22",
+      "azure_prices_as_of": null,
       "totals": [
         {"currency": "INR", "total": "9120.00", "compared": "8000.00", "not_compared": "1000.00", "not_analysed": "120.00",
          "compared_share": "0.88"}
@@ -87,6 +88,21 @@ a month. `today` is last month's cost in `currency`.
   5,000. `items_count` is the full number. `resources` holds at most 20, `resources_count` the full number.
 - Items with several reasons count once for each in `not_compared`. Sorted by `items`, highest first.
 - `not_analysed` has at most 50 rows for each currency, and then one row `Other` with the rest added up.
+
+### Without any cost in the file: an estimate
+
+When no subscription in the file has a cost, the Azure side is Microsoft's public list prices (`azure-move.md`). Then:
+
+- `azure_prices_as_of` is the date of those prices, such as `"2026-12-28"`. It is null when `today` is a real cost. A result stored before this field
+  existed does not have it, which means the same as null.
+- `month` is null, `cost` is empty, and no `cost_status` is `available`, as for every file without a cost.
+- Every `today`, `today_usd`, `totals` and `comparison.today_usd` is then an estimate: list prices for a month of 730 hours, in USD. It is never
+  what the customer pays, and must never be called today's cost, a bill, or last month.
+- `totals` has one entry, in USD, or none without any Azure price. `not_analysed` is empty.
+- The reason `no_azure_price` means that we have no list price that fits the item. The reasons that come from a bill do not occur: `no_cost`,
+  `created_after_the_month_began`, `count_can_differ`, `price_far_below_cost` and `cost_not_only_blobs`. Nor do the notes `today_has_backups` and `today_has_requests`.
+- `no_saving` can be `too_few_azure_prices`: fewer than 80 percent of the items that cost money have an Azure list price that fits.
+- `azure_pricing_source` (`azure-retail-prices`) is at the top of the stored document, and is checked before every answer and report.
 
 `move` is null with a code in `move_unavailable` in these cases. Everything else is then still right:
 

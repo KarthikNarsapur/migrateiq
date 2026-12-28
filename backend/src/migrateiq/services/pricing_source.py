@@ -24,6 +24,7 @@ from pathlib import Path
 
 from migrateiq.common.errors import ServiceUnavailableError
 from migrateiq.common.logging import get_logger
+from migrateiq.core.azure_prices import AzurePrices, load_azure_prices
 from migrateiq.core.price_snapshot import (
     EXPIRY_WARNING_DAYS,
     SnapshotPricingProvider,
@@ -37,6 +38,7 @@ from migrateiq.core.service_prices import ServicePrices, load_service_prices
 
 SNAPSHOT_DIR = Path(__file__).resolve().parents[1] / "core" / "price_snapshots"
 SERVICE_PRICES_DIR = SNAPSHOT_DIR.with_name("service_prices")
+AZURE_PRICES_DIR = SNAPSHOT_DIR.with_name("azure_prices")
 
 # The alarm metric filters match these messages exactly.
 EXPIRING_EVENT = "price_snapshot_expiring"
@@ -102,6 +104,31 @@ def get_service_prices(region: str) -> ServicePrices:
     except SnapshotRefusedError as error:
         _logger.error(REFUSED_EVENT, reason=str(error), region=region)
         raise ServiceUnavailableError(_UNAVAILABLE) from error
+    _warn_if_expiring(prices, now)
+    return prices
+
+
+@lru_cache(maxsize=1)
+def _azure_files(directory: Path) -> dict[str, Path]:
+    """Read once: a file can name thousands of regions."""
+    return {path.stem: path for path in directory.glob("*.json")}
+
+
+def get_azure_prices(region: str) -> AzurePrices | None:
+    """Azure's list prices for an estimate, or None. `region` comes from the customer's file, so it
+    is only compared with the names of the packaged files. A refused file leaves an assessment
+    without an estimate, and the same alarm as for the AWS prices."""
+    paths = _azure_files(AZURE_PRICES_DIR)
+    if region not in paths:
+        return None
+    now = datetime.now(UTC)
+    try:
+        prices = load_azure_prices(paths[region], now=now)
+        if prices.region != region:
+            raise SnapshotRefusedError("Azure prices are for another region")
+    except SnapshotRefusedError as error:
+        _logger.error(REFUSED_EVENT, reason=str(error), region=region)
+        return None
     _warn_if_expiring(prices, now)
     return prices
 

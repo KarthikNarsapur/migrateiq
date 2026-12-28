@@ -73,7 +73,7 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | T5-11 | Read the `u-*tb1` names in `scripts/build_price_snapshot.py` | done with T5-13 | #78 |
 | T5-12 | Owner's check: upload the 5-server file on dev (expected total 1,070.14 USD, 4 rows left out) and compare the 5 servers with the AWS Pricing Calculator | done on 2026-12-23: 1,070.14 USD on dev and in the calculator, all 5 servers equal to the cent | - |
 | T5-13 | The user chooses the AWS Region for prices before starting an assessment (missed in the Phase-0 scope; owner request): 35 regional snapshots built from the public AWS price list, region on the page and in both reports | done, deployed; a signed-in run is part of T5-12 | #78 |
-| T5-14 | Refresh all regional snapshots monthly with `scripts/build_price_snapshot.py` (no AWS credentials needed). The ones of 2026-12-22 are refused from 2027-01-26 | open; next by 2027-01-19 | - |
+| T5-14 | Refresh all regional snapshots monthly with `scripts/build_price_snapshot.py`, together with `build_service_prices.py` and `build_azure_prices.py` (no AWS credentials needed). The ones of 2026-12-22 are refused from 2027-01-26 | open; next by 2027-01-19 | - |
 
 ### Phase-1: AWS to AWS (`docs/phase-1-plan.md`)
 
@@ -90,7 +90,9 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P2-1 | Phase-2, Azure to AWS: decisions and plan (`phase-2-plan.md`) | done, approved 2026-12-24 | - |
 | P2-2 | Azure stage 1: file format, strict reader, read-only script | done, tested only against a simulated Azure | - |
 | P2-4 | Azure stage 3, before stage 2: mapping to AWS services and cost (`azure-move.md`) | done, not checked with a real bill | - |
-| P2-5 | Azure stage 2: Azure list prices, only for files without a cost, and the exchange rate for bills that are not in USD | open | - |
+| P2-5 | Azure stage 2: an estimate at Azure's list prices, only for files without a cost (`azure-move.md`) | done | - |
+| P2-7 | The exchange rate for Azure bills that are not in USD, when Azure gives no USD figure | open | - |
+| P2-8 | Azure stage 6: connect an Azure account. A design comes first, for the owner's approval | open | - |
 | P2-6 | Azure stage 4: page, reports, and the download of the script with its checksum (`azure-assessment-design.md`) | done with the label Preview until a real bill is checked | - |
 | P2-3 | A personal Azure account for the real test. Resources running before 31 December, the run on 6 January or later, when the costs of December are final | with the owner | - |
 | P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
