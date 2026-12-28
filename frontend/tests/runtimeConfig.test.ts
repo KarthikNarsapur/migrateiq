@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, RUNTIME_CONFIG_KEYS, parseRuntimeConfig, resolveConfig } from "../src/config";
 import { loadAppConfig } from "../src/startup";
-import { BAD_ROLE_ARNS, READER_ROLE_ARN, VALID_ENV, testConfig } from "./helpers";
+import { AZURE_READER, BAD_AZURE_ROLE_ARNS, BAD_ISSUERS, BAD_ROLE_ARNS, READER_ROLE_ARN, VALID_ENV, testConfig } from "./helpers";
 
 const APP_ORIGIN = "https://d1234example.cloudfront.net";
 const RUNTIME = {
@@ -69,6 +69,21 @@ describe("runtime config (/config.json)", () => {
     );
     for (const bad of [...BAD_ROLE_ARNS, null, false, 7, [READER_ROLE_ARN]]) {
       expect(() => parseRuntimeConfig({ ...RUNTIME, accountReaderRoleArn: bad }, APP_ORIGIN), String(bad)).toThrow(ConfigError);
+    }
+  });
+
+  it("connects Azure only with both exact values; neither is off", () => {
+    const both = { azureIssuer: AZURE_READER.issuer, azureReaderRoleArn: AZURE_READER.roleArn };
+    expect(parseRuntimeConfig(RUNTIME, APP_ORIGIN).azureReader).toBeNull();
+    expect(parseRuntimeConfig({ ...RUNTIME, ...both }, APP_ORIGIN).azureReader).toEqual(AZURE_READER);
+    const refused: Record<string, unknown>[] = [
+      { azureIssuer: both.azureIssuer },
+      { azureReaderRoleArn: both.azureReaderRoleArn },
+      ...[...BAD_ISSUERS, null, false, 7, [both.azureIssuer]].map((bad) => ({ ...both, azureIssuer: bad })),
+      ...[...BAD_AZURE_ROLE_ARNS, null, false, 7, [both.azureReaderRoleArn]].map((bad) => ({ ...both, azureReaderRoleArn: bad })),
+    ];
+    for (const bad of refused) {
+      expect(() => parseRuntimeConfig({ ...RUNTIME, ...bad }, APP_ORIGIN), JSON.stringify(bad)).toThrow(ConfigError);
     }
   });
 

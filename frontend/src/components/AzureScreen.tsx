@@ -15,7 +15,7 @@ import { ErrorNotice } from "./ErrorNotice";
 import { FileField } from "./FileField";
 import { AZURE_REGION, RegionField } from "./RegionField";
 import { RunningPanel } from "./RunningPanel";
-import { Command, Points, ScanNote, Step } from "./Steps";
+import { Command, ConnectCard, Points, ScanNote, Step } from "./Steps";
 import { useUpload } from "./useUpload";
 
 /** Set by collector.plugin.ts: the address of the script on this site, and its SHA-256. */
@@ -38,12 +38,15 @@ export const EMPTY_AZURE_DRAFT: AzureDraft = { file: null, region: "" };
 type Problem = { readonly field: "region" | "file"; readonly text: string };
 
 export function AzureScreen({
+  canConnect,
   tracker,
   assessments,
   draft: { file, region },
   onDraft,
   onUploaded,
 }: {
+  /** Whether the subscriptions can be connected instead. */
+  readonly canConnect: boolean;
   readonly tracker: AssessmentTracker;
   readonly assessments: readonly TrackedAssessment[];
   readonly draft: AzureDraft;
@@ -226,6 +229,11 @@ export function AzureScreen({
         </section>
 
         <div className="start-side">
+          {canConnect && (
+            <ConnectCard to={{ name: "azure-connect" }} link="Connect Azure">
+              Give MigrateIQ a read-only role in your Azure subscriptions, and it can read them itself.
+            </ConnectCard>
+          )}
           <section className="lp-card" aria-labelledby="safe-heading">
             <h2 id="safe-heading">Before you run it</h2>
             <Points

@@ -40,6 +40,16 @@ export interface AppConfig {
    * absent: then the page for connecting an account does not exist.
    */
   readonly accountReaderRoleArn: string | null;
+  /** How we sign in to customers' Azure. Optional, null when absent: then the page for connecting Azure does not exist. */
+  readonly azureReader: AzureReader | null;
+}
+
+/** What a customer's Azure must trust (docs/azure-connect-design.md). */
+export interface AzureReader {
+  /** The address that AWS signs our notes with. */
+  readonly issuer: string;
+  /** The role that gets such notes. */
+  readonly roleArn: string;
 }
 
 export class ConfigError extends Error {
@@ -60,6 +70,11 @@ const S3_HOST = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3\.([a-z]{2}(-[a-z]+)+-[0-9
 /** Exactly this role: it becomes the principal that customers' roles trust. A role name has at most 64 characters. */
 export const ACCOUNT_READER_ROLE_ARN = /^arn:aws:iam::[0-9]{12}:role\/migrateiq-account-reader-[a-z0-9-]{1,39}$/;
 
+/** The same for customers' Azure. The end of the name is the environment. */
+export const AZURE_READER_ROLE_ARN = /^arn:aws:iam::[0-9]{12}:role\/migrateiq-azure-reader-([a-z0-9-]{1,41})$/;
+/** A host only, without a port, a path or a slash at the end: Azure compares it letter by letter. */
+export const AZURE_ISSUER = /^(?=.{1,255}$)https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
 /** The fields both sources provide, named as in config.json. */
 export const RUNTIME_CONFIG_KEYS = [
   "apiBaseUrl",
@@ -73,9 +88,11 @@ export const RUNTIME_CONFIG_KEYS = [
   "reportsOrigin",
 ] as const;
 /** Optional keys in config.json. Unlike RUNTIME_CONFIG_KEYS they may be absent. */
-export const OPTIONAL_RUNTIME_CONFIG_KEYS = ["selfSignUpEnabled", "accountReaderRoleArn"] as const;
+export const OPTIONAL_RUNTIME_CONFIG_KEYS = ["selfSignUpEnabled", "accountReaderRoleArn", "azureIssuer", "azureReaderRoleArn"] as const;
 const SELF_SIGNUP_ENV_NAME = "VITE_SELF_SIGNUP_ENABLED";
 const READER_ROLE_ENV_NAME = "VITE_ACCOUNT_READER_ROLE_ARN";
+const AZURE_ISSUER_ENV_NAME = "VITE_AZURE_ISSUER";
+const AZURE_READER_ROLE_ENV_NAME = "VITE_AZURE_READER_ROLE_ARN";
 type Field = (typeof RUNTIME_CONFIG_KEYS)[number];
 type RawConfig = Readonly<Record<Field, unknown>>;
 
@@ -102,16 +119,26 @@ function isLocalhost(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1";
 }
 
-/** Undefined means that the key is absent. Any other value must be the ARN. */
-function readerRole(value: unknown, name: string): string | null {
+/** Undefined means that the key is absent. Any other value must fit. */
+function optional(value: unknown, pattern: RegExp, name: string): string | null {
   if (value === undefined) return null;
-  if (typeof value !== "string" || !ACCOUNT_READER_ROLE_ARN.test(value)) throw new ConfigError(name);
+  if (typeof value !== "string" || !pattern.test(value)) throw new ConfigError(name);
   return value;
 }
 
-type Optional = Pick<AppConfig, "selfSignUpEnabled" | "accountReaderRoleArn">;
+/** Both or neither: one alone is a mistake. */
+function azureReader(rawIssuer: unknown, rawRole: unknown, issuerName: string, roleName: string): AzureReader | null {
+  const issuer = optional(rawIssuer, AZURE_ISSUER, issuerName);
+  const roleArn = optional(rawRole, AZURE_READER_ROLE_ARN, roleName);
+  if (issuer !== null && roleArn !== null) return { issuer, roleArn };
+  if (issuer !== null) throw new ConfigError(roleName);
+  if (roleArn !== null) throw new ConfigError(issuerName);
+  return null;
+}
 
-function validate(raw: RawConfig, rules: Rules, optional: Optional): AppConfig {
+type Optional = Pick<AppConfig, "selfSignUpEnabled" | "accountReaderRoleArn" | "azureReader">;
+
+function validate(raw: RawConfig, rules: Rules, extra: Optional): AppConfig {
   const fail = (field: Field): never => {
     throw new ConfigError(rules.name(field));
   };
@@ -190,7 +217,7 @@ function validate(raw: RawConfig, rules: Rules, optional: Optional): AppConfig {
     logoutUri: logout.href,
     uploadOrigin: upload.origin,
     reportsOrigin: reports.origin,
-    ...optional,
+    ...extra,
   });
 }
 
@@ -225,7 +252,13 @@ export function loadConfig(env: Env): AppConfig {
     },
     {
       selfSignUpEnabled: flag !== false && flag !== "false",
-      accountReaderRoleArn: readerRole(env[READER_ROLE_ENV_NAME] || undefined, READER_ROLE_ENV_NAME),
+      accountReaderRoleArn: optional(env[READER_ROLE_ENV_NAME] || undefined, ACCOUNT_READER_ROLE_ARN, READER_ROLE_ENV_NAME),
+      azureReader: azureReader(
+        env[AZURE_ISSUER_ENV_NAME] || undefined,
+        env[AZURE_READER_ROLE_ENV_NAME] || undefined,
+        AZURE_ISSUER_ENV_NAME,
+        AZURE_READER_ROLE_ENV_NAME,
+      ),
     },
   );
 }
@@ -259,7 +292,13 @@ export function parseRuntimeConfig(value: unknown, appOrigin: string): AppConfig
   const raw = Object.fromEntries(RUNTIME_CONFIG_KEYS.map((f) => [f, record[f]])) as RawConfig;
   const config = validate(raw, { name, allowLocalhost: false }, {
     selfSignUpEnabled: flag !== false,
-    accountReaderRoleArn: readerRole(record.accountReaderRoleArn, "config.json accountReaderRoleArn"),
+    accountReaderRoleArn: optional(record.accountReaderRoleArn, ACCOUNT_READER_ROLE_ARN, "config.json accountReaderRoleArn"),
+    azureReader: azureReader(
+      record.azureIssuer,
+      record.azureReaderRoleArn,
+      "config.json azureIssuer",
+      "config.json azureReaderRoleArn",
+    ),
   });
   if (new URL(config.redirectUri).origin !== appOrigin) throw new ConfigError(name("redirectUri"));
   return config;

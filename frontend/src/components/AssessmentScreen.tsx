@@ -140,11 +140,13 @@ export function AssessmentScreen({
       ? null
       : isAws && connected
         ? "What we read from this account could not be processed. Reading it again will probably not help: run our script in your account and upload the file it writes."
-        : isAws || isAzure
-        ? scriptFileProblem(settled.errors[0] ?? "", isAws ? "aws" : "azure")
-        : kindKnown(assessment)
-          ? null
-          : unknownFileProblem(settled.errors[0] ?? "");
+        : isAzure && connected
+          ? "What we read from these subscriptions could not be processed. Reading them again will probably not help: run our script in Azure and upload the file it writes."
+          : isAws || isAzure
+            ? scriptFileProblem(settled.errors[0] ?? "", isAws ? "aws" : "azure")
+            : kindKnown(assessment)
+              ? null
+              : unknownFileProblem(settled.errors[0] ?? "");
   const needsCost = phase === "needs_cost";
   const running = assessment?.running === true;
   const busy = running || phase === "polling" || phase === "idle" || (phase === "settled" && state === null);
@@ -165,14 +167,15 @@ export function AssessmentScreen({
         ? "Not started yet."
         : busy || state === null
           ? "Loading…"
-          : endText(state, connected);
+          : endText(state, connected, isAzure);
   /** Where to go on after a reading that failed. The script is there also while accounts cannot be connected. */
   const again: { readonly to: Route; readonly text: string } | null =
     settled === null || !["FAILED", "EXPIRED"].includes(settled.status) || !(connected || "code" in settled)
       ? null
-      : config.accountReaderRoleArn === null || ("code" in settled && settled.code === "account_too_large")
-        ? { to: { name: "aws-to-aws" }, text: "Use the script" }
-        : { to: { name: "aws-connect" }, text: "Go to your connections" };
+      : (isAzure ? config.azureReader : config.accountReaderRoleArn) === null ||
+          ("code" in settled && settled.code === "account_too_large" && !isAzure)
+        ? { to: { name: isAzure ? "azure-to-aws" : "aws-to-aws" }, text: "Use the script" }
+        : { to: { name: isAzure ? "azure-connect" : "aws-connect" }, text: "Go to your connections" };
   return (
     <div className="screen">
       <header className="page-head">
@@ -329,14 +332,14 @@ export function AssessmentScreen({
           ) : isAzure ? (
             <>
               <p>
-                This assessment has not started. If its file did not finish uploading, start a new
-                assessment instead. If you already chose an AWS Region for it, that Region is kept.
-                Choose one here to add or change it.
+                {connected
+                  ? "Choose the AWS Region to move to, then this assessment goes on. If the subscriptions are still being read, it waits for them."
+                  : "This assessment has not started. If its file did not finish uploading, start a new assessment instead. If you already chose an AWS Region for it, that Region is kept. Choose one here to add or change it."}
               </p>
               <RegionField
                 id="resume-region"
                 label={AZURE_REGION.label}
-                hint={AZURE_REGION.hint}
+                hint={connected ? AZURE_REGION.connectedHint : AZURE_REGION.hint}
                 value={region}
                 problem={null}
                 onChange={setRegion}
