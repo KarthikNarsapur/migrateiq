@@ -171,7 +171,8 @@ shared with `assessment_get` (`past_ttl`, `past_retention` in `services/models.p
 ## Azure to AWS assessments
 
 `core/azure_report.py` builds the PDF and the CSV from the stored document of `docs/azure-assessment-api.md`, with the writer and
-the escaping described above. `core/azure_words.py` has the sentence for each code. A code from a newer document gets a general
+the escaping described above. `core/azure_words.py` has the sentence for each code. The layout is in
+`core/estate_report.py`, for estates of other clouds too. A code from a newer document gets a general
 sentence, never an error.
 
 - **Refusal (rule 13):** nothing is built unless `kind` is `azure_estate`, `customer_presentable` is exactly `True`, `pricing_source` is
