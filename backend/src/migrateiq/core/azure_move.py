@@ -1,7 +1,8 @@
 """What an Azure estate costs today, what replaces it on AWS, and what that costs.
 
-Pure: the caller gives the inventory and the two price files of the target Region. The rules and
-their limits: docs/azure-move.md.
+Pure: the caller gives the inventory and the two price files of the target Region. For a file
+without any cost it can add Azure's list prices, and then every cost of today is an estimate. The
+rules and their limits: docs/azure-move.md.
 
 An AWS amount of None is "not priced", with a reason beside it, and never zero. AWS amounts are USD
 a month. Amounts are rounded once, when the result is built, so a total can differ by a cent from
@@ -46,6 +47,13 @@ from migrateiq.core.azure_inventory import (
     StorageAccount,
     summarise,
 )
+from migrateiq.core.azure_list_cost import (
+    databases_cost,
+    disk_cost,
+    machine_cost,
+    storage_cost,
+)
+from migrateiq.core.azure_prices import AzurePrices
 from migrateiq.core.inventory import Environment, Server
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
@@ -277,6 +285,7 @@ class AzureMovePlan:
     data: AzureDataToMove
     not_priced: tuple[StrEnum, ...]
     summary: AzureSummary  # with the warnings of the file and its unread parts
+    estimated: bool  # the cost of today is not from a bill but from Azure's list prices
     customer_presentable: bool
 
 
@@ -299,6 +308,7 @@ class _Raw:
     notes: set[Note] = field(default_factory=set)
     low: bool = False
     licence_cost: bool = False  # the licences on the bill can only be Windows
+    databases: Sequence[Database] = ()
     # Filled from the bill.
     currency: str | None = None
     today: Decimal | None = None
@@ -621,6 +631,7 @@ class _Databases:
             tuple(sorted(one.id for one in members)),
             frozenset(one.id for one in members if one.pool_id is None),
             tuple(one.created_at for one in own),
+            databases=members,
         )
         sql = first.kind not in _ENGINES
         raw.low = sql
@@ -859,6 +870,48 @@ def _check_both_sides(inventory: AzureInventory, raw: Iterable[_Raw]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Without a bill: Azure's list prices
+# ---------------------------------------------------------------------------
+
+# These speak of a bill: what else is in it, and which month it is of.
+_OF_A_BILL = {Reason.COUNT_CAN_DIFFER, Note.TODAY_HAS_BACKUPS, Note.TODAY_HAS_REQUESTS}
+# Without a cost worth naming, so a missing price of them says nothing about the estimate.
+_FREE = {Reason.DEALLOCATED, Reason.STOPPED, Reason.NO_SERVERS, Reason.NO_BLOBS}
+
+
+def without_cost(inventory: AzureInventory) -> bool:
+    return all(one.cost.currency is None for one in inventory.subscriptions)
+
+
+def _estimate(
+    inventory: AzureInventory, raw: Iterable[_Raw], prices: Mapping[str, AzurePrices]
+) -> None:
+    """Gives each item its list price as the cost of today. `prices` is by Azure region."""
+    machines = {one.id: one for one in (*inventory.servers, *inventory.scale_sets)}
+    disks = {one.id: one for one in inventory.disks}
+    accounts = {one.id: one for one in inventory.storage_accounts}
+    for one in raw:
+        one.reasons -= _OF_A_BILL
+        one.notes -= _OF_A_BILL
+        region = prices.get(one.region)
+        amount = None
+        if region is None:
+            pass
+        elif one.kind in (Kind.SERVER, Kind.SCALE_SET):
+            amount = machine_cost(machines[one.id], region)
+        elif one.kind is Kind.DISK:
+            amount = disk_cost(disks[one.id], region)
+        elif one.kind is Kind.STORAGE:
+            amount = storage_cost(accounts[one.id], region)
+        else:
+            amount = databases_cost(one.databases, region)
+        if amount:
+            one.currency, one.today, one.usd = "USD", amount, amount
+        elif not one.reasons & _FREE:
+            one.reasons.add(Reason.NO_AZURE_PRICE)
+
+
+# ---------------------------------------------------------------------------
 # The plan
 # ---------------------------------------------------------------------------
 
@@ -898,7 +951,13 @@ def _totals(
     return tuple(found)
 
 
-def _compare(raw: Sequence[_Raw]) -> Comparison:
+def _too_few_prices(raw: Iterable[_Raw]) -> bool:
+    """Without a price an item has no cost here, so the share of the cost does not show it."""
+    known = [one.usd is not None for one in raw if not one.reasons & _FREE]
+    return sum(known) < MIN_PRICED_SHARE * len(known)
+
+
+def _compare(raw: Sequence[_Raw], estimated: bool) -> Comparison:
     items = [one for one in raw if not one.reasons]
     today = _known_sum([one.usd for one in items])
     on_demand = _known_sum([one.on_demand for one in items])
@@ -909,6 +968,8 @@ def _compare(raw: Sequence[_Raw]) -> Comparison:
         gap = NoSaving.NOTHING_COMPARED
     elif any(one.today is not None and one.usd is None for one in raw):
         gap = NoSaving.NO_USD
+    elif estimated and _too_few_prices(raw):
+        gap = NoSaving.TOO_FEW_PRICES
     elif share is None or share < MIN_PRICED_SHARE:
         gap = NoSaving.SHARE_TOO_SMALL
 
@@ -949,20 +1010,34 @@ def _data(inventory: AzureInventory) -> AzureDataToMove:
 
 
 def plan_azure_move(
-    inventory: AzureInventory, prices: ServicePrices, sizes: PricingProvider, target_region: str
+    inventory: AzureInventory,
+    prices: ServicePrices,
+    sizes: PricingProvider,
+    target_region: str,
+    list_prices: Mapping[str, AzurePrices] | None = None,
 ) -> AzureMovePlan:
     """Map the estate to `target_region` and compare the cost.
 
-    Raises ValueError when a price file is for another Region.
+    `list_prices`, by Azure region, are only for an inventory without any cost: an estimate is
+    never mixed with a bill. Raises ValueError otherwise, and when a price file is for another
+    Region.
     """
+    if list_prices is not None and not without_cost(inventory):
+        raise ValueError("the inventory has a cost of its own")
+    if any(one.region != region for region, one in (list_prices or {}).items()):
+        raise ValueError("a price file is not for its Azure region")
     if prices.region != target_region or sizes.region != target_region:
         raise ValueError("a price file is not for the target Region")
     with localcontext(CONTEXT):
-        return _plan(inventory, prices, sizes, target_region)
+        return _plan(inventory, prices, sizes, target_region, list_prices)
 
 
 def _plan(
-    inventory: AzureInventory, prices: ServicePrices, sizes: PricingProvider, target_region: str
+    inventory: AzureInventory,
+    prices: ServicePrices,
+    sizes: PricingProvider,
+    target_region: str,
+    list_prices: Mapping[str, AzurePrices] | None,
 ) -> AzureMovePlan:
     raw = [
         *_servers(inventory, prices, sizes),
@@ -972,8 +1047,12 @@ def _plan(
     ]
     order = list(Kind)
     raw.sort(key=lambda one: (order.index(one.kind), one.id, one.resources))
-    rest = _read_bill(inventory, raw)
-    _check_both_sides(inventory, raw)
+    rest: Mapping[tuple[str, str], Decimal] = {}
+    if list_prices is None:
+        rest = _read_bill(inventory, raw)
+        _check_both_sides(inventory, raw)
+    else:
+        _estimate(inventory, raw, list_prices)
     priced = [one for one in raw if one.on_demand is not None]
     return AzureMovePlan(
         target_region=target_region,
@@ -986,14 +1065,16 @@ def _plan(
             )
             if amount
         ),
-        comparison=_compare(raw),
+        comparison=_compare(raw, list_prices is not None),
         aws_on_demand=_cents(_known_sum([one.on_demand for one in priced])),
         aws_savings_plan=_cents(_known_sum([one.with_plan() for one in priced])),
         without_aws_price=len(raw) - len(priced),
         data=_data(inventory),
         not_priced=NOT_PRICED,
         summary=summarise(inventory),
+        estimated=list_prices is not None,
         customer_presentable=prices.presentable
+        and all(one.presentable for one in (list_prices or {}).values())
         and isinstance(sizes, SnapshotPricingProvider)
         and sizes.presentable,
     )

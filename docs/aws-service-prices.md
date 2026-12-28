@@ -13,7 +13,7 @@ python3 scripts/build_service_prices.py
 
 No AWS account is needed. It downloads about 11 GB and keeps only the results (about 21 MB; about 5 MB
 compressed). The files are sealed, carry the source `aws-price-list`, and are refused 35 days after
-`generated_at`, by the same code as the price snapshots. Refresh both together. Never edit one by hand.
+`generated_at`, by the same code as the price snapshots. Refresh both together, and the Azure list prices (`scripts/build_azure_prices.py`, `azure-move.md`). Never edit one by hand.
 
 ## Contents
 
