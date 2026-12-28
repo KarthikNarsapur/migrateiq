@@ -1,0 +1,172 @@
+# Stage 6 design: connecting Azure
+
+Status: **approved by the owner on 2026-12-28**: option (b), the four permission changes of section 4, the custom role, and about 1 USD more a
+month. The owner reviews and applies the permission changes by hand. Plan B, if step 0 fails, needs a new decision. It follows `aws-connect-design.md` (the AWS version of this feature) and says only what is different.
+
+## Summary for the owner
+
+**What the customer does.** On our page they choose **Connect Azure**, copy a block of commands into Azure Cloud Shell, and paste two IDs back. The commands make a read-only identity for us in *their* Azure. They click **Test connection**, then **Read my subscriptions**. The rest is as with an uploaded file. File upload stays.
+
+**What we can see.** Only the subscriptions they choose: names, sizes and states of servers, disks, databases and storage accounts, use figures, and last month's costs.
+**What we cannot do:** change anything, or read files, database contents, passwords or keys.
+
+**No password exists.** The customer gives us none and we store none. For each reading AWS gives us a signed note that says "this is MigrateIQ's Azure reader, for connection X", valid for 5 minutes. Azure checks the note and lets us in for 60 to 90 minutes.
+
+**What it costs us.** About 1 USD a month (estimate, section 4) and about 0.02 USD for each reading. This is below the 2 USD limit.
+
+**What needs you.**
+1. A 30-minute proof with your own Azure and AWS accounts, **before we build the sign-in** (section 5, step 0).
+2. Later, one change in `infra/bootstrap` that you review and apply: a new role, one more statement in the boundary, one in the pipeline's rights.
+3. Answers to the four questions in section 6.
+
+**The one open point.** Microsoft documents that Azure accepts these notes from AWS. It does not clearly say that the "for connection X" part may be our own text. Others report that it works. Step 0 proves it, and there is a plan B that costs nothing.
+
+## 1. Options
+
+| Option | Secret stored? | What stops customer A from using customer B's Azure? | Verdict |
+|---|---|---|---|
+| (a) One application of ours for all customers, with admin consent | None if it uses the same AWS notes | Nothing in Azure: every customer trusts the same application, so our code alone must prove who owns what. Anyone can type a tenant ID into the consent answer | No. It also needs our own Entra tenant, and a verified publisher to look trustworthy. Fewest clicks for the customer |
+| **(b) The customer makes an application that trusts our AWS role** | **None** | **Azure itself: the trust names one connection** | **Recommended** |
+| (c) The customer gives us a client secret | Yes, one for each customer, for months | Knowing the secret | No. A leak of our database would open every customer |
+| (d) Azure Lighthouse | None | Our code alone, as in (a) | No. Needs our own Azure tenant, allows no custom roles, and its cost view is documented for partners at retail prices |
+
+A managed identity instead of an application is a variant of (b) for companies that forbid application registrations. Our side would be the same. We add it when a customer asks.
+
+### What Azure must trust, and who signs our note
+
+Azure compares three values with the note, exactly and with upper and lower case. Wildcards are not allowed.
+
+| Value | Ours | Why |
+|---|---|---|
+| Issuer | The address that AWS gives our account | Azure fetches the public keys from there |
+| Subject | The ARN of our new role `migrateiq-azure-reader-dev` | Only that role can get such a note. It is the same for all customers |
+| Audience | `migrateiq-dev-azure-<random code of this connection>` | **This is our external ID** |
+
+| Who could sign | Result |
+|---|---|
+| **AWS IAM outbound identity federation** (`sts:GetWebIdentityToken`) | **Chosen.** No key of ours. It signs with RS256, the only method that Microsoft supports, and lets us set the audience and a life of 60 seconds to 1 hour. Microsoft has a guide for AWS to Entra that uses it |
+| Cognito identity pool | Possible according to blogs, but the audience is always the ID of the pool, and it is one more system |
+| Our own issuer with a KMS key | Possible: 1 USD a month for the key, and two public files on our website. Whoever controls the website could then pretend to be us at every customer |
+
+**Plan B, if Azure refuses our own audience text.** We use Microsoft's standard audience `api://AzureADTokenExchange`, and the commands write the code of the connection into the *description* of each role assignment. After signing in we read those first, and read a subscription only if the code is there. This is weaker, because our code checks it and not Azure. It needs one more read permission.
+
+## 2. Azure permissions and steps
+
+### The role
+
+**Default: a custom role `MigrateIQ Inventory Reader`** with only these permissions, given on each chosen subscription. All are read permissions, there is no `*`, and `dataActions` is empty, so files and database contents are out of reach:
+
+- `Microsoft.Resources/subscriptions/read`, `Microsoft.ResourceGraph/resources/read`, `Microsoft.Insights/metrics/read`, `Microsoft.CostManagement/query/read`
+- `Microsoft.Compute/`: `virtualMachines/read`, `virtualMachineScaleSets/read`, `disks/read`, `skus/read`
+- `Microsoft.Sql/`: `servers/read`, `servers/databases/read`, `servers/elasticPools/read`, `managedInstances/read`; `Microsoft.SqlVirtualMachine/sqlVirtualMachines/read`
+- `flexibleServers/read` of `Microsoft.DBforPostgreSQL/` and `Microsoft.DBforMySQL/`; `storageAccounts/read` and `storageAccounts/blobServices/read` of `Microsoft.Storage/`
+
+**Alternative: the built-in role Reader.** It is simpler and enough for everything, costs included. It can also read all other settings in the subscription, for example old deployments, where people sometimes leave passwords. Our code works with both roles. The names above are in Microsoft's lists. That together they are enough, above all for costs, must be shown in the real test.
+
+Costs can still be hidden: in an Enterprise Agreement the administrator must allow **AO view charges**. The result then says so, as today.
+
+### What the customer does
+
+They need the right to register an application (all users have it unless the company switched it off) and the role **Owner** or **User Access Administrator** on the subscriptions.
+
+1. On our page: enter a label. The page shows the commands, with our three values already in them.
+2. Open Azure Cloud Shell (Bash) and paste. The commands list the subscriptions, ask which ones, and then: `az ad app create`, `az ad sp create`, `az ad app federated-credential create`, `az role definition create` (skipped if the role is there), and `az role assignment create` for each subscription. They end by showing two IDs.
+3. Paste the **directory ID** and the **application ID** into our page and click **Test connection**. Azure can need up to 10 minutes. The page says so.
+4. The page says how many subscriptions we can see. The customer compares the number and clicks **Read my subscriptions**.
+
+To add or remove a subscription they add or remove the role assignment. There is nothing to change on our side.
+
+**To remove us:** the page gives the commands. First the role assignments, which ends our access within about 10 minutes, then the application, then the custom role. This works without us. **Disconnect** on our page deletes our record, but only the customer can delete what is in their Azure.
+
+## 3. Threats and answers
+
+| Threat | Answer |
+|---|---|
+| **Customer A enters the IDs of customer B** (these IDs are not secret) | Each connection gets a random code of 122 bits, made by us, never taken from a request and never changed. The note for A holds A's code, and B's application trusts only B's code, so Azure refuses. Whoever set up the trust had to hold rights in that Azure and had our commands for this very connection. We never ask for a note without a code, so the AWS test "does it also work without?" is not needed |
+| Somebody else in our AWS account asks for such a note | Role policy and boundary allow it to the Azure reader role only, for `migrateiq-dev-azure-*`, RS256 and at most 300 seconds. The AWS reader cannot get one |
+| A stolen Azure token | It works from anywhere until it ends, and we cannot cancel it. So: only in memory, handed to the reading process by a pipe and not by a setting, never stored, queued or logged. It can only read, and removing the role assignment stops it within about 10 minutes |
+| We are tricked into calling another address (SSRF) | Two fixed hosts in code: `login.microsoftonline.com` and `management.azure.com`. Both IDs must have the exact form of a GUID, so `common` or a path cannot get in. Redirects are not followed. Links to a next page are already checked by the script |
+| Another tenant's connection in MigrateIQ | Stored under `TENANT#<tenant>`, 404 for a foreign ID, and the reader loads the record again. As for AWS |
+| Logs | No directory, application or subscription ID, code, token or answer of Azure. Only our own error codes and the correlation ID |
+| Subscription IDs | **Not stored.** Azure gives the list at each reading. We keep the *number* found by the last test. In the file they are replaced, as today |
+| Disconnect during a reading | The record is read again just before we sign in. A running reading ends within 14 minutes |
+| Hammering | The limits of AWS, shared between both kinds: 10 connections, 10 tests an hour, 5 readings a day, 1 reading at a time for each connection. The alarm on repeated refusals counts Azure too |
+| Azure's limit of 600 cost requests an hour for the whole tenant | The script stays below it. If it is used up, the reading fails with "try again in an hour" |
+
+**Risks that stay**, as for AWS: somebody could send *their* commands to a victim by email (the commands say "only run this if you copied it yourself from your own MigrateIQ account"); whoever controls our deployment pipeline controls the reader; connections made on dev must be made again for production, because the role is a different one. New here: if the customer gives our identity more rights than we ask, we cannot give them up as we do in AWS. Our code can still send only the six kinds of request on its list.
+
+## 4. What changes in our system
+
+**API: no new route.** `POST /connections` also takes `{"kind": "azure", "label"}` and answers with the code. The first `POST /connections/{id}/test` of an Azure connection takes `{directory_id, application_id}`. They can be replaced until the connection works. The names avoid `tenant_id` on purpose: that word is reserved for our own tenants (rule 1). List, read and delete stay. Two request models of API Gateway change.
+
+**Data: no new table, bucket or key.** The record holds kind, label, code, the two IDs, state, dates and the number of subscriptions.
+
+**Functions: two new ones**, `azure-reader` (14 minutes, 1,769 MB) and `azure-connection-test` (1 minute), one handler, with a queue each, as for AWS. They have a role of their own, so that a mistake in one reader cannot reach the customers of the other. The file goes to `incoming/`, then through the malware scan and the existing worker. After the reading the page asks for the AWS Region, as after an upload.
+
+**The script as a library.** `migrateiq_collect_azure.py` runs in a new process with an empty environment and an empty folder. A small starter of ours replaces only its sign-in (`Azure._sign_in`, today the Azure CLI) with the token from the pipe. It cannot renew it, and 14 minutes need no renewal.
+
+**Time: 100 subscriptions and 5,000 servers do not fit today.** The script reads one subscription after the other. Its own speed limits alone need, at least: lists about 7 minutes, costs 6, metrics 4 to 8 (calculated). Together that is 17 to 21 minutes, in practice about 30, and we have 12. These three limits do not depend on each other. If the script reads 4 subscriptions at once, the longest one decides: about 8 minutes at best. This also makes Cloud Shell faster. It must be measured against the simulated Azure, with the memory. If it is still too slow, the reading ends with a clear text: connect fewer subscriptions, or use the script. We do not keep half-read data between functions, because it holds Azure's own IDs.
+
+**Our AWS permissions** (bootstrap, applied by the owner):
+1. Outbound identity federation for the account: switched on by hand in step 0 and left on, not in Terraform. It gives our issuer address. If that address ever changed, every connection would stop working.
+2. Role `migrateiq-azure-reader-dev`: a copy of the AWS reader's role for its own two queues and logs, with `sts:GetWebIdentityToken` (conditions as in section 3) in place of `sts:AssumeRole`. With the boundary and `prevent_destroy`, and a name that the pipeline cannot change.
+3. Boundary: one allow of `sts:GetWebIdentityToken` for this role only, with the same conditions. Resource `*`, as in Microsoft's example. The boundary has 4,592 of 6,144 characters, and this adds about 390 (measured with our own test).
+4. Pipeline: `iam:PassRole` for this role, to Lambda only. The check of `migrateiq-apigw-cloudwatch` (rule 3) is repeated.
+
+**Cost a month (estimates):** four alarms 0.40 USD; two more queues about 0.50 USD, because Lambda asks an empty queue all the time; in total about 1 USD. No price for the AWS notes is known to us (unverified). For the customer: nothing, or cents for metrics above one million requests.
+
+### The contract
+
+An AWS connection does not change in any way. An Azure one:
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /connections` | `{"kind": "azure", "label"}` | 201, the connection. 400 `azure_not_available` where Azure is switched off. 409 `too_many_connections` |
+| `POST /connections/{id}/test` | `{"directory_id", "application_id"}`, or `{}` to test again with the stored ones | 202, the connection, `TESTING`. 400 `ids_missing` for `{}` without stored ones, 400 `invalid_ids`, 409 `ids_fixed` for other IDs once it was `CONNECTED` |
+| `GET`, `DELETE`, `POST .../assessments` | As for AWS | As for AWS |
+
+A connection in an answer: `connection_id`, `kind` (`"azure"`; an AWS connection has no such field), `external_id` (a random UUID made by us),
+`label`, `status`, `created_at`, `tested_at`, `problem`, `directory_last4` and `application_last4` (null until the first test), and `subscriptions`
+(the number found by the last good test, or null). There is no `account_last4`.
+
+`problem` is null or one of: `azure_refused` (wrong IDs, or the trust is missing or different), `no_subscriptions` (signed in, but no role on
+any subscription), `try_again`.
+
+The page makes the commands from `external_id` and two public values in `/config.json`: `azureIssuer` (an `https://` address) and `azureReaderRoleArn`.
+Without both, the page shows no Azure connection. The audience is `migrateiq-<environment>-azure-<external_id>`, and the environment is the end of
+the role's name.
+
+## 5. Work
+
+**Step 0, the proof (owner, about 30 minutes, no code).** In AWS CloudShell, signed in with a role and not as root: switch on the federation and ask for a note with our own audience text. In a test Azure: an application that trusts it. Three checks: the right text gets in, another text is refused, and Microsoft's standard text is refused. We write the exact commands. If the first fails, plan B.
+
+| PR | Content | Needs | Protected or owner |
+|---|---|---|---|
+| 1 | Script reads 4 subscriptions at once, measured with 100 subscriptions and 5,000 servers | - | No |
+| 2 | Connection records and API for Azure, tests for other tenants first | - | No |
+| 3 | Page: commands, two IDs, removal. Switched off | Fields of PR 2 | No |
+| 4 | Sign-in, starter and reader service, against a fake Entra and a fake Azure | Step 0 | No |
+| 5 | Bootstrap: role, boundary, pass-role, with policy tests | Step 0 | **Yes: owner reviews, merges, applies** |
+| 6 | The two functions, queues, alarms, gateway models. Then switch on the page | 2, 4, 5 applied | No |
+
+PRs 1, 2 and 3 can start at once, and 4 and 5 together after step 0. The issuer address reaches the deployment as a GitHub variable, not in the code.
+
+**Tests without Azure:** another tenant's connection is a 404; a code in the request is refused; IDs that are no GUID are refused; only the two hosts are ever called, and a redirect is not followed; the token is in no log line, setting, file or queue; two customers one after the other share nothing; a time limit ends clearly; the permissions in the commands match the script's list of requests; the policies allow no other audience, role or life.
+
+**Tests with a real Azure (owner, a small subscription):** connect with the custom role; compare the result with the script's file for the same subscriptions; connect a second MigrateIQ tenant with the IDs of the first, which must fail; remove the role and see the access end; then a security test.
+
+## 6. Questions for the owner
+
+| # | Question | Recommended |
+|---|---|---|
+| 1 | Do you approve option (b), and the four permission changes of section 4? You still review and apply them yourself later | Yes |
+| 2 | Custom role with the short list, or Azure's own Reader? | Custom role, as you chose for AWS. Reader stays as the written alternative |
+| 3 | Do you have an Azure subscription for step 0 and the real test, and when can you do step 0? | A small one of your own, not a customer's. As soon as possible, because PRs 4 to 6 wait for it |
+| 4 | May about 1 USD a month be added for this stage? | Yes. It is below the 2 USD limit |
+
+## 7. What was checked, 2026-12-28
+
+- **learn.microsoft.com:** exact match of issuer, subject and audience, one audience, RS256 (*workload-identity-federation-considerations*); the AWS note accepted by Entra, with the role ARN as subject (*integrate-aws-agent*, written for agent identities, not for ordinary applications); 60 to 90 minutes (*access-tokens*); 10 minutes (*troubleshooting* of Azure RBAC); Lighthouse; the names of all permissions; Reader and costs; 12, 60 and 600 cost requests (*manage-automation*).
+- **AWS's own API description (botocore 1.45.8):** `GetWebIdentityToken` with free audience text, RS256, 60 to 3,600 seconds, not on the global STS address.
+- **Only from search results:** the AWS condition `sts:SigningAlgorithm` (the other two are in Microsoft's guide); that all commercial Regions have it; blogs in which Entra accepts the ID of a Cognito pool as audience.
+- **Not verified:** our own audience text with AWS as issuer; an ordinary application with the AWS note; the price of the notes; what CloudTrail records of them; whether the AWS library that Lambda brings along is new enough for the call (if not, we package it); the custom role on a real bill; all times and memory with a real Azure.
