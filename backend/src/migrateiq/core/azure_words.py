@@ -56,7 +56,6 @@ REASON = {
     "created_after_the_month_began": (
         "It was created after the month of the bill began, so the bill has no full month of it."
     ),
-    "no_azure_price": "We have no Azure list price that fits it.",
     "no_cost": "The file does not have its full cost of last month, or the cost is not above zero.",
     "count_can_differ": (
         "A scale set can have had more or fewer servers last month than it has now."
