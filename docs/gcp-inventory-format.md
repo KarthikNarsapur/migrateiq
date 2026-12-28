@@ -21,12 +21,13 @@ without a mark are our own decisions.
 - The names of projects that the customer did not choose. The sign-in token. The name of the BigQuery table.
 
 **Replacements** by the collector, in `name` fields, in the name parts of an ID and of a licence, and in the texts of the bill,
-in this order. They are not made in regions, zones, types and keys.
+in this order. They are not made in regions, zones, types and keys. In the `config` of Spanner they are made only when it begins with
+`custom-`, as all configurations made by a customer do [A].
 
 | Found | Becomes |
 |---|---|
 | ID or number of any project that the script has seen, longest first, upper or lower case, also inside a word | `PROJECT` |
-| E-mail address | `EMAIL` |
+| E-mail address, also with letters outside ASCII such as `ü` or Hindi: `[A-Za-z0-9._%+\x80-\U0010ffff-]+@[A-Za-z0-9\x80-\U0010ffff-]+(\.[A-Za-z0-9\x80-\U0010ffff-]+)+`. Everything outside ASCII counts as a letter | `EMAIL` |
 | GUID with dashes. Billing account ID (three groups of 6 hexadecimal characters, joined by `-` or by `_`, with no letter or digit beside it) | `ID` |
 
 The reader repeats the last two rows, as a second line of defence. It cannot recognise a project ID or number, so that is the duty of
@@ -46,8 +47,9 @@ characters, in lower case except for the three replacement words:
 | `spanner_instances` | `<project key>/<config>/<name>` |
 | `buckets` | `<project key>/<location>/<name>` |
 
-An ID is unique in its list, but not in the file: a boot disk normally has the name of its server. When two in a list would be equal
-after the replacements, the collector adds `-2`, `-3` and so on, in the order of the original names, and uses the result everywhere.
+An ID is unique in its list, but not in the file: a boot disk normally has the name of its server. The
+collector goes through a list in the order of the original names. When an ID is already in use after the replacements, it adds `-2`, or the
+next number whose result is not in use in the list, and uses the result everywhere.
 A `name` is the name in Google, 1 to 256 characters, with the replacements but without such a number.
 
 Regions, zones and locations: lower-case letters, digits and `-`, 1 to 32 characters. Where Google gives a URL, take the part after the
@@ -196,7 +198,7 @@ The field `rootPassword` is never asked for.
 | `state` | `running`: `state` is `RUNNABLE` and `settings.activationPolicy` is not `NEVER`. `stopped`: `RUNNABLE` and `NEVER`. Else `other` |
 | `tier` | `settings.tier`, at most 64 characters, such as `db-custom-2-7680` or `db-perf-optimized-N-8` |
 | `vcpus` | From `tier`, see below, whole number, 1 to 10,000, or null |
-| `memory_gib` | `RAM` of the tier in `tiers.list` (bytes) divided by 2^30, above 0, at most 100,000. For `db-custom-<vCPU>-<MB>` that is not in the list: MB / 1,024. Else null |
+| `memory_gib` | `RAM` of the tier in `tiers.list` (bytes) divided by 2^30, above 0, at most 100,000. For `db-custom-…`: MB / 1,024, from `tier`, see below. Else null |
 | `shared_core` | Boolean: `tier` is `db-f1-micro` or `db-g1-small` |
 | `storage_type` | Code: `settings.dataDiskType`: `pd_ssd`, `pd_hdd`, `hyperdisk_balanced`. Null when missing |
 | `storage_gib` | `settings.dataDiskSizeGb`, provisioned, whole number, 0 to 10,000,000, or null |
@@ -206,7 +208,8 @@ The field `rootPassword` is never asked for.
 | `nodes` | `nodeCount` for a read pool, 1 to 1,000. 1 for all others |
 | `created_at` | `createTime`, or null |
 
-`vcpus` from `tier`: for `db-custom-<vCPU>-<MB>` the first number. Else the last part between dashes that is only digits: `db-n1-standard-2` has 2,
+For a `tier` that begins with `db-custom-`, the **last two** numbers are vCPU and MB: `db-custom-2-7680` has 2 vCPUs and 7.5 GiB, `db-custom-N4-2-4096` has 2 and
+4 [C]. The reader refuses other values, but null is allowed. For all other tiers, `vcpus` is the last part between dashes that is only digits: `db-n1-standard-2` has 2,
 `db-perf-optimized-N-8` has 8. Null when there is none, as for the shared-core tiers. `tiers.list` gives memory but no vCPU [A].
 
 A replica is an entry of its own, so there is no count of replicas: the replicas of an instance are the entries with its `id` in `primary_id`. The standby
@@ -251,8 +254,8 @@ From `projects.instances.list` (Spanner v1 [A]).
 | Field | Value and source |
 |---|---|
 | `id`, `name` | Last part of `name` |
-| `config` | Last part of `config`, with the replacements, at most 64 characters, such as `regional-asia-south1` or `nam3` |
-| `region` | What follows `regional-` in `config`. Null for all others |
+| `config` | Last part of `config`, with the replacements only if it begins with `custom-`, at most 64 characters, such as `regional-asia-south1` or `nam3` |
+| `region` | Exactly what follows `regional-` at the start of `config`. Null for all others |
 | `edition` | Code: `standard`, `enterprise`, `enterprise_plus`. Null when missing or `EDITION_UNSPECIFIED` |
 | `processing_units` | `processingUnits`; if missing, `nodeCount` times 1,000. Whole number, 0 to 100,000,000, or null |
 | `autoscaling` | Boolean: `autoscalingConfig` is set |
@@ -354,7 +357,7 @@ calendar month**, the month before `collected_at` in UTC, read from Google's exp
 | `available` | Read from the detailed export, table `gcp_billing_export_resource_v1_<account ID>` |
 | `standard_only` | The detailed table is missing or has no row for the month, and the standard one, `gcp_billing_export_v1_<account ID>`, has some. Total and services are exact, but no line has a resource |
 | `no_export` | No table found in the projects that the script may read. The person may also lack the right to see it, and the script cannot tell the two apart |
-| `no_data` | A table was found, but it has no row for the month that belongs in this file |
+| `no_data` | A table was found, but it gives no line for the month: it has no row that belongs in this file, or only rows whose lines are left out because they are zero and have no resource |
 | `denied` | A table was found or named, and Google refused to let the script read it |
 | `not_asked` | The customer said no to the question about the bill, or the BigQuery request would read more than the limit |
 | `error` | Anything else, such as two currencies |
@@ -400,7 +403,9 @@ and have
 | `commitment_fee` | `LOWER(sku.description) LIKE 'commitment%'`, the test of Google's own example [C]. Resource-based and spend-based |
 | `usage` | The rest |
 
-**Resource.** Only `usage`, `earlier_month` and `adjustment` can have one; for the other kinds the collector writes null. `project` is then the project of the ID.
+**Resource.** `usage`, `earlier_month` and `adjustment` can have one from any list, and `commitment_fee` one from `commitments` only; for the other kinds the collector writes null.
+`project` is then the project of the ID. A fee that Google puts on another project than that of the commitment keeps its own `project` and has no resource. Whether
+Google names the commitment on a fee at all is [N]: null is normal.
 From `resource.global_name`; if empty, `resource.name` with the zone or region of the row. In the detailed export, Compute Engine and AlloyDB fill both,
 Cloud SQL, Spanner and Cloud Storage only `global_name` [C]. The form of `global_name` is not documented. We expect that of Google's list of resource names [C for that list, N for the export]:
 
@@ -421,7 +426,7 @@ a resource: its cost is never lost, and it is in `counted`.
 **Lines without a project**: support, some taxes, and commitment fees that Google does not attribute to a project [C]. With `other_projects` true, such a line can be for other
 projects too.
 
-A line without a resource whose `amount` and credits are all zero is left out. One with a resource stays: its cost is known to be zero.
+A line without a resource whose `amount` and credits are all zero, in both currencies, is left out. One with a resource stays: its cost is known to be zero.
 
 ### Credits
 
@@ -445,8 +450,10 @@ An unknown type counts as "belongs to the price", with a warning: Google then lo
 - Every amount of every row becomes `NUMERIC` in BigQuery **before** it is added: `CAST(cost AS NUMERIC)`, 9 decimals, half away from zero [C]. After that nothing is rounded
   again, so sums are exact in any order.
 - USD of a row is `CAST(cost / currency_conversion_rate AS NUMERIC)`, and the same for each credit. The rate is Google's own, from USD to `currency` [C]. We never use another rate.
-- For the currency `USD` with an empty rate, the rate is 1. If a row that is not zero has no rate above 0 in another currency, `usd` is null **everywhere** in this billing account, with
+- For the currency `USD` the rate is always 1, whatever the row says: `usd` equals `amount` in every line and credit, `total_usd` equals `total`, and none is ever null. If a row that is not zero has no rate above 0 in another currency, `usd` is null **everywhere** in this billing account, with
   `total_usd`. So USD is in all amounts of an account or in none.
+- In another currency, `usd` and `amount` of one line can have different signs, or only one can be zero: Google sets a new rate every month [C], so a line can add rows with different rates, and
+  each row is rounded in both currencies. The reader does not refuse that.
 - Money is written as a plain decimal string, never as a JSON number and never with an exponent.
 
 **The one rule: `total` is the sum of `amount` of all lines plus the sum of `amount` of all their credits, exactly, to the last digit.** The same holds for `total_usd` and `usd`.
@@ -463,8 +470,17 @@ The reader offers this for each line: `net` (after all credits), `lasting` (afte
 
 **Commitment fees and servers.** A server with a `COMMITTED_USAGE_DISCOUNT` looks almost free, because its fee is elsewhere. Spreading the fee is the job of the mapping, not of the
 collector: the file has only what Google billed. What it needs is here: the fee (`price_item`, `region`, `project`) and the credits of the servers. With shared commitments, Google
-already puts a part of the fee on each project that uses them; without sharing, the fee is in the project of the commitment; the rest has no project [C]. That fees of resource-based
-and spend-based commitments can be told apart by the text of the price item is [N].
+already puts a part of the fee on each project that uses them; without sharing, the fee is in the project of the commitment; the rest has no project [C].
+
+**Which kind of commitment a fee is for** follows from what the file already has. It is spend-based if one of these is true:
+
+- its `price_item` is in the tables of old and new fee SKUs on Google's page `docs.cloud.google.com/docs/cuds-migration` [C],
+- it has a `FEE_UTILIZATION_OFFSET` credit [C]. A new fee that nothing used may have none,
+- the name of the price item has `Commitment - dollar based`, as in Google's example `Commitment - dollar based v1: GCE` for the older form [C],
+- the `service_id` of the price item is not that of Compute Engine: only Compute Engine has resource-based commitments [C].
+
+Else treat it as resource-based. The name of such a fee, such as `Commitment v1: …`, is [N]. In Google's examples `subscription.instance_id` of a fee is the same as
+`consumption_model.applied_subscription_instance_id` of the usage it covers [C]. That shows which usage belongs to which commitment, not which kind it is, so it is not in the file.
 
 ### `counted[]`
 
@@ -479,10 +495,11 @@ Besides the types and limits, it refuses the whole file for one bad value. The e
 - A duplicate or unknown field. IDs and keys that are not unique in their list. A project, billing account, price item or resource of a line, or the cluster of an AlloyDB instance, that the
   file does not have. The project of an ID, of `attached_to` and of a line must be in `projects`.
 - The place in an ID differs from `zone`, `region`, `config` or `location`. A zone that does not begin with its region.
+- `vcpus` or `memory_gib` that differ from a `db-custom-` tier (0.01 GiB allowed). A Spanner `region` that does not follow from `config`.
 - The "exactly when" rules. A `managed_group` or `primary_id` in another project, a group in another region, an instance that is its own primary, more than one node outside a read pool, a commitment that
   ends before it starts, `p95` or `average` above `maximum` (0.01 allowed).
 - In the bill: `month` is not the month before `collected_at`; `first_usage` after `last_usage`, or not between the first day of the month and the end of the first day of the next one, in UTC; the rules for each
-  status; a resource on a kind that has none; USD in only some amounts; lines that do not add up to the total.
+  status; a resource on a kind that has none, or a fee with a resource that is not a commitment; USD in only some amounts; `usd` that differs from `amount` when the currency is USD; lines that do not add up to the total.
 
 These are warnings of a billing account:
 
@@ -503,5 +520,5 @@ switching on [C]. `month_incomplete` shows both cases. It also shows for an acco
   the first case the credit is on a line without a resource, and the servers look more expensive than they are.
 - What the CPU metric of a shared-core server is a share of. Whether the Kubernetes filter finds Autopilot nodes.
 - The memory of AlloyDB nodes. The word for zonal buckets. GB as GiB for disks.
-- How to tell the fees of resource-based and spend-based commitments apart.
+- Whether the fee of a resource-based commitment names the commitment, and the text of its price item.
 - That Viewer roles are enough for `listManagedInstances` and `nodeTemplates.aggregatedList`, which the plan does not list.
