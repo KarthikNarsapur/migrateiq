@@ -112,7 +112,8 @@ LAST_DAY_OF_CHANGES = 5
 
 WITH_LINES = ("available", "standard_only")
 WITHOUT_LINES = ("no_export", "no_data", "denied", "not_asked", "error")
-# The bill can name a resource for these kinds. For the others the collector leaves it out.
+# The bill can name a resource for these kinds, and a commitment for its fee. For the others the
+# collector leaves it out.
 KINDS_WITH_RESOURCE = ("usage", "earlier_month", "adjustment")
 KINDS = (*KINDS_WITH_RESOURCE, "commitment_fee", "tax", "rounding", "other")
 
@@ -458,7 +459,11 @@ _BILLING_ACCOUNT_ID = re.compile(
     r"(?<![0-9A-Za-z])[0-9A-Fa-f]{6}([-_])[0-9A-Fa-f]{6}\1[0-9A-Fa-f]{6}(?![0-9A-Za-z])"
 )
 # Starts only at the beginning of a word and is possessive, so hostile text takes linear time.
-_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9-]++(?:\.[A-Za-z0-9-]++)++")
+# Everything outside ASCII counts as a letter: Python's \w leaves out the vowel signs of Hindi.
+_EMAIL = re.compile(
+    r"(?<![A-Za-z0-9._%+\x80-\U0010ffff-])[A-Za-z0-9._%+\x80-\U0010ffff-]++"
+    r"@[A-Za-z0-9\x80-\U0010ffff-]++(?:\.[A-Za-z0-9\x80-\U0010ffff-]++)++"
+)
 _REPLACEMENTS = ("PROJECT", "EMAIL", "ID")
 
 
@@ -579,10 +584,24 @@ def _disk_holds(disk: GcpDisk) -> bool:
     )
 
 
+_CUSTOM_TIER = re.compile(r"db-custom-(?:.*-)?([0-9]+)-([0-9]+)")  # db-custom-N4-2-4096: 4096 MB
+
+
+def _tier_holds(instance: SqlInstance) -> bool:
+    custom = _CUSTOM_TIER.fullmatch(instance.tier)
+    if custom is None:
+        return True
+    vcpus, memory_mb = map(int, custom.groups())
+    return instance.vcpus in (None, vcpus) and (
+        instance.memory_gib is None or abs(instance.memory_gib - memory_mb / 1024) <= 0.01
+    )
+
+
 def _sql_holds(instance: SqlInstance) -> bool:
     primary = instance.primary_id
     return (
         _in_its_region(instance)
+        and _tier_holds(instance)
         and (instance.nodes == 1 or instance.role == "read_pool")
         and (
             primary is None
@@ -601,6 +620,13 @@ def _alloydb_instance_holds(instance: AlloyDbInstance) -> bool:
     return _in_its_region(instance) and instance.nodes == 1
 
 
+def _spanner_holds(instance: SpannerInstance) -> bool:
+    kind, _, region = instance.config.partition("-")
+    return _location_of(instance.id) == instance.config and instance.region == (
+        region if kind == "regional" else None
+    )
+
+
 def _commitment_holds(commitment: Commitment) -> bool:
     start, end = commitment.starts_at, commitment.ends_at
     return _in_its_region(commitment) and (start is None or end is None or start <= end)
@@ -617,9 +643,11 @@ def _build_bucket(**fields: Any) -> Bucket:
 def _build_line(**fields: Any) -> CostLine:
     line = CostLine(**fields)
     require_unique("credits", ((credit.type,) for credit in line.credits))
+    may_name_it = line.kind in KINDS_WITH_RESOURCE or (
+        line.kind == "commitment_fee" and line.list == "commitments"
+    )
     if (line.list is None) != (line.id is None) or (
-        line.id is not None
-        and (line.kind not in KINDS_WITH_RESOURCE or line.project != _project_of(line.id))
+        line.id is not None and not (may_name_it and line.project == _project_of(line.id))
     ):
         raise BadValueError("inconsistent")
     return line
@@ -656,10 +684,11 @@ def _build_billing_account(**fields: Any) -> BillingAccount:
     ):
         raise BadValueError("inconsistent")
     has_usd = account.total_usd is not None
+    parts: list[CostLine | Credit] = [*account.lines]
+    parts += (credit for line in account.lines for credit in line.credits)
     if any(
-        (part.usd is not None) != has_usd
-        for line in account.lines
-        for part in (line, *line.credits)
+        (part.usd is not None) != has_usd or (account.currency == "USD" and part.usd != part.amount)
+        for part in parts
     ):
         raise BadValueError("inconsistent")
     require_unique(
@@ -804,10 +833,7 @@ _LISTS: Mapping[str, Check] = {
     ),
     "spanner_instances": list_of(
         object_of(
-            _consistent(
-                SpannerInstance,
-                lambda instance: _location_of(instance.id) == instance.config,
-            ),
+            _consistent(SpannerInstance, _spanner_holds),
             {
                 **_NAMED,
                 "config": _short,
@@ -941,7 +967,10 @@ def _check_costs(inventory: GcpInventory, projects: set[str], known: set[tuple[s
     for index, account in enumerate(inventory.billing_accounts):
         where = f".billing_accounts[{index}]"
         if account.month is not None:
-            if not is_last_full_month(account.month, inventory.collected_at):
+            # Python has no year 0.
+            if account.month < "0001" or not is_last_full_month(
+                account.month, inventory.collected_at
+            ):
                 raise BadValueError("inconsistent", f"{where}.month")
             start, end = _bounds(account.month)
             first, last = account.first_usage, account.last_usage

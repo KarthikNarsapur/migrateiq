@@ -35,6 +35,7 @@ CLUSTER_A = "p2/asia-south1/ledger"
 ALLOYDB_A = f"{CLUSTER_A}/ledger-primary"
 BUCKET_A = "p2/asia-south1/shop-images"
 NODES_A = "p1/asia-south1-a/licensed"
+COMMITMENT_A = "p1/asia-south1/one-year"
 
 CORE = "0AAA-0000-0001"
 RAM = "0AAA-0000-0002"
@@ -191,7 +192,7 @@ def bucket(**changes: Any) -> dict[str, Any]:
 
 def commitment(**changes: Any) -> dict[str, Any]:
     return {
-        "id": "p1/asia-south1/one-year",
+        "id": COMMITMENT_A,
         "name": "one-year",
         "region": "asia-south1",
         "state": "active",
@@ -244,6 +245,11 @@ def loose_line(**changes: Any) -> dict[str, Any]:
     """A cost without a resource."""
     own = {"list": None, "id": None, "amount": "85", "usd": "1", "credits": []}
     return line(**own) | changes
+
+
+def fee_of_a_commitment(**changes: Any) -> dict[str, Any]:
+    own = {"list": "commitments", "id": COMMITMENT_A, "kind": "commitment_fee", "price_item": FEE}
+    return line(**own, credits=[]) | changes
 
 
 def with_total(account: dict[str, Any]) -> dict[str, Any]:
@@ -421,7 +427,9 @@ def test_names_that_look_like_a_formula_are_kept_as_they_are(name: str) -> None:
             sql_instance(engine="sqlserver", version="SQLSERVER_2022_ENTERPRISE"),
         ),
         (("sql_instances", 0), sql_instance(tier="db-f1-micro", vcpus=None, shared_core=True)),
-        (("sql_instances", 0), sql_instance(tier="db-perf-optimized-N-8")),
+        (("sql_instances", 0), sql_instance(tier="db-perf-optimized-N-8", vcpus=8, memory_gib=64)),
+        (("sql_instances", 0), sql_instance(tier="db-custom-N4-4-8192", vcpus=4, memory_gib=8)),
+        (("sql_instances", 0), sql_instance(vcpus=None, memory_gib=None)),
         (("sql_instances", 0), sql_instance(memory_gib=None, storage_type=None, storage_gib=None)),
         (("sql_instances", 0), sql_instance(role="read_replica", primary_id="p1/us-east1/gone")),
         (("sql_instances", 0), sql_instance(role="read_replica", primary_id=None)),
@@ -451,6 +459,9 @@ def test_names_that_look_like_a_formula_are_kept_as_they_are(name: str) -> None:
         (ACCOUNT, billing_account(lines=[line(project="p2", id=BUCKET_A, list="buckets")])),
         (ACCOUNT, billing_account(lines=[line(credits=[credit(amount="3", usd="1")])])),
         (ACCOUNT, billing_account(lines=[line(credits=[credit(type="NEW_KIND")])])),
+        (ACCOUNT, billing_account(lines=[fee_of_a_commitment()])),
+        # Rows with different rates in one line: 100 at 80, less 101 at 90.
+        (ACCOUNT, billing_account(lines=[line(amount="-1", usd="0.127777778", credits=[])])),
     ],
 )
 def test_legitimate_values_are_accepted(path: tuple[Any, ...], value: Any) -> None:
@@ -745,6 +756,12 @@ def test_lists_have_the_limits_of_the_contract(path: tuple[Any, ...], limit: int
     assert (error.code, error.where) == ("too_many_items", place(path))
 
 
+def with_a_predefined_tier(document: dict[str, Any]) -> dict[str, Any]:
+    """A `db-custom-` tier fixes the vCPU and memory."""
+    document["sql_instances"][0]["tier"] = "db-perf-optimized-N-2"
+    return document
+
+
 @pytest.mark.parametrize(
     ("path", "low", "high"),
     [
@@ -781,10 +798,10 @@ def test_lists_have_the_limits_of_the_contract(path: tuple[Any, ...], limit: int
 def test_numbers_have_the_limits_of_the_contract(
     path: tuple[Any, ...], low: int | None, high: int
 ) -> None:
-    accept(changed(*path, to=high))
+    accept(with_a_predefined_tier(changed(*path, to=high)))
     outside = [high + 1, -1]
     if low is not None:
-        accept(changed(*path, to=low))
+        accept(with_a_predefined_tier(changed(*path, to=low)))
         outside.append(low - 1)
     for value in outside:
         error = refuse(encode(changed(*path, to=value)))
@@ -808,7 +825,7 @@ def test_counts_that_depend_on_another_field_have_limits() -> None:
 
 @pytest.mark.parametrize("name", ["servers", "sql_instances", "alloydb_instances"])
 def test_memory_is_above_zero(name: str) -> None:
-    accept(changed(name, 0, "memory_gib", to=0.25))
+    accept(with_a_predefined_tier(changed(name, 0, "memory_gib", to=0.25)))
     for zero in (0, 0.0, -0.0):
         assert refuse(encode(changed(name, 0, "memory_gib", to=zero))).code == "out_of_range"
 
@@ -900,6 +917,7 @@ def test_ids_are_unique_in_a_list_and_in_a_known_project(name: str) -> None:
         (("disks", 0), disk(zones=["us-east1-b"]), "inconsistent", "disks[0]"),
         (("disks", 0), disk(zones=["asia-south1-b"]), "inconsistent", "disks[0]"),
         (("disks", 1), regional_disk(id="p1/asia-south1-a/data"), "inconsistent", "disks[1]"),
+        (("disks", 1), regional_disk(zones=[]), "inconsistent", "disks[1]"),
         (
             ("disks", 0, "attached_to"),
             [SERVER_A, "p3/a/b"],
@@ -926,6 +944,14 @@ def test_ids_are_unique_in_a_list_and_in_a_known_project(name: str) -> None:
             "inconsistent",
             "sql_instances[0]",
         ),
+        (("sql_instances", 0, "vcpus"), 4, "inconsistent", "sql_instances[0]"),
+        (("sql_instances", 0, "memory_gib"), 8, "inconsistent", "sql_instances[0]"),
+        (
+            ("sql_instances", 0),
+            sql_instance(tier="db-custom-N4-2-4096", vcpus=4096, memory_gib=4),
+            "inconsistent",
+            "sql_instances[0]",
+        ),
         (("alloydb_clusters",), [], "unknown_resource", "alloydb_instances[0].id"),
         (
             ("alloydb_instances", 0),
@@ -940,6 +966,14 @@ def test_ids_are_unique_in_a_list_and_in_a_known_project(name: str) -> None:
             "alloydb_instances[0]",
         ),
         (("spanner_instances", 0, "config"), "nam3", "inconsistent", "spanner_instances[0]"),
+        (("spanner_instances", 0, "region"), "us-east1", "inconsistent", "spanner_instances[0]"),
+        (("spanner_instances", 0, "region"), None, "inconsistent", "spanner_instances[0]"),
+        (
+            ("spanner_instances", 0),
+            spanner_instance(id="p2/nam3/a", config="nam3"),
+            "inconsistent",
+            "spanner_instances[0]",
+        ),
         (("buckets", 0, "location"), "us", "inconsistent", "buckets[0]"),
         (
             ("buckets", 0, "sizes"),
@@ -1031,6 +1065,12 @@ def test_ids_are_unique_in_a_list_and_in_a_known_project(name: str) -> None:
         ((*LINE, "project"), "p2", "inconsistent", "billing_accounts[0].lines[0]"),
         ((*LINE, "kind"), "tax", "inconsistent", "billing_accounts[0].lines[0]"),
         ((*LINE, "kind"), "commitment_fee", "inconsistent", "billing_accounts[0].lines[0]"),
+        (
+            ACCOUNT,
+            billing_account(lines=[fee_of_a_commitment(kind="tax")]),
+            "inconsistent",
+            "billing_accounts[0].lines[0]",
+        ),
     ],
 )
 def test_values_that_contradict_each_other_are_refused(
@@ -1095,6 +1135,18 @@ def test_usd_is_in_all_amounts_or_in_none() -> None:
     assert account.warnings == ("no_usd",)
 
 
+def test_a_bill_in_usd_has_the_same_amounts_twice() -> None:
+    def in_usd(usd: str | None, credit_usd: str | None) -> dict[str, Any]:
+        lines = [line(amount="7", usd=usd, credits=[credit(amount="-2", usd=credit_usd)])]
+        return changed(*ACCOUNT, to=billing_account(currency="USD", lines=lines))
+
+    assert accept(in_usd("7.0", "-2")).billing_accounts[0].total_usd == 5
+    # The last one has the right total.
+    for usd, credit_usd in ((None, None), ("7", "-1"), ("8", "-2"), ("6", "-1")):
+        error = refuse(encode(in_usd(usd, credit_usd)))
+        assert (error.code, error.where) == ("inconsistent", "billing_accounts[0]")
+
+
 def test_a_credit_that_ends_does_not_belong_to_the_price() -> None:
     credits = [
         credit(amount="-10", usd="-1"),
@@ -1125,6 +1177,14 @@ def test_a_credit_that_ends_does_not_belong_to_the_price() -> None:
         (f"export_{FAKE_BILLING_ACCOUNT.replace('-', '_')}", "export_ID"),
         ("bill of someone@example.com, 2026", "bill of EMAIL, 2026"),
         ("a.b+c@mail.example.com", "EMAIL"),
+        ("m\u00fcller@example.com", "EMAIL"),
+        ("info@b\u00fccher.example", "EMAIL"),
+        # Hindi, with vowel signs, which are not letters for Python
+        (
+            "of \u0938\u0902\u092a\u0930\u094d\u0915"
+            "@\u0921\u0947\u091f\u093e.\u092d\u093e\u0930\u0924",
+            "of EMAIL",
+        ),
         ("shop@", "shop@"),
         ("shop@home", "shop@home"),
         ("0101010-F0FFF0-10AB10", "0101010-F0FFF0-10AB10"),
@@ -1199,6 +1259,39 @@ def test_the_month_before_january_is_december() -> None:
     assert summarise(accept(document)).warnings == {}
 
 
+@pytest.mark.parametrize(
+    ("collected_at", "month"), [("0001-01-05T00:00:00Z", "0000-12"), ("0001-02-05T00:00:00Z", None)]
+)
+def test_the_first_year_does_not_raise(collected_at: str, month: str | None) -> None:
+    document = changed("collected_at", to=collected_at)
+    account = billing_account(month=month or "0001-01", first_usage=None, last_usage=None)
+    document["billing_accounts"][0] = account
+    if month is None:
+        assert summarise(accept(document)).month == "0001-01"
+    else:
+        error = refuse(encode(document))
+        assert (error.code, error.where) == ("inconsistent", "billing_accounts[0].month")
+
+
+def test_the_last_year_does_not_raise() -> None:
+    document = changed("collected_at", to="9999-12-31T23:59:59Z")
+    document["billing_accounts"][0] = billing_account(
+        month="9999-11", first_usage="9999-11-01T08:00:00Z", last_usage="9999-12-01T07:00:00Z"
+    )
+    assert summarise(accept(document)).warnings == {}
+
+
+@pytest.mark.parametrize(
+    "known",
+    ["COMMITTED_USAGE_DISCOUNT", "COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE", "DISCOUNT"]
+    + ["FEE_UTILIZATION_OFFSET", "FREE_TIER", "PROMOTION", "RESELLER_MARGIN"]
+    + ["SPENDING_BASED_DISCOUNT", "SUBSCRIPTION_BENEFIT", "SUSTAINED_USAGE_DISCOUNT"],
+)
+def test_a_credit_type_of_google_is_not_a_warning(known: str) -> None:
+    account = billing_account(lines=[line(credits=[credit(type=known)])])
+    assert accept(changed(*ACCOUNT, to=account)).billing_accounts[0].warnings == ()
+
+
 def test_a_credit_that_we_do_not_know_is_a_warning() -> None:
     account = billing_account(lines=[line(credits=[credit(type="UNKNOWN")])])
     found = accept(changed(*ACCOUNT, to=account)).billing_accounts[0]
@@ -1246,6 +1339,12 @@ def test_different_currencies_are_never_added_together() -> None:
     summary = summarise(accept(document))
     assert summary.cost_by_currency == {"INR": Decimal("22957.246913578"), "USD": Decimal(7)}
     assert summary.without_cost == {}
+
+
+def test_the_month_comes_from_an_account_with_a_cost() -> None:
+    document = valid()
+    document["billing_accounts"].reverse()
+    assert summarise(accept(document)).month == "2026-11"
 
 
 def test_missing_cost_stays_missing() -> None:
@@ -1388,7 +1487,9 @@ def test_the_largest_realistic_file_stays_within_time_and_memory() -> None:
     assert peak < 300 * 2**20
 
 
-@pytest.mark.parametrize("piece", ["a" * 255 + "@", "a@" * 128, "a@a." * 64, "a@a" + ".a" * 126])
+@pytest.mark.parametrize(
+    "piece", ["a" * 255 + "@", "a@" * 128, "a@a." * 64, "a@a" + ".a" * 126, "\u0915" * 255 + "@"]
+)
 def test_replacing_e_mail_addresses_takes_linear_time(piece: str) -> None:
     names = [price_item(id=f"0CCC-0000-{n:04}", name=piece) for n in range(9_000)]
     started = time.process_time()
