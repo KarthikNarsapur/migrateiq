@@ -45,7 +45,7 @@ export interface AzureItem {
   readonly count: number;
   readonly multiAz: boolean;
   readonly currency: string | null;
-  /** Last month, in `currency`. */
+  /** Last month, in `currency`. An estimate when the move has azurePricesAsOf. */
   readonly today: Money;
   readonly todayUsd: Money;
   readonly awsOnDemand: Money;
@@ -70,6 +70,11 @@ export interface AzureTotal {
 
 export interface AzureMove {
   readonly pricesAsOf: string;
+  /**
+   * Not null when the file has no cost. Every `today` and total is then an estimate from Microsoft's
+   * public list prices of this date, in USD, and never what the customer pays.
+   */
+  readonly azurePricesAsOf: string | null;
   readonly totals: readonly AzureTotal[];
   /** USD a month, for the compared items only. A saving below zero means that AWS costs more. */
   readonly comparison: {
@@ -184,6 +189,8 @@ function parseMove(value: unknown): AzureMove {
   const items = list(move.items, MAX_ITEMS, parseItem);
   return {
     pricesAsOf: date(move.prices_as_of),
+    // Results stored before this field existed do not have it.
+    azurePricesAsOf: orNull(move.azure_prices_as_of ?? null, date),
     totals: list(move.totals, MAX_SUBSCRIPTIONS, (one) => ({
       currency: currency(one.currency),
       total: money(one.total),
@@ -219,6 +226,13 @@ function parseMove(value: unknown): AzureMove {
   };
 }
 
+/** List prices are in USD, and never stand beside a cost from the file. */
+function checkEstimate({ totals, items, notAnalysed }: AzureMove, month: string | null): void {
+  check(month === null && notAnalysed.length === 0);
+  check(totals.every((one) => one.currency === "USD" && one.notAnalysed === "0.00"));
+  check(items.every((one) => one.currency === null || one.currency === "USD"));
+}
+
 function parse(value: unknown, reports: unknown): AzureEstate {
   const azure = record(value);
   check(isUtcTimestamp(azure.collected_at));
@@ -241,6 +255,8 @@ function parse(value: unknown, reports: unknown): AzureEstate {
   const move = orNull(azure.move, parseMove);
   const moveUnavailable = orNull(azure.move_unavailable, code);
   check((move === null) !== (moveUnavailable === null));
+  // Without a month there is no cost either: checked above.
+  if (move !== null && move.azurePricesAsOf !== null) checkEstimate(move, month);
   return {
     kind: "azure_estate",
     reports: reports === true,

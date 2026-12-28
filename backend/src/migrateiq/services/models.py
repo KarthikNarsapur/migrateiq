@@ -34,6 +34,8 @@ _PRICING_SOURCES = {
 
 # The field of the stored result with the source of the prices for its savings and move.
 ADVICE_SOURCE = "advice_pricing_source"
+# Of the Azure side of a move, when it is an estimate at list prices.
+ESTIMATE_SOURCE = "azure_pricing_source"
 
 UPLOAD_EXPIRY_SECONDS = 300
 GUARDDUTY_TAG = "GuardDutyMalwareScanStatus"

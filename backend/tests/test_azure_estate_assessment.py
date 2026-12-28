@@ -155,7 +155,13 @@ def shown(assessment: SimpleNamespace) -> dict[str, Any]:
 def built(file: dict[str, Any], logger: Any = None) -> dict[str, Any]:
     """The `azure` part of the stored document."""
     found = azure_document(
-        "a", accept(file), MUMBAI, lambda _: fresh(PRICES), lambda _: fresh(SIZES), logger
+        "a",
+        accept(file),
+        MUMBAI,
+        lambda _: fresh(PRICES),
+        lambda _: fresh(SIZES),
+        lambda _: None,
+        logger,
     )["azure"]
     assert isinstance(found, dict)
     return found
@@ -427,6 +433,7 @@ class TestResult:
                 ],
                 "move": {
                     "prices_as_of": today,
+                    "azure_prices_as_of": None,
                     "totals": [
                         {
                             "currency": "USD",
@@ -935,7 +942,9 @@ class TestDocument:
     def test_the_date_is_that_of_the_older_prices(self, older: int) -> None:
         found = [fresh(PRICES), fresh(SIZES)]
         found[older]._generated_at -= timedelta(days=2)
-        move = azure_estate._move(accept(estate()), MUMBAI, lambda _: found[0], lambda _: found[1])
+        move = azure_estate._move(
+            accept(estate()), MUMBAI, lambda _: found[0], lambda _: found[1], lambda _: None
+        )
         assert move["prices_as_of"] == found[older].generated_at.date().isoformat()
 
     @pytest.mark.parametrize(

@@ -123,7 +123,8 @@ export function AzureScreen({
                   <li>
                     <strong>Costs.</strong> With an Enterprise Agreement, an administrator can switch off that
                     readers see them (<strong>AO view charges</strong>). With a Microsoft Customer Agreement or
-                    a partner there are similar settings.
+                    a partner there are similar settings. Without costs, the comparison is an estimate from
+                    Microsoft's public list prices.
                   </li>
                   <li>
                     <strong>Reservations and savings plans.</strong> With pay-as-you-go, Azure does not give
