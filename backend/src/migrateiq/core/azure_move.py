@@ -145,6 +145,7 @@ class Reason(StrEnum):
     SECOND_REGION = "second_region"
     PREMIUM_STORAGE = "premium_storage"
     ZONE_COPIES = "zone_copies"  # of a disk
+    NO_AZURE_PRICE = "no_azure_price"  # only in an estimate: no list price fits it
 
 
 class Note(StrEnum):
@@ -194,6 +195,7 @@ class NoSaving(StrEnum):
     NOTHING_COMPARED = "nothing_compared"
     NO_USD = "no_usd"
     SHARE_TOO_SMALL = "share_too_small"
+    TOO_FEW_PRICES = "too_few_azure_prices"  # only in an estimate
 
 
 @dataclass(frozen=True, slots=True)

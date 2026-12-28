@@ -28,7 +28,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-"migrateiq.core" = ["*.json", "price_snapshots/*.json", "service_prices/*.json"]
+"migrateiq.core" = ["*.json", "price_snapshots/*.json", "service_prices/*.json", "azure_prices/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
