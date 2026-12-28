@@ -102,7 +102,8 @@ When no subscription in the file has a cost, the Azure side is Microsoft's publi
 - The reason `no_azure_price` means that we have no list price that fits the item. The reasons that come from a bill do not occur: `no_cost`,
   `created_after_the_month_began`, `count_can_differ`, `price_far_below_cost` and `cost_not_only_blobs`. Nor do the notes `today_has_backups` and `today_has_requests`.
 - `no_saving` can be `too_few_azure_prices`: fewer than 80 percent of the items that cost money have an Azure list price that fits.
-- `azure_pricing_source` (`azure-retail-prices`) is at the top of the stored document, and is checked before every answer and report.
+- `azure_pricing_source` (`azure-retail-prices`) is at the top of the stored document, and is checked before every answer and report. A document with only one of
+  the date and the source is refused, and so is one with totals but neither a `month` nor the date.
 
 `move` is null with a code in `move_unavailable` in these cases. Everything else is then still right:
 

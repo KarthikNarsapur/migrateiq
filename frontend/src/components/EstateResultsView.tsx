@@ -4,7 +4,8 @@
  * from the customer's file.
  *
  * A caller gives the parsed result in the form of AzureEstate, whatever the cloud calls its subscriptions, and
- * one `EstateWords`. AzureResultsView.tsx is the example.
+ * one `EstateWords`. An estimate must have `azurePricesAsOf`: without it the list prices are shown as a bill.
+ * AzureResultsView.tsx is the example.
  */
 
 import type { AppConfig } from "../config";
@@ -22,6 +23,8 @@ type Estate = Omit<AzureEstate, "kind" | "counts"> & { readonly counts: Readonly
 
 /** What differs from cloud to cloud. */
 export interface EstateWords {
+  /** "azure", for the IDs in the page. */
+  readonly code: string;
   readonly cloud: string;
   /** "an Azure list price" */
   readonly aListPrice: string;
@@ -29,6 +32,8 @@ export interface EstateWords {
   readonly place: string;
   /** The kind that becomes S3, which has no type to name. */
   readonly storageKind: string;
+  /** What one item can stand for several of. */
+  readonly members: string;
   /** The label, the amount and the part of the file of each row. */
   readonly data: ReadonlyArray<readonly [string, "disksGb" | "databasesGb" | "blobsGb", string]>;
   readonly preview: string;
@@ -334,7 +339,7 @@ function itemRow(one: AzureItem, subscriptions: ReadonlyMap<string, string>, isE
       )}
       {one.resourcesCount > 1 && (
         <details className="more">
-          <summary>{grouped(one.resourcesCount)} databases and pools</summary>
+          <summary>{grouped(one.resourcesCount)} {words.members}</summary>
           <Sentences
             items={[
               ...one.resources.map((resource) => <bdi key={resource}>{resource.split("/").at(-1)}</bdi>),
@@ -410,7 +415,7 @@ function Items({
               {withoutAwsPrice > 0 && `${things(withoutAwsPrice)} ${withoutAwsPrice === 1 ? "has" : "have"} no AWS price.`}
             </p>
             <FilteredTable
-              id="azure-kind"
+              id={`${words.code}-kind`}
               label={title}
               columns={columns(isEstimate, words.cloud)}
               items={items}

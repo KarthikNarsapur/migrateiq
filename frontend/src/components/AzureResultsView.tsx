@@ -8,10 +8,12 @@ import { EstateResultsView, type EstateWords } from "./EstateResultsView";
 export const PREVIEW = "The figures have not yet been checked against a real Azure bill.";
 
 const WORDS: EstateWords = {
+  code: "azure",
   cloud: "Azure",
   aListPrice: "an Azure list price",
   place: "subscription",
   storageKind: "storage_accounts",
+  members: "databases and pools",
   data: [
     ["Disks", "disksGb", "disks"],
     ["Databases", "databasesGb", "databases"],

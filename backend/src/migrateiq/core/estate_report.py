@@ -89,7 +89,6 @@ class EstateWords:
     list_source: str  # and of an estimate
     codes: ModuleType  # the tables for the codes, with the names of those in core/azure_words.py
     data: tuple[tuple[str, str, str], ...]  # label, field of `data` and part of the file
-    csv_columns: _Row  # CSV_COLUMNS with the name of the cloud
     preview: str
     today: str
     see_warnings: str
@@ -98,8 +97,33 @@ class EstateWords:
     not_analysed: str
     items: str
     hidden: str
-    estimate_note: str  # before the figures of an estimate, with {day}
-    estimate: Mapping[str, str]  # a text for a bill, and what an estimate has in its place
+    estimate_note: str  # what follows "This is an estimate.", with {day}
+    # What an estimate has in place of the texts for a bill: _OF_A_BILL and three of those above.
+    estimate: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        """No cloud can leave out what a reader must know."""
+        bill = (*_OF_A_BILL, self.only_compared, self.shares, self.items)
+        said = (self.preview, *(self.estimate.get(text, "") for text in bill))
+        if not all(text.strip() for text in said) or "{day}" not in self.estimate_note:
+            raise ValueError("the words lack a warning")
+
+
+_OF_A_BILL = (
+    HOURS,
+    ALL_PRICED,
+    ALL_ANALYSED,
+    "Today (last month, in the currency)",
+    "Today (last month, USD)",
+    "Today",
+    "Today (USD)",
+    "Their cost today",
+    "Part of their cost today with an unsure AWS price",
+    "Part of today's cost with an unsure AWS price",
+    "Parts of today's cost",
+    "Share of the cost that we analysed",
+    "of today's cost",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +142,7 @@ def _say(move: Mapping[str, Any] | None, text: str, words: EstateWords) -> str:
     """The words for a bill, or those for an estimate."""
     if move is None or _list_prices(move, words) is None:
         return text
-    return words.estimate.get(text, text)
+    return words.estimate[text]
 
 
 def _estimate(move: Mapping[str, Any], words: EstateWords) -> list[str]:
@@ -126,7 +150,7 @@ def _estimate(move: Mapping[str, Any], words: EstateWords) -> list[str]:
     day = _list_prices(move, words)
     if day is None:
         return []
-    return [words.estimate_note.format(day=_day(day))]
+    return [f"This is an estimate. {words.estimate_note.format(day=_day(day))}"]
 
 
 def _money(currency: str, amount: str | None) -> str:
@@ -402,9 +426,10 @@ def _csv_rows(
     estate: Mapping[str, Any], assessment_id: str, generated: str, words: EstateWords
 ) -> Iterator[_Row]:
     move = estate["move"]
-    columns = words.csv_columns
-    yield columns._replace(
-        today=_say(move, columns.today, words), today_usd=_say(move, columns.today_usd, words)
+    yield CSV_COLUMNS._replace(
+        today=_say(move, CSV_COLUMNS.today, words),
+        today_usd=_say(move, CSV_COLUMNS.today_usd, words),
+        resources=f"{words.cloud} resources",
     )
     yield _Row("Report", "Preview", notes=words.preview)
     yield _Row("Report", "Assessment", assessment_id)
@@ -791,8 +816,10 @@ def _items(pages: _Pages, move: Mapping[str, Any], words: EstateWords) -> None:
     _paragraph(pages, _say(move, words.items, words))
     pages.advance(4)
     shown = _cut(pages, move["items"], move["items_count"], "first")
-    titles = (f"{words.cloud} resource", *(_say(move, one.title, words) for one in _ITEMS[1:]))
-    table = [replace(one, title=title) for one, title in zip(_ITEMS, titles, strict=True)]
+    table = [replace(_ITEMS[0], title=f"{words.cloud} resource")]
+    for one in _ITEMS[1:]:
+        title = _say(move, one.title, words) if one.title in _OF_A_BILL else one.title
+        table.append(replace(one, title=title))
     _table(pages, table, (_item_row(one, words) for one in shown))
 
 
@@ -839,7 +866,8 @@ def _named(names: Sequence[str]) -> str:
 
 
 def _require_presentable(document: Mapping[str, Any], words: EstateWords) -> None:
-    """Rule 13, checked before anything else is read."""
+    """Rule 13, checked before anything else is read. An estimate must say that it is one: it has a
+    date and a source, or neither, and without a month of a bill there are no totals of one."""
     if (
         document.get("kind") != f"{words.code}_estate"
         or document.get("customer_presentable") is not True
@@ -850,8 +878,14 @@ def _require_presentable(document: Mapping[str, Any], words: EstateWords) -> Non
         )
         or (
             move is not None
-            and _list_prices(move, words) is not None
-            and document.get(f"{words.code}_pricing_source") != words.list_source
+            and document.get(f"{words.code}_pricing_source")
+            != (None if _list_prices(move, words) is None else words.list_source)
+        )
+        or (
+            move is not None
+            and _list_prices(move, words) is None
+            and document[words.code]["month"] is None
+            and any(one["total"] is not None for one in move["totals"])
         )
     ):
         raise ReportRefusedError("not_customer_presentable")
