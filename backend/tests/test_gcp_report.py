@@ -145,6 +145,11 @@ class TestWords:
             assert f" than {number:.0%}".replace("%", " percent") in text
         assert MIN_HISTORY_HOURS == 7 * 24 and "one week" in note["short_history"]
         assert estate_move.USAGE_WINDOW.days == 14 and "14 days" in note["ran_part_of_the_time"]
+        assert (
+            f"{GP3_IOPS:,} IOPS or {gcp_move.INCLUDED_MIBPS} MiB/s"
+            in note["performance_not_included"]
+        )
+        assert "first five days" in reason["discount_not_final"]
         assert f"{GP3_IOPS:,} IOPS" in note["performance_not_included"]
         assert f"{estate_move.MAX_DATABASE_GIB // 1024} TiB" in note["storage_above_limit"]
         assert gcp_inventory.LAST_DAY_OF_CHANGES == 5

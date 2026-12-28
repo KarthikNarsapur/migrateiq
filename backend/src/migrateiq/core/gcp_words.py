@@ -66,6 +66,10 @@ REASON = {
     "created_after_the_month_began": (
         "It was created after the month of the bill began, so the bill has no full month of it."
     ),
+    "discount_not_final": (
+        "The file was made in the first five days of a month. Google can still add its sustained"
+        " use discount for the month before."
+    ),
     "no_cost": "The file does not have its cost of last month, or the cost is not above zero.",
     "bill_incomplete": "The bill does not have the whole month.",
     "two_bills": "Two billing accounts paid for it last month, so its cost is not in one place.",
@@ -133,6 +137,10 @@ NOTE = {
         "The speed of this type of disk follows from its size. A small server can have less, so the"
         " AWS price can be too high."
     ),
+    "lower_performance": (
+        "Google allows it more IOPS than one gp3 volume of its size can have. We matched it with"
+        " gp3 at its limit. Check whether it needs more."
+    ),
     "shared_by_several_servers": (
         "Several servers use this disk. We match such a disk only with an io2 volume."
     ),
@@ -152,13 +160,18 @@ NOTE = {
         "It has more than 16 TiB of storage. That is the largest size in the AWS price list."
     ),
     "performance_not_included": (
-        "It has more than 3,000 IOPS in Google Cloud. The AWS price has no extra disk speed."
+        "It has more than 3,000 IOPS or 140 MiB/s in Google Cloud. The AWS price has no extra disk"
+        " speed, so it can be too low."
     ),
     "check_alloydb_features": (
         "The match is Aurora PostgreSQL. Check whether you use the columnar engine or the AI"
         " features of AlloyDB, which have no equal there."
     ),
     "some_instances_stopped": "Some of its instances are stopped. They are not in the AWS price.",
+    "minimum_object_size": (
+        "S3 bills each object in some of its cheaper classes as at least 128 KB. With many small"
+        " objects the AWS price is too low."
+    ),
     "archive_can_be_cheaper": (
         "It has Archive storage. S3 also has cheaper classes for it, if waiting hours for a file is"
         " fine."
@@ -179,8 +192,9 @@ NO_SAVING = {
     "nothing_compared": "Nothing in the file can be compared.",
     "no_usd": "At least one bill has no rate to USD, and we make up no exchange rate.",
     "share_too_small": (
-        "Less than 80 percent of the Google Cloud amounts that we analysed can be compared. The sum"
-        " of a few items would look like the saving of the whole move."
+        "Less than 80 percent of the Google Cloud amounts that we analysed can be compared."
+        " Commitment fees that we cannot give to a resource count as not compared. The sum of a"
+        " few items would look like the saving of the whole move."
     ),
 }
 OTHER_NO_SAVING = "This report cannot name the reason."

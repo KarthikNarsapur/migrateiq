@@ -37,8 +37,9 @@ ONLY_COMPARED = (
 )
 SHARES = (
     "Compared, not compared and not analysed add up to the total, which is today's cost from above."
-    " The share is the compared part of what we analysed. Each amount is rounded to cents, so a sum"
-    " can differ by a few cents."
+    " The share is the compared part of what we analysed. Commitment fees that we cannot give to a"
+    " resource make it smaller. Each amount is rounded to cents, so a sum can differ by a few"
+    " cents."
 )
 NOT_ANALYSED = (
     "These costs belong to no item in the file, or are for something that we do not compare, such"

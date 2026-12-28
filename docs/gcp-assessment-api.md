@@ -161,7 +161,9 @@ In Google Cloud a project has a name and resources, and a billing account has th
 - An item is compared exactly when `reasons` is empty. A saving below zero means that AWS costs more. With no saving to state, both are null and `no_saving` has the reason. **New** are
   `no_bill`, `bill_without_resources` and `bill_incomplete`.
 - `region` of an item is its place in Google: for Spanner the configuration, such as `regional-asia-south1`, and for a bucket the location, such as `asia`.
-- `compared_share`, the order and the limits of `items` (500 here, 5,000 in the CSV), `resources` (20) and `not_compared` are as for Azure.
+- `compared_share` is `compared` divided by `compared` + `not_compared` + the `commitment_fees_not_assigned` of the currency, because those fees belong to items that we cannot name. Below 0.80, `no_saving` is
+  `share_too_small`.
+- The order and the limits of `items` (500 here, 5,000 in the CSV), `resources` (20) and `not_compared` are as for Azure.
 - `data` is an upper estimate of the data to move for one copy. Google can charge for sending it out. It waives that only for a customer who leaves, on request.
 
 `move` is null with a code in `move_unavailable` in these cases. Everything else is then still right:
