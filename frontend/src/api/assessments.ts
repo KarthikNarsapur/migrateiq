@@ -458,7 +458,7 @@ function historyRow(value: unknown): HistoryRow | null {
   const { kind = "servers" } = value;
   if (typeof id !== "string" || !UUID.test(id) || !isUtcTimestamp(createdAt) || !STATUSES.has(status)) return null;
   if (kind !== "servers" && kind !== "aws_account" && kind !== "azure_estate") return null;
-  if (typeof connected !== "boolean" || (connected && kind !== "aws_account") || (status === "READING" && !connected)) return null;
+  if (typeof connected !== "boolean" || (connected && kind === "servers") || (status === "READING" && !connected)) return null;
   // Counted in code points, as the backend does.
   if (typeof name !== "string" || name === "" || [...name].length > MAX_FILE_NAME_LENGTH) return null;
   if (servers !== null) {

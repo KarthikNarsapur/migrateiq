@@ -1,7 +1,9 @@
 /** The parts of a page that explains steps to do in AWS or Azure. */
 
 import { Fragment, useState, type ReactNode } from "react";
-import { CheckIcon, ScanIcon } from "../landing/icons";
+import { ArrowRightIcon, CheckIcon, ScanIcon } from "../landing/icons";
+import type { Route } from "../router";
+import { RouteLink } from "../shell/RouteLink";
 
 export function Step({ number, title, children }: { readonly number: number; readonly title: string; readonly children: ReactNode }) {
   return (
@@ -32,6 +34,20 @@ export function Points({ items }: { readonly items: readonly ReactNode[] }) {
     </ul>
   );
 }
+
+/** The way to the page where an account or subscriptions are connected instead. */
+export const ConnectCard = ({ to, link, children }: { readonly to: Route; readonly link: string; readonly children: ReactNode }) => (
+  <section className="lp-card" aria-labelledby="connect-heading">
+    <h2 id="connect-heading">Without a script</h2>
+    <p>{children}</p>
+    <div className="actions connect-link">
+      <RouteLink to={to} className="lp-btn btn-secondary">
+        {link}
+        <ArrowRightIcon className="icon icon-sm" />
+      </RouteLink>
+    </div>
+  </section>
+);
 
 /** What happens to the file of a script. */
 export const ScanNote = () => (

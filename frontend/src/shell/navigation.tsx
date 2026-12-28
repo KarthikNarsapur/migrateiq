@@ -67,7 +67,7 @@ export const NAV_OPTIONS: readonly NavOption[] = [
       { label: "New assessment", route: { name: "azure-to-aws" } },
       { label: "History", route: { name: "azure-history" } },
     ],
-    routes: ["azure-to-aws", "azure-history"],
+    routes: ["azure-to-aws", "azure-history", "azure-connect"],
   },
   {
     id: "gcp-to-aws",

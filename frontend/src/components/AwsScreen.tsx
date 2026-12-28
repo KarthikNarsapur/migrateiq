@@ -16,14 +16,13 @@ import {
 import READ_ACTIONS from "../connect/readActions.json";
 import { AlertIcon, ArrowRightIcon, DownloadIcon } from "../landing/icons";
 import { AWS_GUARD_MESSAGES } from "../messages";
-import { RouteLink } from "../shell/RouteLink";
 import type { AssessmentTracker, TrackedAssessment } from "../tracker/tracker";
 import { SCRIPT_FILE_TYPES, JSON_TYPE } from "../upload/guard";
 import { ErrorNotice } from "./ErrorNotice";
 import { FileField } from "./FileField";
 import { MoveFields, NO_MOVE, readMove, type MoveDraft, type MoveProblem } from "./MoveFields";
 import { RunningPanel } from "./RunningPanel";
-import { Command, Points, ScanNote, Step } from "./Steps";
+import { Command, ConnectCard, Points, ScanNote, Step } from "./Steps";
 import { useUpload } from "./useUpload";
 
 /** Set by collector.plugin.ts: the address of the script on this site, and its SHA-256. */
@@ -215,16 +214,9 @@ export function AwsScreen({
 
         <div className="start-side">
           {canConnect && (
-            <section className="lp-card" aria-labelledby="connect-heading">
-              <h2 id="connect-heading">Without a script</h2>
-              <p>Create a read-only role in your AWS account, and MigrateIQ can read the account itself.</p>
-              <div className="actions connect-link">
-                <RouteLink to={{ name: "aws-connect" }} className="lp-btn btn-secondary">
-                  Connect an AWS account
-                  <ArrowRightIcon className="icon icon-sm" />
-                </RouteLink>
-              </div>
-            </section>
+            <ConnectCard to={{ name: "aws-connect" }} link="Connect an AWS account">
+              Create a read-only role in your AWS account, and MigrateIQ can read the account itself.
+            </ConnectCard>
           )}
           <section className="lp-card" aria-labelledby="safe-heading">
             <h2 id="safe-heading">Before you run it</h2>

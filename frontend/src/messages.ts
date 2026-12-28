@@ -15,7 +15,7 @@ export interface UserMessage {
 
 const CONNECTION_NOT_FOUND = "This connection was not found. It may already be disconnected.";
 
-export type ErrorContext = "default" | "report" | "delete" | "history" | "aws" | "azure" | "azure-start" | "connections" | "connection-test" | "connection-read";
+export type ErrorContext = "default" | "report" | "delete" | "history" | "aws" | "azure" | "azure-start" | "connections" | "connection-test" | "connection-read" | "azure-connections" | "azure-connection-test" | "azure-connection-read";
 
 /** For testing a connection and reading an account. Null: the general words below are right. */
 function describeConnectionAction(error: unknown, reads: boolean): string | null {
@@ -36,6 +36,34 @@ function describeConnectionAction(error: unknown, reads: boolean): string | null
     return "We could not confirm that the reading started. Look in the AWS to AWS history before you try again, because AWS charges you for each reading.";
   }
   return status !== null && status < 500 && status !== 429 ? "Something went wrong. Try again later." : null;
+}
+
+/** For connections to Azure. The codes are those of docs/azure-connect-design.md. */
+const AZURE_CONNECTION_CODES: ReadonlyMap<string | null, string> = new Map([
+  ["azure_not_available", "Azure cannot be connected at the moment. Use the script and upload its file instead."],
+  ["too_many_connections", "You already have 10 connections, AWS and Azure together. Disconnect one you do not need, then try again."],
+  ["ids_missing", "Enter the directory ID and the application ID in the setup steps, then test again."],
+  ["invalid_ids", "The IDs were not accepted. Copy both again from the end of the commands."],
+  ["ids_fixed", "This connection has worked with other IDs, so they cannot be changed. For another directory or application, add a new connection."],
+]);
+
+function describeAzureConnection(error: unknown, context: ErrorContext): string | null {
+  const status = error instanceof ApiError ? error.status : null;
+  const known = error instanceof ApiError ? AZURE_CONNECTION_CODES.get(error.code) : undefined;
+  if (known !== undefined) return known;
+  if (context === "azure-connections") {
+    if (status === 400) return "The request was not accepted. Use only ordinary letters, numbers and signs in the name.";
+    if (status === 404) return CONNECTION_NOT_FOUND;
+    return status === 409 ? "The connection changed at the same moment. Look at the list, then try again." : null;
+  }
+  const reads = context === "azure-connection-read";
+  if (reads && status === 409) {
+    return "The subscriptions are being read already, or their connection is not in the state Connected. Look in the Azure to AWS history, or test the connection, then try again.";
+  }
+  if (reads && (status === null ? !(error instanceof SessionExpiredError) : status >= 500)) {
+    return "We could not confirm that the reading started. Look in the Azure to AWS history before you try again: you have 5 readings a day.";
+  }
+  return describeConnectionAction(error, reads);
 }
 
 export function describeError(error: unknown, context: ErrorContext = "default"): UserMessage {
@@ -80,6 +108,10 @@ export function describeError(error: unknown, context: ErrorContext = "default")
   }
   if (context === "connection-test" || context === "connection-read") {
     const text = describeConnectionAction(error, context === "connection-read");
+    if (text !== null) return { text, correlationId: error instanceof ApiError ? error.correlationId : null };
+  }
+  if (context === "azure-connections" || context === "azure-connection-test" || context === "azure-connection-read") {
+    const text = describeAzureConnection(error, context);
     if (text !== null) return { text, correlationId: error instanceof ApiError ? error.correlationId : null };
   }
   if (error instanceof SessionExpiredError) {

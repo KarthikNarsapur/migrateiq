@@ -88,6 +88,7 @@ describe("routes", () => {
     ["/aws-to-aws/connect", { name: "aws-connect" }],
     ["/azure-to-aws", { name: "azure-to-aws" }],
     ["/azure-to-aws/history", { name: "azure-history" }],
+    ["/azure-to-aws/connect", { name: "azure-connect" }],
     ["/gcp-to-aws", { name: "gcp-to-aws" }],
     [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],
   ])("%s goes both ways", (path, route) => {
@@ -95,7 +96,7 @@ describe("routes", () => {
     expect(pathFor(route)).toBe(path);
   });
 
-  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/aws-to-aws/history/", "/azure-to-aws/connect", "/azure-to-aws/new", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
+  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/aws-to-aws/history/", "/azure-to-aws/connect/", "/azure-to-aws/new", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
     "unknown path %s shows the overview and asks for nothing of its own",
     (path) => {
       expect(parseRoute(path)).toEqual({ name: "overview" });
