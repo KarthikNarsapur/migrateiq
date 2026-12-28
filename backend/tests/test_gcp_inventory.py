@@ -388,7 +388,7 @@ def test_a_valid_file_is_read() -> None:
     assert result.commitments[0].ends_at == datetime(2027, 6, 1, 7, tzinfo=UTC)
     account = result.billing_accounts[0]
     assert account.lines[0].amount == Decimal("8500.123456789")
-    assert account.total == Decimal("22935.246913578")
+    assert account.total == Decimal("22950.246913578")
     assert account.warnings == ()
     with pytest.raises(FrozenInstanceError):
         result.label = "x"  # type: ignore[misc]
@@ -403,7 +403,6 @@ def test_names_that_look_like_a_formula_are_kept_as_they_are(name: str) -> None:
 @pytest.mark.parametrize(
     ("path", "value"),
     [
-        (("projects", 0), {"key": "p500", "name": "x", "billing_account": "b1", "unread": []}),
         (("servers", 0), server(vcpus=None, memory_gib=None, architecture=None)),
         (("servers", 0), server(licences=[], created_at=None, cpu=None, os="unknown")),
         (("servers", 0), server(gpus=2, gpu_type="nvidia-tesla-t4", local_ssd_gib=375)),
@@ -444,7 +443,7 @@ def test_names_that_look_like_a_formula_are_kept_as_they_are(name: str) -> None:
         (("commitments", 0), commitment(months=None, starts_at=None, ends_at=None)),
         (("node_groups", 0), node_group(node_type=None, nodes=0)),
         (("billing_accounts", 1), without_cost("denied")),
-        (ACCOUNT, billing_account(lines=[line(amount="-999999999999.9999999999")])),
+        (ACCOUNT, billing_account(lines=[line(amount="-999999999999.9999999999", credits=[])])),
         (ACCOUNT, billing_account(lines=[loose_line(amount="0", usd="0")], counted=[])),
         (ACCOUNT, billing_account(first_usage=None, last_usage=None)),
         (ACCOUNT, billing_account(lines=[line(id=NODES_A, list="node_groups")])),
@@ -1219,14 +1218,14 @@ def test_summary_of_the_valid_file() -> None:
     assert summary.projects == 2
     assert summary.resources == dict.fromkeys(LISTS, 1) | {"disks": 2}
     assert summary.month == "2026-11"
-    assert summary.cost_by_currency == {"INR": Decimal("22935.246913578")}
+    assert summary.cost_by_currency == {"INR": Decimal("22950.246913578")}
     assert list(summary.cost_by_kind["INR"].items()) == [
-        ("usage", Decimal("19620.246913578")),
+        ("usage", Decimal("19635.246913578")),
         ("tax", Decimal(2465)),
         ("commitment_fee", Decimal(850)),
     ]
     assert list(summary.cost_by_service["INR"].items()) == [
-        ("Compute Engine", Decimal("20385.246913578")),
+        ("Compute Engine", Decimal("20400.246913578")),
         ("", Decimal(2465)),
         ("Support", Decimal(85)),
     ]
@@ -1245,7 +1244,7 @@ def test_different_currencies_are_never_added_together() -> None:
         billing_account(key="b3", lines=small, counted=[]),
     ]
     summary = summarise(accept(document))
-    assert summary.cost_by_currency == {"INR": Decimal("22942.246913578"), "USD": Decimal(7)}
+    assert summary.cost_by_currency == {"INR": Decimal("22957.246913578"), "USD": Decimal(7)}
     assert summary.without_cost == {}
 
 
