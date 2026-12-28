@@ -6,12 +6,14 @@ through the same functions as in core/report.py, which make a hostile one harmle
 rule 6): `_pdf_literal` for the PDF and `_csv_cell` for the CSV.
 
 CLAUDE.md rule 13: without the customer's own bill as the source, and the AWS Price List for the
-comparison, `build_azure_reports` raises ReportRefusedError.
+comparison, `build_azure_reports` raises ReportRefusedError. The same goes for an estimate, whose
+Azure side is list prices, without Microsoft's own as their source.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -36,7 +38,7 @@ from migrateiq.core.account_report import (
     _table,
     _usd,
 )
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_COST_SOURCE
+from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_COST_SOURCE, AZURE_RETAIL_SOURCE
 from migrateiq.core.regions import region_label
 from migrateiq.core.report import (
     MARGIN,
@@ -107,10 +109,70 @@ HIDDEN = (
 )
 DATA = "An upper estimate for one copy: disks and databases count at their full size."
 
+# The words for a bill, and what an estimate has in their place. Any other words fit both.
+ESTIMATE = {
+    HOURS: (
+        "Azure and AWS prices are both for a month of 730 hours, which is a little more than 30"
+        " days."
+    ),
+    ONLY_COMPARED: (
+        "The saving counts only items that have both an Azure list price and an AWS price for the"
+        " same thing. It is not the saving of the whole move."
+    ),
+    ALL_PRICED: (
+        "These two also have items that are not compared. So never subtract them from the Azure"
+        " list prices."
+    ),
+    SHARES: (
+        "Compared, not compared and not analysed add up to the total. The share is the compared"
+        " part of it. Items without an Azure list price are in no amount here. Each amount is"
+        " rounded to cents, so a sum can differ by a few cents."
+    ),
+    ALL_ANALYSED: "The file has no cost, so we cannot show what you pay for anything else.",
+    ITEMS: (
+        "The most expensive ones come first. An ID starts with that of its subscription, such as"
+        " s1. Azure amounts are list prices. All amounts are for a month."
+    ),
+    "Today (last month, in the currency)": "Azure list price (a month, in the currency)",
+    "Today (last month, USD)": "Azure list price (USD a month)",
+    "Today": "Azure list",
+    "Today (USD)": "Azure (USD)",
+    "Their cost today": "Their Azure list price",
+    "Part of their cost today with an unsure AWS price": (
+        "Part of their Azure list price with an unsure AWS price"
+    ),
+    "Part of today's cost with an unsure AWS price": (
+        "Part of the Azure list price with an unsure AWS price"
+    ),
+    "Parts of today's cost": "Parts of the Azure list price",
+    "Share of the cost that we analysed": "Share of the Azure list price",
+    "of today's cost": "of the Azure list price",
+}
+
 
 # ---------------------------------------------------------------------------
 # Words and figures, for both files
 # ---------------------------------------------------------------------------
+
+
+def _say(move: Mapping[str, Any] | None, text: str) -> str:
+    """The words for a bill, or those for an estimate."""
+    # A result from before there were estimates does not have the field.
+    if move is None or move.get("azure_prices_as_of") is None:
+        return text
+    return ESTIMATE.get(text, text)
+
+
+def _estimate(move: Mapping[str, Any]) -> list[str]:
+    """What has to stand before the figures of an estimate. Nothing for a bill."""
+    if move.get("azure_prices_as_of") is None:
+        return []
+    return [
+        "This is an estimate. The file has no cost, so the Azure side is Microsoft's public list"
+        f" prices of {_day(move['azure_prices_as_of'])}, for a month of 730 hours. It is not what"
+        " you pay. Discounts, reservations, savings plans, disk operations, storage requests,"
+        " backups and network traffic are not in it."
+    ]
 
 
 def _money(currency: str, amount: str | None) -> str:
@@ -153,8 +215,9 @@ def _today_notes(azure: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _saving(amount: str | None, today: str | None) -> str:
+def _saving(move: Mapping[str, Any], field: str) -> str:
     """Below zero it says that AWS costs more, in words."""
+    amount, today = move["comparison"][field], move["comparison"]["today_usd"]
     if amount is None:
         return NOT_KNOWN
     saving = Decimal(amount)
@@ -162,7 +225,7 @@ def _saving(amount: str | None, today: str | None) -> str:
         return "None: AWS costs the same"
     share = ""
     if today is not None and Decimal(today) > 0:
-        share = f", {abs(saving) / Decimal(today):.1%} of today's cost"
+        share = f", {abs(saving) / Decimal(today):.1%} {_say(move, "of today's cost")}"
     if saving < 0:
         return f"None: AWS costs USD {-saving:,f} more{share}"
     return f"USD {saving:,f}{share}"
@@ -186,13 +249,6 @@ def _no_saving(compared: Mapping[str, Any]) -> str:
     return f"We state no saving. {words.NO_SAVING.get(code, words.OTHER_NO_SAVING)}"
 
 
-def _comparison_notes(compared: Mapping[str, Any]) -> list[str]:
-    if not compared["items"]:
-        return []
-    no_plan = compared["aws_savings_plan"] is None and compared["aws_on_demand"] is not None
-    return [NO_PLAN_TOTAL if no_plan else SAVINGS_PLAN]
-
-
 def _no_move(azure: Mapping[str, Any]) -> str:
     code = azure["move_unavailable"]
     reason = words.MOVE_UNAVAILABLE.get(code, words.OTHER_MOVE_UNAVAILABLE)
@@ -200,11 +256,13 @@ def _no_move(azure: Mapping[str, Any]) -> str:
 
 
 def _without_price(move: Mapping[str, Any]) -> str:
-    count = move["without_aws_price"]
+    if not move["not_compared"]:
+        return ""
+    both, count = _say(move, ALL_PRICED), move["without_aws_price"]
     if not count:
-        return ALL_PRICED
+        return both
     items = "1 item has" if count == 1 else f"{count:,} items have"
-    return f"{ALL_PRICED} {items} no AWS price and {'is' if count == 1 else 'are'} not in them."
+    return f"{both} {items} no AWS price and {'is' if count == 1 else 'are'} not in them."
 
 
 def _prices(azure: Mapping[str, Any]) -> str:
@@ -212,6 +270,16 @@ def _prices(azure: Mapping[str, Any]) -> str:
         f"AWS prices of {_day(azure['move']['prices_as_of'])} for"
         f" {region_label(azure['target_region'])}, at public list prices."
     )
+
+
+def _price_notes(azure: Mapping[str, Any]) -> list[str]:
+    move = azure["move"]
+    compared = move["comparison"]
+    notes = [_prices(azure), _say(move, HOURS), _say(move, ONLY_COMPARED)]
+    if compared["items"]:
+        no_plan = compared["aws_savings_plan"] is None and compared["aws_on_demand"] is not None
+        notes.append(NO_PLAN_TOTAL if no_plan else SAVINGS_PLAN)
+    return notes
 
 
 def _target(one: Mapping[str, Any]) -> tuple[str, ...]:
@@ -374,7 +442,9 @@ CSV_COLUMNS = _Row(
 
 def _csv_rows(azure: Mapping[str, Any], assessment_id: str, generated: str) -> Iterator[_Row]:
     move = azure["move"]
-    yield CSV_COLUMNS
+    yield CSV_COLUMNS._replace(
+        today=_say(move, CSV_COLUMNS.today), today_usd=_say(move, CSV_COLUMNS.today_usd)
+    )
     yield _Row("Report", "Preview", notes=PREVIEW)
     yield _Row("Report", "Assessment", assessment_id)
     yield _Row("Report", "Generated", detail=generated)
@@ -422,6 +492,8 @@ def _csv_rows(azure: Mapping[str, Any], assessment_id: str, generated: str) -> I
 def _csv_comparison(azure: Mapping[str, Any]) -> Iterator[_Row]:
     move = azure["move"]
     section, compared = "Comparison", move["comparison"]
+    for note in _estimate(move):
+        yield _Row(section, notes=note)
     if compared["items"]:
         yield _Row(
             section,
@@ -432,11 +504,11 @@ def _csv_comparison(azure: Mapping[str, Any]) -> Iterator[_Row]:
             plan=compared["aws_savings_plan"] or NOT_PRICED,
             saving=compared["saving_on_demand"] or NOT_KNOWN,
             saving_plan=compared["saving_savings_plan"] or NOT_KNOWN,
-            notes=_no_saving(compared) or _saving_words(compared),
+            notes=_no_saving(compared) or _saving_words(move),
         )
         yield _Row(
             section,
-            "Part of today's cost with an unsure AWS price",
+            _say(move, "Part of today's cost with an unsure AWS price"),
             today_usd=compared["low_confidence_usd"] or NOT_KNOWN,
             confidence=words.CONFIDENCE["low"],
         )
@@ -449,15 +521,15 @@ def _csv_comparison(azure: Mapping[str, Any]) -> Iterator[_Row]:
         plan=move["aws_savings_plan"] or NOT_PRICED,
         notes=_without_price(move),
     )
-    for note in (_prices(azure), HOURS, ONLY_COMPARED, *_comparison_notes(compared)):
+    for note in _price_notes(azure):
         yield _Row(section, notes=note)
-    section = "Parts of today's cost"
+    section = _say(move, "Parts of today's cost")
     for one in move["totals"]:
         currency = one["currency"]
         yield _Row(section, "Total", currency=currency, today=one["total"] or NOT_KNOWN)
         for label, field in _PARTS:
             part = _percent(one["compared_share"], one["compared"])
-            share = f"Share of the cost that we analysed: {part}."
+            share = f"{_say(move, 'Share of the cost that we analysed')}: {part}."
             yield _Row(
                 section,
                 label,
@@ -465,7 +537,7 @@ def _csv_comparison(azure: Mapping[str, Any]) -> Iterator[_Row]:
                 today=one[field] or NOT_KNOWN,
                 notes=share if field == "compared" else "",
             )
-    yield _Row(section, notes=SHARES)
+    yield _Row(section, notes=_say(move, SHARES))
     section = "Not compared, by reason"
     for one in move["not_compared"]:
         yield _Row(
@@ -480,7 +552,7 @@ def _csv_comparison(azure: Mapping[str, Any]) -> Iterator[_Row]:
         yield _Row(
             section, one["category"], currency=one["currency"], today=one["amount"] or NOT_KNOWN
         )
-    yield _Row(section, notes=NOT_ANALYSED if move["not_analysed"] else ALL_ANALYSED)
+    yield _Row(section, notes=NOT_ANALYSED if move["not_analysed"] else _say(move, ALL_ANALYSED))
 
 
 def _csv_items(move: Mapping[str, Any]) -> Iterator[_Row]:
@@ -524,12 +596,11 @@ def _csv_read(azure: Mapping[str, Any]) -> Iterator[_Row]:
     yield _Row("What the file holds", notes=HIDDEN)
 
 
-def _saving_words(compared: Mapping[str, Any]) -> str:
+def _saving_words(move: Mapping[str, Any]) -> str:
     """So that a figure below zero is not read as a saving."""
-    today = compared["today_usd"]
     return _join(
-        f"On demand: {_saving(compared['saving_on_demand'], today)}.",
-        f"With a Savings Plan: {_saving(compared['saving_savings_plan'], today)}.",
+        f"On demand: {_saving(move, 'saving_on_demand')}.",
+        f"With a Savings Plan: {_saving(move, 'saving_savings_plan')}.",
     )
 
 
@@ -641,23 +712,26 @@ def _comparison(pages: _Pages, azure: Mapping[str, Any]) -> None:
     move = azure["move"]
     compared = move["comparison"]
     _section(pages, "The comparison with AWS, a month")
+    for note in _estimate(move):
+        _paragraph(pages, note)
+        pages.advance(4)
     if _no_saving(compared):
         _paragraph(pages, _no_saving(compared))
         pages.advance(4)
     if compared["items"]:
         rows = [
             ("Items that we compared", f"{compared['items']:,}"),
-            ("Their cost today", _usd(compared["today_usd"], NOT_KNOWN)),
+            (_say(move, "Their cost today"), _usd(compared["today_usd"], NOT_KNOWN)),
             ("The same on AWS, on demand", _usd(compared["aws_on_demand"], NOT_PRICED)),
             ("The same on AWS, with Savings Plans", _usd(compared["aws_savings_plan"], NOT_PRICED)),
         ]
         if compared["no_saving"] is None:
-            today = compared["today_usd"]
             rows += [
-                ("Saving, on demand", _saving(compared["saving_on_demand"], today)),
-                ("Saving, with Savings Plans", _saving(compared["saving_savings_plan"], today)),
+                ("Saving, on demand", _saving(move, "saving_on_demand")),
+                ("Saving, with Savings Plans", _saving(move, "saving_savings_plan")),
             ]
-        rows.append(("Part of their cost today with an unsure AWS price", _unsure(compared)))
+        unsure = _say(move, "Part of their cost today with an unsure AWS price")
+        rows.append((unsure, _unsure(compared)))
         _pairs(pages, rows)
         pages.advance(4)
     if move["totals"]:
@@ -673,9 +747,9 @@ def _comparison(pages: _Pages, azure: Mapping[str, Any]) -> None:
             for one in _cut(pages, move["totals"], len(move["totals"]), "first")
         ]
         _table(pages, _TOTALS, table)
-        _paragraph(pages, SHARES)
+        _paragraph(pages, _say(move, SHARES))
         pages.advance(4)
-    _bullets(pages, (_prices(azure), HOURS, ONLY_COMPARED, *_comparison_notes(compared)))
+    _bullets(pages, _price_notes(azure))
     _pairs(
         pages,
         [
@@ -716,7 +790,7 @@ def _left_out(pages: _Pages, move: Mapping[str, Any]) -> None:
     by_currency: dict[str, list[Mapping[str, Any]]] = {}
     for one in move["not_analysed"]:
         by_currency.setdefault(one["currency"], []).append(one)
-    _paragraph(pages, NOT_ANALYSED if by_currency else ALL_ANALYSED)
+    _paragraph(pages, NOT_ANALYSED if by_currency else _say(move, ALL_ANALYSED))
     for currency, costs in by_currency.items():
         pages.advance(4)
         _amounts(pages, "Azure category", "category", currency, costs)
@@ -748,10 +822,11 @@ def _item_row(one: Mapping[str, Any]) -> tuple[_Cells, str]:
 def _items(pages: _Pages, move: Mapping[str, Any]) -> None:
     pages.ensure(_START)
     _section(pages, "The items")
-    _paragraph(pages, ITEMS)
+    _paragraph(pages, _say(move, ITEMS))
     pages.advance(4)
     shown = _cut(pages, move["items"], move["items_count"], "first")
-    _table(pages, _ITEMS, map(_item_row, shown))
+    table = [replace(column, title=_say(move, column.title)) for column in _ITEMS]
+    _table(pages, table, map(_item_row, shown))
 
 
 def _read(pages: _Pages, azure: Mapping[str, Any]) -> None:
@@ -802,8 +877,13 @@ def _require_presentable(document: Mapping[str, Any]) -> None:
         or document.get("customer_presentable") is not True
         or document.get("pricing_source") != AZURE_COST_SOURCE
         or (
-            document["azure"]["move"] is not None
+            (move := document["azure"]["move"]) is not None
             and document.get("advice_pricing_source") != AWS_PRICE_LIST_SOURCE
+        )
+        or (
+            move is not None
+            and move.get("azure_prices_as_of") is not None
+            and document.get("azure_pricing_source") != AZURE_RETAIL_SOURCE
         )
     ):
         raise ReportRefusedError("not_customer_presentable")
