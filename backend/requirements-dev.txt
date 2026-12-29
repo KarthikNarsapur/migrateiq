@@ -8,9 +8,9 @@ aws-lambda-powertools==3.42.0 \
     --hash=sha256:0a6d713ffb995d7e89e192f575dbab01c81cf28432c30792efe97a01b459a50c \
     --hash=sha256:63ed2e152a2aa33a9e5aadc086ae9cd6845d26d961d27a20495d87e2d294b393
     # via migrateiq (pyproject.toml)
-boto3==1.45.0 \
-    --hash=sha256:20f5ccf84e3d75503cd15ecd8a2a4406aed0b2afcacf6fa254c02ca91f8358c1 \
-    --hash=sha256:c21b47cb2a260b9cdd2d873c34c1ce068b2b007a5295017d7f60b579ebeda844
+boto3==1.45.7 \
+    --hash=sha256:b9d0a13ee218f57a56d29d179af3d1f32b44ee60780cab62594648bb99a881eb \
+    --hash=sha256:dca529420c690925ab33b4ff2e1e73902800ffd2dc97a2306f9c00685d14b2cd
     # via
     #   migrateiq (pyproject.toml)
     #   moto
