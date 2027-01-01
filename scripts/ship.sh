@@ -34,7 +34,7 @@ base_ref="origin/$BASE_BRANCH"
 # unusual names, which would hide the start of the path. If git fails, so does this.
 changed="$(git diff --name-only --no-renames -z "$base_ref...HEAD" | tr '\0' '\n')"
 # grep: 0 is a match, 1 is none, anything else is an error.
-protected_hits="$(grep -a -E -e "$PROTECTED_RE" <<<"$changed")" || [ $? -eq 1 ] || die "cannot check the protected paths" 2
+protected_hits="$(grep -a -E -e "$PROTECTED_RE" <<<"$changed")" || [ $? -eq 1 ] || die "cannot check the protected paths"
 head_sha="$(git rev-parse HEAD)"
 
 printf 'ship: pushing %s\n' "$branch"

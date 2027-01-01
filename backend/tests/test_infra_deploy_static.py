@@ -181,6 +181,9 @@ def test_the_gate_passes_only_for_a_successful_run_of_the_same_files_from_this_r
     assert _run_gate(tmp_path, [], [{**_ci_run(), "status": "in_progress"}]).returncode == waits
     for bad in ("failure", "cancelled", "timed_out"):
         assert _run_gate(tmp_path, [], [_ci_run(conclusion=bad)]).returncode == 1, bad
+    assert _run_gate(tmp_path, [], [_ci_run()]).returncode == 0  # Older than the listed runs.
+    unreadable = {**_ci_run(), "head_commit": 5}
+    assert _run_gate(tmp_path, [unreadable], []).returncode == waits  # Asks again, never passes.
 
 
 def test_nothing_with_a_secret_or_aws_access_starts_before_the_gate() -> None:

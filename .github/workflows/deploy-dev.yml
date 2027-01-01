@@ -89,17 +89,22 @@ jobs:
             echo "::error::Could not read the tree of this commit."
             exit 1
           fi
+          # A failed request counts as "no result yet": the next round asks again.
           for _ in $(seq 60); do
             run_id="$(gh api "${runs}?status=success&per_page=100" | jq -r --arg tree "$tree" --argjson repo "$REPO_ID" '
               [.workflow_runs[] | select(.conclusion == "success" and .head_commit.tree_id == $tree
-                and .head_repository.id == $repo and .repository.id == $repo) | .id][0] // empty')"
+                and .head_repository.id == $repo and .repository.id == $repo) | .id][0] // empty')" || run_id=""
             if [ -n "$run_id" ]; then
               echo "ci run ${run_id} passed with the same files."
               exit 0
             fi
             result="$(gh api "${runs}?head_sha=${GITHUB_SHA}&event=push&branch=main&per_page=1" \
-              | jq -r '.workflow_runs[0] | select(.status == "completed") | .conclusion')"
-            if [ -n "$result" ] && [ "$result" != "success" ]; then
+              | jq -r '.workflow_runs[0] | select(.status == "completed") | .conclusion')" || result=""
+            if [ "$result" = "success" ]; then
+              echo "ci passed for this commit."
+              exit 0
+            fi
+            if [ -n "$result" ]; then
               echo "::error::ci ended with '${result}' for this commit; not deploying."
               exit 1
             fi
