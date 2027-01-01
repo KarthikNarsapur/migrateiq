@@ -414,6 +414,19 @@ def test_stage_logs_access_but_not_bodies_and_has_throttling() -> None:
     assert not re.search(r"aws_api_gateway_account", _code())  # owned by infra/bootstrap
 
 
+def test_a_few_addresses_cannot_use_up_a_method_for_everybody() -> None:
+    def default(name: str) -> int:
+        body = re.search(rf'variable "{name}" \{{(.*?)\n\}}', _raw(), re.DOTALL)
+        value = body and re.search(r"^  default\s*=\s*(\d+)$", body.group(1), re.MULTILINE)
+        assert value, name
+        return int(value.group(1))
+
+    per_address = default("waf_rate_limit") / 300  # the WAF counts over 5 minutes
+    assert default("api_throttle_rate_limit") >= 15 * per_address
+    # 15 customers behind one address who all wait for a result, 60 requests each.
+    assert default("waf_rate_limit") >= 15 * 60
+
+
 def test_usage_plan_has_limits_and_is_gated() -> None:
     plans = _resources("aws_api_gateway_usage_plan")
     assert len(plans) == 1
