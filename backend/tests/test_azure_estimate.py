@@ -296,8 +296,8 @@ def test_paid_extras_of_a_bill_change_no_estimate() -> None:
     assert database.notes == (Note.PERFORMANCE_NOT_INCLUDED,)
     assert premium.confidence is database.confidence is Confidence.NORMAL
     plain = estimate(databases=[flexible(**PG)], disks=[disk])
-    assert [(one.today, one.on_demand) for one in plan.items] == [
-        (one.today, one.on_demand) for one in plain.items
+    assert [(one.today, one.aws_on_demand) for one in plan.items] == [
+        (one.today, one.aws_on_demand) for one in plain.items
     ]
     assert premium.today and database.today
 
