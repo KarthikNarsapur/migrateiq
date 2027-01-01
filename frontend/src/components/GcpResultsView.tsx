@@ -144,12 +144,15 @@ function KeepInMind({ estate, move }: { readonly estate: GcpEstate; readonly mov
   const credits = amounts("one_time_credits", true);
   const tax = amounts("tax", false);
   const left = move.itemsCount - comparison.items;
+  const early = [...estate.subscriptions, ...estate.otherBills].some(({ warnings }) => warnings.includes("month_not_final"));
+  const noDiscount = move.notCompared.some(({ reason }) => reason === "discount_not_final");
+  const noCommitments = estate.subscriptions.filter(({ unread }) => unread.includes("commitments")).length;
   const points = [
     ...(left > 0
       ? [`${grouped(left)} of ${grouped(move.itemsCount)} items ${left === 1 ? "is" : "are"} not compared. The next part says why.`]
       : []),
-    ...(move.notCompared.some(({ reason }) => reason === "discount_not_final")
-      ? ["Google had not finished the bill when you ran the script. Run it again after the 5th of the month, and upload the new file, to compare more servers."]
+    ...(early || noDiscount
+      ? [`${gcpWords.WARNING.month_not_final ?? ""} Run the script again after the 5th of the month, and upload the new file${noDiscount ? ", to compare more servers" : ""}.`]
       : []),
     ...(credits !== "" ? [`One-time credits of ${credits} lowered your last bill. We did not take them off, because they end.`] : []),
     estate.month === null
@@ -172,6 +175,12 @@ function KeepInMind({ estate, move }: { readonly estate: GcpEstate; readonly mov
           </p>
           <Commitments rows={commitments} projects={new Map(estate.subscriptions.map(({ key, name }) => [key, name]))} />
         </>
+      )}
+      {noCommitments > 0 && (
+        <Warning>
+          The script could not read the running commitments of {grouped(noCommitments)} {noCommitments === 1 ? "project" : "projects"}.
+          Google bills a commitment until it ends, so their fees can go on after a move.
+        </Warning>
       )}
       {estate.subscriptions.some(({ unread }) => unread.length > 0) && (
         <Warning>

@@ -99,7 +99,7 @@ export const NOTE: Words = {
     "The AWS price is for the same edition of SQL Server with its licence. Check that Amazon RDS has the features that you use.",
   storage_above_limit: "It has more than 16 TiB of storage. That is the largest size in the AWS price list.",
   performance_not_included:
-    "It has more than 3,000 IOPS or 140 MiB/s in Google Cloud. The AWS price has no extra disk speed, so it can be too low.",
+    "It is faster in Google Cloud than the AWS price includes: 3,000 IOPS and 125 MiB/s, or 12,000 IOPS and 500 MiB/s for PostgreSQL and MySQL with at least 400 GiB. So the AWS price can be too low.",
   check_alloydb_features:
     "The match is Aurora PostgreSQL. Check whether you use the columnar engine or the AI features of AlloyDB, which have no equal there.",
   some_instances_stopped: "Some of its instances are stopped. They are not in the AWS price.",

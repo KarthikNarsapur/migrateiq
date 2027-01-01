@@ -199,11 +199,29 @@ function checkWithoutBill({ totals, items, comparison, notAnalysed, otherCosts }
   check(comparison.noSaving !== null && comparison.items === 0);
 }
 
+/**
+ * The lowest share that one currency of a saving must reach. The service asks for 80 percent of all currencies
+ * together, in USD (`compare` in core/estate_move.py), so at least one has about as much. Not exactly: the rows of
+ * a bill can have different rates to USD.
+ */
+const MIN_LARGEST_SHARE = 0.75;
+
+/** A saving needs compared items with both costs, and a bill that has the cost of single resources. */
+function checkSaving({ totals, comparison, awsOnDemand }: GcpMove, costs: GcpEstate["cost"], bills: readonly GcpBill[]): void {
+  check(comparison.items > 0 && comparison.awsOnDemand !== null && awsOnDemand !== null);
+  check(bills.some(({ costStatus }) => costStatus === "available"));
+  const currencies = (rows: ReadonlyArray<{ readonly currency: string }>): string => rows.map((one) => one.currency).sort().join();
+  check(totals.length > 0 && currencies(totals) === currencies(costs));
+  check(totals.some(({ comparedShare }) => comparedShare !== null && Number(comparedShare) >= MIN_LARGEST_SHARE));
+}
+
 function parse(body: Record<string, unknown>): GcpEstate {
   // Rule 13: the service refuses such a result itself. The contract does not say that it sends the field.
   check(body.customer_presentable === undefined || body.customer_presentable === true);
   const gcp = record(body.gcp);
-  const bills = new Map(list(gcp.billing_accounts, MAX_BILLING_ACCOUNTS, parseBill).map((bill) => [bill.key, bill]));
+  const all = list(gcp.billing_accounts, MAX_BILLING_ACCOUNTS, parseBill);
+  const bills = new Map(all.map((bill) => [bill.key, bill]));
+  check(bills.size === all.length);
   const used = new Set<string>();
   const subscriptions = list(gcp.projects, MAX_PROJECTS, (one): AzureSubscription => {
     const account = orNull(one.billing_account, code);
@@ -228,12 +246,12 @@ function parse(body: Record<string, unknown>): GcpEstate {
   }));
   const month = orNull(gcp.month, (one) => matching(one, MONTH));
   check((month === null) === (costs.length === 0));
-  const all = [...bills.values()];
   check(month !== null || !all.some(({ costStatus }) => WITH_COST.includes(costStatus)));
   const move = orNull(gcp.move, parseMove);
   const moveUnavailable = orNull(gcp.move_unavailable, code);
   check((move === null) !== (moveUnavailable === null));
   if (move !== null && month === null) checkWithoutBill(move);
+  if (move !== null && move.comparison.noSaving === null) checkSaving(move, costs, all);
   return {
     kind: "gcp_estate",
     reports: body.reports === true,

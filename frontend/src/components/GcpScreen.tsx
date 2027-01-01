@@ -287,8 +287,9 @@ export function GcpScreen({
                   you decide whether to upload it.
                 </>,
                 <>
-                  <strong>Reading the bill runs a query.</strong> You will see it in your query history in BigQuery. It is
-                  normally within the 1 TiB that Google lets you read free of charge each month.
+                  <strong>Reading the bill runs a query</strong> for each billing account. You will see it in your query history in
+                  BigQuery. It is normally within the 1 TiB that Google lets you read free of charge each month. Each query reads
+                  at most 100 GiB. Above the free amount, that is about 0.61 USD at Google's US price (December 2026).
                 </>,
                 <>
                   <strong>Run it from day 6 of a month.</strong> The costs are those of the month before, and Google can still

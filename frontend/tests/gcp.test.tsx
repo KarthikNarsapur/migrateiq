@@ -38,6 +38,7 @@ const move = (over: Json = {}): Json => ({ ...(gcp().move as Json), ...over });
 const items = move().items as Json[];
 const item = (over: Json = {}): Json => ({ ...items[0], ...over });
 const COMPARISON = move().comparison as Json;
+const TOTAL = (move().totals as Json[])[0] ?? {};
 const COMMITMENT = (move().commitments as Json[])[0] ?? {};
 const PROJECT = (gcp().projects as Json[])[0] ?? {};
 const BILL = (gcp().billing_accounts as Json[])[0] ?? {};
@@ -116,7 +117,7 @@ describe("the completed body", () => {
   it("is accepted without a bill, without a move and with new codes", () => {
     expect(parseGcpEstate(body(withoutBill()))).toMatchObject({ month: null, cost: [] });
     expect(parseGcpEstate(body({ ...withoutBill(), move: null, move_unavailable: "no_resources" }))).toMatchObject({ move: null });
-    expect(parseGcpEstate(body({ billing_accounts: [{ ...BILL, cost_status: NEW_CODE }] }))).not.toBeNull();
+    expect(parseGcpEstate(body({ billing_accounts: [BILL, { ...BILL, key: "b2", cost_status: NEW_CODE }] }))).not.toBeNull();
     const lost = { projects: [{ ...PROJECT, billing_account: null, unread: ["billing_account"] }] };
     expect(parseGcpEstate(body(lost))?.subscriptions[0]?.costStatus).toBe("billing_account_not_read");
   });
@@ -156,12 +157,31 @@ describe("the completed body", () => {
     ["a move and a reason for none", body({ move_unavailable: "no_resources" })],
     ["neither a move nor a reason", body({ move: null })],
     ["a saving and a reason for none", body({ move: move({ comparison: { ...COMPARISON, no_saving: "no_usd" } }) })],
+    ["a saving without a total", body({ move: move({ totals: [] }) })],
+    ["a saving and no compared share", body({ move: move({ totals: [{ ...TOTAL, compared_share: null }] }) })],
+    ["a saving and a compared share that is too small for one", body({ move: move({ totals: [{ ...TOTAL, compared_share: "0.10" }] }) })],
+    ["a saving of no items", body({ move: move({ comparison: { ...COMPARISON, items: 0 } }) })],
+    ["a saving without the cost on AWS", body({ move: move({ comparison: { ...COMPARISON, aws_on_demand: null } }) })],
+    ["a saving and totals in a currency of no bill", body({ move: move({ totals: [{ ...TOTAL, currency: "EUR" }] }) })],
+    ["a saving and a bill without its total", body({ cost: [COST, { ...COST, currency: "EUR" }] })],
+    ["a saving from a bill without single resources", body({ billing_accounts: [{ ...BILL, cost_status: "standard_only" }] })],
+    ["a saving from a bill that was not read", body({ billing_accounts: [{ ...BILL, cost_status: "denied" }] })],
+    ["two billing accounts with one key", body({ billing_accounts: [BILL, { ...BILL, cost_status: "denied", other_projects: null }] })],
     ["an end that is no time", body({ move: move({ commitments: [{ ...COMMITMENT, ends_at: "soon" }] }) })],
     ["a negative size", body({ move: move({ commitments: [{ ...COMMITMENT, memory_gib: -1 }] }) })],
     ["over 500 items", body({ move: move({ items: Array.from({ length: 501 }, () => item()), items_count: 501 }) })],
     ["more items than it counts", body({ move: move({ items_count: 0 }) })],
   ])("is refused with %s", (_label, value) => {
     expect(() => parseState(value)).toThrow(UnexpectedResponseError);
+  });
+
+  it("is accepted with a saving when one of two currencies has a small compared share", () => {
+    // The rule of 80 percent counts all currencies together (`compare` in core/estate_move.py).
+    const two = body({
+      cost: [COST, { ...COST, currency: "EUR" }],
+      move: move({ totals: [TOTAL, { ...TOTAL, currency: "EUR", compared_share: "0.10" }] }),
+    });
+    expect(parseGcpEstate(two)?.move?.comparison.savingOnDemand).toBe("35.24");
   });
 
   it("is never taken for another kind", () => {
@@ -207,7 +227,7 @@ describe("the answers that the API really gives", () => {
 
   it("says to run the script again when it was run in the first days of a month", () => {
     const view = shown("first_days_of_the_month");
-    expect(panel(view, "What else to know")).toContain("Run it again after the 5th of the month");
+    expect(panel(view, "What else to know")).toContain("Run the script again after the 5th of the month");
     expect(rows(view, "Not compared, and why").flat()).toContain(words.REASON.discount_not_final);
   });
 });
@@ -293,6 +313,23 @@ describe("the results", () => {
     expect(rows(view, COMMITMENTS)[0]?.[3]).toBe(`1 March 2028${text}`);
   });
 
+  it("say that commitments could not be read, and that their fees can go on", () => {
+    const unread = (names: string[], over: Json = {}) =>
+      results({ projects: [{ ...PROJECT, unread: names }], ...over });
+    const text = "The script could not read the running commitments of 1 project. Google bills a commitment until it ends, so their fees can go on after a move.";
+    expect(panel(unread(["commitments"], { move: move({ commitments: [] }) }), LIMITS)).toContain(text);
+    expect(panel(unread(["commitments"], withoutBill()), "What else to know")).toContain(text);
+    expect(panel(unread(["spanner"]), LIMITS)).not.toContain("running commitments");
+  });
+
+  it("say beside the saving that the bill was not final", () => {
+    const early = { ...BILL, warnings: ["month_not_final"] };
+    for (const billing_accounts of [[early], [BILL, { ...early, key: "b2" }]]) {
+      expect(panel(results({ billing_accounts }), LIMITS)).toContain(words.WARNING.month_not_final);
+    }
+    expect(panel(results(), LIMITS)).not.toContain(words.WARNING.month_not_final);
+  });
+
   it("leave out what there is nothing of", () => {
     const view = results({
       complete: true,
@@ -326,7 +363,7 @@ describe("the results", () => {
       ["2 Cloud SQL instances", words.REASON.stopped],
       ["1 server", words.REASON.discount_not_final],
     ]);
-    expect(panel(view, LIMITS)).toContain("Run it again after the 5th of the month");
+    expect(panel(view, LIMITS)).toContain("Run the script again after the 5th of the month");
     expect(rows(view, "Not analysed")).toEqual([
       ["Cloud Run", "INR 500.00"],
       [words.OTHER_COST.commitment_fees_unused, "INR 900.00"],
@@ -354,7 +391,7 @@ describe("the results", () => {
     expect(said).toContain("Google can still add its sustained use discount");
     expect(said).toContain("gp3 at its limit");
     expect(said).toContain("at least 128 KB");
-    expect(said).toContain("140 MiB/s");
+    expect(said).toContain("125 MiB/s");
     expect(words.NO_SAVING.share_too_small).toContain("Commitment fees that we cannot give to a resource");
   });
 
@@ -434,9 +471,10 @@ describe("the results", () => {
 
   it("never show a code that is not known", () => {
     const view = results({
-      projects: [{ ...PROJECT, unread: [NEW_CODE] }],
+      projects: [{ ...PROJECT, unread: [NEW_CODE] }, { ...PROJECT, key: "p2", billing_account: "b3" }],
       billing_accounts: [
-        { ...BILL, cost_status: NEW_CODE, warnings: [NEW_CODE] },
+        { ...BILL, warnings: [NEW_CODE] },
+        { ...BILL, key: "b3", cost_status: NEW_CODE },
         { key: "b2", cost_status: NEW_CODE, warnings: [NEW_CODE], other_projects: null },
       ],
       cost: [{ ...COST, not_in_total: [{ code: NEW_CODE, amount: "1.00" }] }],
@@ -600,6 +638,22 @@ describe("the page", () => {
     expect([...view.querySelectorAll(".command code")].some((code) => /^[0-9a-f]{64}$/.test(code.textContent ?? ""))).toBe(true);
     const copy = view.querySelector("main")?.textContent ?? "";
     for (const text of [
+      "Google shows what each server and disk costs only in this export.",
+      "As the data location, select the multi-region EU or US.",
+      "switch on Detailed usage cost with that project and dataset",
+      "In a single region, such as Mumbai, the export starts on the day you switch it on",
+      "Billing Account Costs Manager or Billing Account Administrator on the billing account, and BigQuery User on the project with the dataset",
+      "They can read, and change nothing:",
+      "you also need BigQuery Job User on a project, and BigQuery Data Viewer on the dataset with the export",
+      "It sends nothing to us or anyone else, only its questions to Google.",
+      "It is normally within the 1 TiB that Google lets you read free of charge each month.",
+      "Each query reads at most 100 GiB. Above the free amount, that is about 0.61 USD at Google's US price (December 2026).",
+      "The names of your projects, and which of them share a billing account",
+      "Last month's cost from the billing export, by service, price item and resource, with credits and tax",
+      "What it never reads",
+      "What stays in names",
+      "Project IDs and numbers, billing account IDs and e-mail addresses are replaced, also inside other names.",
+      "All else in a name stays as you typed it: the names of projects, servers, disks, databases and buckets.",
       "the script still works, and you see sizes and AWS prices, but no saving",
       "Only with EU or US does Google fill in the month before.",
       "That can take up to five days.",
@@ -657,7 +711,10 @@ describe("the page", () => {
   });
 
   // The page says that the script reads the bill. The script without that part must not be published with it.
-  it.skipIf(!SCRIPT.includes("bigquery.googleapis.com"))("says what the script and its guide say about the bill", () => {
+  it("says what the script and its guide say about the bill", () => {
+    expect(SCRIPT).toContain("bigquery.googleapis.com");
+    expect(SCRIPT).toMatch(/^MAX_BYTES_BILLED = 100 \* GIB/m);
+    for (const text of ["100 GiB", "0.61 USD"]) expect(GUIDE).toContain(text);
     for (const text of ["BigQuery Job User", "BigQuery Data Viewer"]) expect(GUIDE).toContain(text);
     expect(GUIDE).not.toContain("does not read costs");
   });
