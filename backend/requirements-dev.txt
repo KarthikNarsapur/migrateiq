@@ -4,9 +4,9 @@
 #
 #    pip-compile --allow-unsafe --extra=dev --generate-hashes --output-file=requirements-dev.txt --strip-extras pyproject.toml
 #
-aws-lambda-powertools==3.42.1 \
-    --hash=sha256:a6c625329d8e3cc01b83b2971e04c043ccbe5db8b687917283836229cc313c12 \
-    --hash=sha256:b277b47738af3da87de44de67c6ad63061f123b2d1235bf93a1afa6ac530337a
+aws-lambda-powertools==3.42.2 \
+    --hash=sha256:11cca1f954ca502fea57aaeaed6121139daa95207529693b2f9a42c04fba4a01 \
+    --hash=sha256:2594d79e9dfc343cf993b1ae65f60bc5491790d4121a20a9bc0cba9e036cb22c
     # via migrateiq (pyproject.toml)
 boto3==1.45.7 \
     --hash=sha256:b9d0a13ee218f57a56d29d179af3d1f32b44ee60780cab62594648bb99a881eb \
