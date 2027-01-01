@@ -315,10 +315,10 @@ COST_STATUS = {
     "no_data": "The billing export has nothing for the last full month.",
     "denied": "The person who ran the script may not read the billing export.",
     "not_asked": (
-        "The bill was not read, because the person who ran the script chose so or because it is"
-        " above the limit for one request."
+        "The bill was not read: its export is too large, or the person who ran the script did not"
+        " agree to queries of more than 1 TiB."
     ),
-    "error": "The script could not read the bill. Run it again to try once more.",
+    "error": "The script could not read the bill, or the bill does not fit into the file.",
 }
 OTHER_COST_STATUS = "The cost is not known."
 

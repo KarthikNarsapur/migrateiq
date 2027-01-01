@@ -155,6 +155,12 @@ class TestWords:
         assert gcp_inventory.LAST_DAY_OF_CHANGES == 5
         assert "first five days" in gcp_words.WARNING["month_not_final"]
 
+    def test_a_bill_that_was_not_read_names_each_cause_of_the_collector(self) -> None:
+        """docs/gcp-inventory-format.md, the table of `status`."""
+        not_asked, error = (gcp_words.COST_STATUS[one] for one in ("not_asked", "error"))
+        assert "too large" in not_asked and "1 TiB" in not_asked
+        assert "does not fit into the file" in error and "again" not in error
+
     def test_every_code_can_be_shown(self) -> None:
         made = document()
         estate, move = made["gcp"], made["gcp"]["move"]
