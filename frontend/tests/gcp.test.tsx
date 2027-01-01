@@ -644,10 +644,14 @@ describe("the page", () => {
       "In a single region, such as Mumbai, the export starts on the day you switch it on",
       "Billing Account Costs Manager or Billing Account Administrator on the billing account, and BigQuery User on the project with the dataset",
       "They can read, and change nothing:",
-      "you also need BigQuery Job User on a project, and BigQuery Data Viewer on the dataset with the export",
+      "you also need BigQuery Data Viewer on the dataset with the export, and BigQuery Job User on the project of that dataset or on one of the first projects that the script lists.",
       "It sends nothing to us or anyone else, only its questions to Google.",
       "It is normally within the 1 TiB that Google lets you read free of charge each month.",
-      "Each query reads at most 100 GiB. Above the free amount, that is about 0.61 USD at Google's US price (December 2026).",
+      "The script shows first how much it will read.",
+      "It reads at most 100 GiB for each billing account. Above the free amount, that costs at most 0.61 USD (US price, December 2026).",
+      "If it needs more than 1 TiB in one run, it asks you first.",
+      "With that role on the table alone, the script cannot find the table.",
+      "The costs are those of the last full month",
       "The names of your projects, and which of them share a billing account",
       "Last month's cost from the billing export, by service, price item and resource, with credits and tax",
       "What it never reads",
@@ -672,14 +676,15 @@ describe("the page", () => {
     const copy = view.querySelector("main")?.textContent ?? "";
     const commands = [...view.querySelectorAll(".command code")].map((code) => code.textContent ?? "");
     const run = "python3 -I migrateiq_collect_gcp.py --label Production";
-    expect(commands.slice(0, 4)).toEqual([
+    expect(commands.slice(0, 5)).toEqual([
+      `${run} --billing-table PROJECT.DATASET.TABLE`,
       run,
       `${run} --project shop-prod --project shop-test`,
       `${run} --folder 123`,
       `${run} --organization 123`,
     ]);
     expect(GUIDE).toContain(run);
-    for (const [option] of commands.slice(0, 4).join(" ").matchAll(/--\w+/g)) expect(SCRIPT).toContain(`"${option}"`);
+    for (const [option] of commands.slice(0, 5).join(" ").matchAll(/--[\w-]+/g)) expect(SCRIPT).toContain(`"${option}"`);
     expect(GUIDE).toContain(commands.at(-1));
     expect(copy).toContain(/^OUTPUT = "([^"]+)"$/m.exec(SCRIPT)?.[1] ?? "missing");
     // Every role of the guide's table, and the same words in the page and the guide.
@@ -705,7 +710,7 @@ describe("the page", () => {
       expect(GUIDE, text).toContain(text);
     }
     expect(SCRIPT).toMatch(/^CACHE_HOURS = 24$/m);
-    expect(copy).toContain("For 24 hours, it reads only what is missing.");
+    expect(copy).toContain("For 24 hours, but not past the end of the month, it reads only what is missing.");
     expect(read(`${CORE}/gcp_inventory.py`)).toMatch(/^LAST_DAY_OF_CHANGES = 5$/m);
     expect(copy).toContain("Run it from day 6 of a month.");
   });
@@ -714,7 +719,8 @@ describe("the page", () => {
   it("says what the script and its guide say about the bill", () => {
     expect(SCRIPT).toContain("bigquery.googleapis.com");
     expect(SCRIPT).toMatch(/^MAX_BYTES_BILLED = 100 \* GIB/m);
-    for (const text of ["100 GiB", "0.61 USD"]) expect(GUIDE).toContain(text);
+    expect(SCRIPT).toMatch(/^FREE_BYTES = 1024 \* GIB/m);
+    for (const text of ["100 GiB", "0.61 USD", "--billing-table PROJECT.DATASET.TABLE", "more than 1 TiB together", "need the role on the dataset"]) expect(GUIDE).toContain(text);
     for (const text of ["BigQuery Job User", "BigQuery Data Viewer"]) expect(GUIDE).toContain(text);
     expect(GUIDE).not.toContain("does not read costs");
   });

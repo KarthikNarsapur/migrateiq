@@ -160,9 +160,17 @@ export function GcpScreen({
                 </li>
               </ul>
               <p>
-                For the bill, you also need <strong>BigQuery Job User</strong> on a project, and{" "}
-                <strong>BigQuery Data Viewer</strong> on the dataset with the export.
+                For the bill, you also need <strong>BigQuery Data Viewer</strong> on the dataset with the export, and{" "}
+                <strong>BigQuery Job User</strong> on the project of that dataset or on one of the first projects that the script lists.
               </p>
+              <details className="more">
+                <summary>If you may see only the table with the bill</summary>
+                <p>
+                  With that role on the table alone, the script cannot find the table. Ask for its full name, and give it in the
+                  command of step 4:
+                </p>
+                <Command label="the command with the table" text={`${RUN} --billing-table PROJECT.DATASET.TABLE`} />
+              </details>
               <details className="more">
                 <summary>What can still be missing</summary>
                 <ul className="sentences">
@@ -288,11 +296,16 @@ export function GcpScreen({
                 </>,
                 <>
                   <strong>Reading the bill runs a query</strong> for each billing account. You will see it in your query history in
-                  BigQuery. It is normally within the 1 TiB that Google lets you read free of charge each month. Each query reads
-                  at most 100 GiB. Above the free amount, that is about 0.61 USD at Google's US price (December 2026).
+                  BigQuery. It is normally within the 1 TiB that Google lets you read free of charge each month. The script shows
+                  first how much it will read.
                 </>,
                 <>
-                  <strong>Run it from day 6 of a month.</strong> The costs are those of the month before, and Google can still
+                  <strong>The cost of a query has a limit.</strong> It reads at most 100 GiB for each billing account. Above the
+                  free amount, that costs at most 0.61 USD (US price, December 2026). If it needs more than 1 TiB in one run, it
+                  asks you first.
+                </>,
+                <>
+                  <strong>Run it from day 6 of a month.</strong> The costs are those of the last full month, and Google can still
                   change them in the first days.
                 </>,
                 <>
@@ -301,7 +314,8 @@ export function GcpScreen({
                   files are lost when it closes.
                 </>,
                 <>
-                  <strong>If it is cut off, run the same command again.</strong> For 24 hours, it reads only what is missing.
+                  <strong>If it is cut off, run the same command again.</strong> For 24 hours, but not
+                  past the end of the month, it reads only what is missing.
                 </>,
                 <>
                   <strong>Got more rights since the last run?</strong> Delete the folder{" "}
@@ -320,6 +334,7 @@ export function GcpScreen({
             <Points
               items={[
                 "The names of your projects, and which of them share a billing account",
+                "Which servers belong to Google Kubernetes Engine",
                 "Servers, disks, Cloud SQL, AlloyDB and Spanner instances, buckets, commitments and sole-tenant nodes: names, regions, sizes, states and licences",
                 "CPU and memory use of the last 14 days, and how much databases and buckets store",
                 "Last month's cost from the billing export, by service, price item and resource, with credits and tax",
@@ -334,7 +349,7 @@ export function GcpScreen({
             <p>
               Project IDs and numbers, billing account IDs and e-mail addresses are replaced, also inside other names. All else
               in a name stays as you typed it: the names of projects, servers, disks, databases and buckets. The ID of a project
-              that you cannot see, or the number of an organisation or folder, stays if someone used it in a name.
+              that you cannot see, or the number of an organisation or folder that you did not name, stays if someone used it in a name.
             </p>
             <ScanNote />
           </section>
