@@ -65,7 +65,9 @@ jobs:
   # date branch has the same Git tree (the same content) as the pull request that
   # passed, so this normally finds that run and ends in seconds. Otherwise it waits
   # for ci.yml on this commit. Runs from forks never count.
-  # This is not branch protection: docs/protect-main.md.
+  # A pull request run tests the files after a trial merge into its base branch, so
+  # somebody who may push branches here could still get a green run with a weaker
+  # ci.yml in another base. This is not branch protection: docs/protect-main.md.
   gate:
     name: checks passed
     if: ${{ github.ref == 'refs/heads/main' }}
