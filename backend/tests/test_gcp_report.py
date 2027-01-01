@@ -349,6 +349,21 @@ class TestContent:
         (row,) = rows_of(reports, "Commitment")
         assert row["Detail"] == "Ends: 1 March 2028" and row["ID"].endswith("/n2-three-years")
 
+    def test_without_a_saving_the_commitments_do_not_speak_of_one(self) -> None:
+        made = document()
+        made["gcp"]["move"]["comparison"] |= {
+            "no_saving": "no_usd",
+            "saving_on_demand": None,
+            "saving_savings_plan": None,
+        }
+        reports = build(made)
+        in_both(
+            reports,
+            "We state no saving.",
+            "also after a move to AWS. It ends on 1 March 2028.",
+        )
+        assert gcp_words.COMMITMENTS_AND_SAVING not in text_of(reports) + all_cells(reports)
+
     def test_several_commitments_give_the_first_and_the_last_date(self) -> None:
         made = document()
         move = made["gcp"]["move"]

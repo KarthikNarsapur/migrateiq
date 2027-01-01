@@ -153,7 +153,7 @@ In Google Cloud a project has a name and resources, and a billing account has th
 - **New:** `not_analysed` is what is no item, by the name of Google's service, and `other_costs` the same by code: `commitment_fees_unused`, `commitment_fees_not_assigned`, `discounts_not_assigned`,
   `no_price_item`. The two lists together are `totals[].not_analysed`, apart from cents. `not_analysed` has at most 50 rows for each currency, and then `Other`.
 - **New:** `commitments` are the resource-based ones that still run or will begin, the first to end first. The customer pays them until `ends_at`, also after a move, and the saving does not take that off:
-  **show them beside the saving**. `months` and `ends_at` can be null. `category` is `machine`, `licence` or `unknown`. `spend_based_commitments` is true when the bill has fees of the other form, whose end date
+  **show them beside the saving**. `months` and `ends_at` can be null. `state` is `active`, `not_yet_active` or `creating`. `category` is `machine`, `licence` or `unknown`. `spend_based_commitments` is true when the bill has fees of the other form, whose end date
   nobody can read from the file.
 - **New:** `counted` is what only the bill names, by service, with the number of resources: at most 50 rows, largest first, and then `Other`.
 - `kind`, `reasons`, `notes`, `no_saving` and `not_priced` hold the values of the enums in `core/gcp_move.py`. The kinds of items are `servers`, `disks`, `sql_instances`, `alloydb_clusters`, `spanner_instances`,

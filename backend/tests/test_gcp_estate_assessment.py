@@ -27,7 +27,7 @@ from api_helpers import (
     seed_assessment,
 )
 from migrateiq.common.errors import ServiceUnavailableError
-from migrateiq.core import aws_inventory, azure_inventory, gcp_inventory
+from migrateiq.core import aws_inventory, azure_inventory, gcp_inventory, gcp_words
 from migrateiq.core.gcp_move import NOT_PRICED, OtherCost
 from migrateiq.core.pricing import JsonPricingProvider
 from migrateiq.handlers import (
@@ -165,6 +165,16 @@ def built(file: dict[str, Any]) -> dict[str, Any]:
     )["gcp"]
     assert isinstance(found, dict)
     return found
+
+
+def reports_of(env: Any, assessment: SimpleNamespace) -> tuple[str, str]:
+    """The text of the stored PDF, and the cells of the CSV, one in a line."""
+    item = item_of(env, assessment)
+    pdf, csv = (
+        env.s3.get_object(Bucket=REPORTS_BUCKET, Key=item[f"report_{name}_key"])["Body"].read()
+        for name in ("pdf", "csv")
+    )
+    return " ".join(pdf_text(pdf)), "\n".join(cell for row in csv_cells(csv) for cell in row)
 
 
 class TestUploadLink:
@@ -481,16 +491,26 @@ class TestResult:
 
     def test_both_reports_are_built_from_the_document_of_the_service(self, api_env: Any) -> None:
         assessment = completed(api_env)
-        found = {}
         for name in ("pdf", "csv"):
             assert report(assessment.assessment_id, report_format=name)["statusCode"] == 200
-            key = item_of(api_env, assessment)[f"report_{name}_key"]
-            found[name] = api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read()
-        text = " ".join(pdf_text(found["pdf"]))
-        rows = [cell for row in csv_cells(found["csv"]) for cell in row]
+        text, cells = reports_of(api_env, assessment)
+        rows = cells.split("\n")
         for amount in ("605.01", "371.28", "146.00"):  # the bill, the saving, the server on AWS
             assert amount in text and amount in rows
         assert ident("servers", "web") in rows and "Amazon EC2, m7i.xlarge" in rows
+
+    def test_warnings_of_the_bill_go_from_the_file_to_the_answer_and_both_reports(
+        self, api_env: Any
+    ) -> None:
+        """The bill begins on the third day of the month, and has a credit of a new type."""
+        new = paid(None, None, "Other support", "5", "Support", credits={"SECRET_NEW_TYPE": "-1"})
+        found = bill(new, first_usage="2026-11-03T08:00:00Z")
+        assessment = completed(api_env, encode(estate([found])))
+        (payer,) = shown(assessment)["billing_accounts"]
+        assert payer["warnings"] == ["month_incomplete", "unknown_credit"]
+        pdf, csv = reports_of(api_env, assessment)
+        for warning in payer["warnings"]:
+            assert gcp_words.WARNING[warning] in pdf and gcp_words.WARNING[warning] in csv
 
     def test_a_report_that_fails_costs_only_the_download(
         self, api_env: Any, log_capture: Any, monkeypatch: pytest.MonkeyPatch
@@ -816,6 +836,31 @@ class TestDocument:
         assert move["spend_based_commitments"] is True
         assert move["other_costs"] == [
             {"currency": "USD", "code": "commitment_fees_not_assigned", "amount": "10.00"}
+        ]
+
+    def test_a_commitment_has_every_value_of_the_file(self) -> None:
+        values = {
+            "state": "not_yet_active",
+            "category": "licence",
+            "type": "SECRET_TYPE",
+            "months": 12,
+            "vcpus": 7,
+            "memory_gib": 28.5,
+            "gpus": 2,
+            "local_ssd_gib": 375,
+            "licences": 3,
+            "auto_renew": True,
+        }
+        found = built(estate(commitments=[commitment(**values)]))["move"]["commitments"]
+        expected = commitment(**values)
+        del expected["name"], expected["starts_at"]
+        assert found == [expected]
+
+    def test_other_costs_of_less_than_a_cent_are_left_out(self) -> None:
+        rows = [fee("0.004", FLEXIBLE), paid(None, None, None, "7")]
+        move = built(estate([account(paid("servers", "web", CORE, "50"), *rows)]))["move"]
+        assert move["other_costs"] == [
+            {"currency": "USD", "code": "no_price_item", "amount": "7.00"}
         ]
 
     def test_long_lists_are_added_up_in_other(self) -> None:

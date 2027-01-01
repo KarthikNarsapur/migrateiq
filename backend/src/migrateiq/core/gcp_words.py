@@ -221,8 +221,9 @@ OTHER_OTHER_COST = "Other costs that this report cannot name"
 
 COMMITMENTS = (
     "You have {count} for machines or licences. Google bills a commitment until it ends, also after"
-    " a move to AWS. The saving does not take that off."
+    " a move to AWS."
 )
+COMMITMENTS_AND_SAVING = "The saving does not take that off."  # only when there is a saving
 SPEND_BASED_COMMITMENTS = (
     "The bill also has fees of spend-based commitments. You pay them until they end too, but the"
     " file does not have the date. You find it in the Google Cloud console."
