@@ -1,5 +1,5 @@
 /** Google Cloud to AWS: the contract of docs/gcp-assessment-api.md, the start page, the upload, the results and their words. */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -12,6 +12,7 @@ import * as azureWords from "../src/components/azureWords";
 import { GcpResultsView } from "../src/components/GcpResultsView";
 import * as words from "../src/components/gcpWords";
 import { checkFile, MAX_ESTATE_JSON_BYTES, SCRIPT_FILE_TYPES } from "../src/upload/guard";
+import answers from "./gcpAnswers.json";
 import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,14 +22,14 @@ const API = `${config.apiBaseUrl}/assessments`;
 const ID = "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10";
 const HOSTILE = "<img src=x onerror=alert(1)>";
 const NEW_CODE = "a_code_from_the_future";
-const path = (name: string) => resolve(import.meta.dirname, "../..", name);
-const read = (name: string) => readFileSync(path(name), "utf8");
+const read = (name: string) => readFileSync(resolve(import.meta.dirname, "../..", name), "utf8");
 const SCRIPT = read("collector/migrateiq_collect_gcp.py");
 const GUIDE = read("docs/gcp-collector.md").replace(/\s+/g, " ").replaceAll("**", "");
 const CONTRACT = read("docs/gcp-assessment-api.md");
 const CORE = "backend/src/migrateiq/core";
 
 type Json = Record<string, unknown>;
+const ANSWERS: Readonly<Record<string, unknown>> = answers;
 
 /** The example of the contract. A new one each time. */
 const example = (): Json => JSON.parse(/```json\n([\s\S]*?)\n```/.exec(CONTRACT)?.[1] ?? "") as Json;
@@ -170,6 +171,47 @@ describe("the completed body", () => {
   });
 });
 
+describe("the answers that the API really gives", () => {
+  // Written and checked by backend/tests/test_gcp_page_answers.py.
+  const shown = (name: string): HTMLElement => {
+    expect(parseState(ANSWERS[name])).toMatchObject({ status: "COMPLETED", result: { kind: "gcp_estate" } });
+    const estate = parseGcpEstate(ANSWERS[name] as Json);
+    if (estate === null) throw new Error(name);
+    return mount(<GcpResultsView config={config} assessmentId={ID} estate={estate} />);
+  };
+  const codes = [words.REASON, words.NOTE, words.NO_SAVING, words.UNREAD, words.WARNING, words.COST_STATUS, words.OTHER_COST, words.NOT_PRICED]
+    .flatMap((map) => Object.keys(map))
+    .filter((code) => code.includes("_"));
+
+  it.each(Object.keys(ANSWERS))("%s: is accepted, and shown without a code or a neutral word", (name) => {
+    const text = shown(name).textContent ?? "";
+    for (const code of codes) expect(text).not.toContain(code);
+    expect(text).not.toMatch(/cannot name yet|another reason|Type not known|undefined|NaN/);
+  });
+
+  it("has the total, the saving and its limits", () => {
+    const view = shown("complete");
+    expect(section(view, "today-heading")).toContain("USD 605.01");
+    expect(section(view, "comparison-heading")).toContain("USD 371.28 a month");
+    expect(panel(view, LIMITS)).toContain("One-time credits of USD 100.00");
+    expect(panel(view, LIMITS)).toContain("Tax, USD 90.00 on your last bill");
+    expect(rows(view, COMMITMENTS)).toHaveLength(1);
+  });
+
+  it.each(["no_bill", "denied", "standard_export", "first_days_of_the_month", "nothing_to_move", "no_prices"])(
+    "%s: states no saving",
+    (name) => {
+      expect(shown(name).textContent).not.toContain("Possible saving");
+    },
+  );
+
+  it("says to run the script again when it was run in the first days of a month", () => {
+    const view = shown("first_days_of_the_month");
+    expect(panel(view, "What else to know")).toContain("Run it again after the 5th of the month");
+    expect(rows(view, "Not compared, and why").flat()).toContain(words.REASON.discount_not_final);
+  });
+});
+
 describe("the results", () => {
   it("come in the order of the other clouds, with the preview label first", () => {
     const view = results();
@@ -201,6 +243,7 @@ describe("the results", () => {
     const comparison = section(view, "comparison-heading");
     expect(comparison).toContain("Possible saving, on demandUSD 35.24 a month");
     expect(comparison).toContain("On Google Cloud, last monthUSD 188.24");
+    expect(comparison).toContain("Compares 80% of the cost of all items and of commitment fees that belong to none of them, in INR");
   });
 
   it("have what limits the saving right after it", () => {
@@ -411,14 +454,11 @@ function codesOf(name: string): string[] {
   return [...text.matchAll(/^ {4}[A-Z0-9_]+ = "(\w+)"/gm)].map((match) => match[1] ?? "");
 }
 const strings = (text = "") => [...text.matchAll(/"(\w+)"/g)].map((match) => match[1] ?? "");
-/** Agreed codes whose part of the calculation comes with another change. They may have words before that. */
-const AGREED = ["discount_not_final", "lower_performance", "minimum_object_size"];
 
 describe("the words", () => {
   const covers = (map: Readonly<Record<string, unknown>>, codes: readonly string[]) => {
     expect(codes.length).toBeGreaterThan(0);
-    const ours = Object.keys(map).filter((code) => codes.includes(code) || !AGREED.includes(code));
-    expect(ours.sort()).toEqual([...codes].sort());
+    expect(Object.keys(map).sort()).toEqual([...codes].sort());
   };
 
   it.each([
@@ -445,10 +485,8 @@ describe("the words", () => {
     covers(words.COMMITMENT, ["machine", "licence", "unknown"]);
   });
 
-  // The reports are made in another change. Once their words are here, both must be the same.
-  const REPORT_WORDS = `${CORE}/gcp_words.py`;
-  it.skipIf(!existsSync(path(REPORT_WORDS)))("are those of the reports", () => {
-    const tables = [...read(REPORT_WORDS).matchAll(/^([A-Z_]+) = \{\n([\s\S]*?)^\}/gm)].map(([, name = "", text = ""]) => {
+  it("are those of the reports", () => {
+    const tables = [...read(`${CORE}/gcp_words.py`).matchAll(/^([A-Z_]+) = \{\n([\s\S]*?)^\}/gm)].map(([, name = "", text = ""]) => {
       const entries = text.split(/^ {4}(?="\w+": )/m).slice(1).map((entry) => {
         const [key = "", ...texts] = [...entry.replace(/^\s*#.*$/gm, "").matchAll(/"([^"\n]*)"/g)].map((match) => match[1] ?? "");
         return [key, name === "KIND" ? texts : texts.join("")] as const;

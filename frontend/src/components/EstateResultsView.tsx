@@ -45,6 +45,8 @@ export interface EstateWords {
   readonly withCost?: readonly string[];
   /** How the total of the split and the total of today belong together. */
   readonly split?: string;
+  /** What the compared share is a part of, when that is not only "the cost of all items". */
+  readonly shareOf?: string;
   readonly preview: string;
   /** What is not in the cost of today. */
   readonly without: string;
@@ -162,12 +164,12 @@ function Today({
 }
 
 /** What `share` is a part of. An item without a list price is not in it. */
-function shareNote({ currency, compared, comparedShare }: AzureTotal, isEstimate: boolean, cloud: string): string {
+function shareNote({ currency, compared, comparedShare }: AzureTotal, isEstimate: boolean, { cloud, shareOf = "the cost of all items" }: EstateWords): string {
   if (comparedShare === null) {
     return isEstimate ? `There was no ${cloud} list price of an item to compare` : `In ${currency}, there was no cost of an item to compare`;
   }
   const share = sharePercent(comparedShare, compared);
-  return isEstimate ? `Compares ${share} of the sum of the ${cloud} list prices that we found` : `Compares ${share} of the cost of all items in ${currency}`;
+  return isEstimate ? `Compares ${share} of the sum of the ${cloud} list prices that we found` : `Compares ${share} of ${shareOf} in ${currency}`;
 }
 
 /** One saving, with what limits it beside it. */
@@ -175,12 +177,12 @@ function SavingTile({
   title,
   saving,
   move,
-  cloud,
+  words,
 }: {
   readonly title: string;
   readonly saving: string;
   readonly move: AzureMove;
-  readonly cloud: string;
+  readonly words: EstateWords;
 }) {
   const { lowConfidenceUsd, todayUsd } = move.comparison;
   const more = saving.startsWith("-");
@@ -192,7 +194,7 @@ function SavingTile({
       main={!more && !none}
     >
       {move.totals.map((total) => (
-        <TileNote key={total.currency}>{shareNote(total, move.azurePricesAsOf !== null, cloud)}</TileNote>
+        <TileNote key={total.currency}>{shareNote(total, move.azurePricesAsOf !== null, words)}</TileNote>
       ))}
       <TileNote>
         {lowConfidenceUsd !== null && isAboveZero(lowConfidenceUsd) ? (
@@ -229,13 +231,13 @@ function Comparison({ move, words }: { readonly move: AzureMove; readonly words:
       ) : (
         <>
           <dl className="tiles">
-            <SavingTile title="on demand" saving={savingOnDemand} move={move} cloud={words.cloud} />
+            <SavingTile title="on demand" saving={savingOnDemand} move={move} words={words} />
             {savingSavingsPlan === null ? (
               <Tile title="With a Savings Plan" value="Not known">
                 <TileNote>There is no Savings Plan price for at least one server</TileNote>
               </Tile>
             ) : (
-              <SavingTile title="with a Savings Plan" saving={savingSavingsPlan} move={move} cloud={words.cloud} />
+              <SavingTile title="with a Savings Plan" saving={savingSavingsPlan} move={move} words={words} />
             )}
           </dl>
           <Panel title="The two sides">

@@ -29,6 +29,7 @@ const WORDS: EstateWords = {
   named: ["sql_instances", "alloydb_clusters", "spanner_instances"],
   withCost: WITH_COST,
   split: "This is the total from above.",
+  shareOf: "the cost of all items and of commitment fees that belong to none of them,",
   preview: PREVIEW,
   without: "After all lasting discounts. Without tax, and one-time credits are not taken off",
   hidden:
