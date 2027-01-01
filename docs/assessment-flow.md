@@ -62,8 +62,8 @@ signs the form first and then writes the item, so a signing failure leaves nothi
 
 **Limit.** A tenant gets 30 forms a day (UTC), then 429 `limit_reached`. Each form takes one
 numbered slot with a create that fails if the slot exists (`services/limits.py`), so parallel
-calls cannot go over it. The function may only create items, so a slot is not given back if the
-write after it fails.
+calls cannot go over it. Past the limit a call costs one read and no write. The function may not
+delete items, so a slot is not given back if the write after it fails.
 
 **A form can be used more than once.** Until it expires, S3 takes the same form again and again,
 and keeps, scans and charges for each copy. This is not closed:
@@ -401,7 +401,7 @@ bucket policy `NoReadUnlessClean` still denies reads without the clean tag.
 
 | Function | DynamoDB | Uploads bucket | Reports bucket | KMS |
 |----------|----------|----------------|----------------|-----|
-| `upload_url` | `PutItem` | `s3:PutObject` on `incoming/*` (the signer's authority for the form) | none | `GenerateDataKey`, `Decrypt` |
+| `upload_url` | `GetItem` (the daily limit), `PutItem` | `s3:PutObject` on `incoming/*` (the signer's authority for the form) | none | `GenerateDataKey`, `Decrypt` |
 | `assessment_start` | `GetItem`, `UpdateItem` | `s3:GetObjectTagging` and `s3:GetObjectVersion` on `incoming/*`. No `s3:GetObject`. (The boundary also allows `s3:GetObjectVersionTagging` there; the function does not need it.) | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
 | `assessment_worker` | `GetItem`, `UpdateItem` | `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectVersion` and `s3:DeleteObject` on `incoming/*`. The delete is only for the file of an ended AWS account assessment. | `s3:PutObject` on `results/*` | `Decrypt`, `GenerateDataKey` |
 | `assessment_get` | `GetItem` | none | `s3:GetObject` on `results/*` | `Decrypt` |

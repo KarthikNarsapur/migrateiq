@@ -6,6 +6,7 @@
 
 import type { MouseEvent } from "react";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon } from "../landing/icons";
+import { UPLOAD_LIMIT_REACHED } from "../messages";
 import { pathFor } from "../router";
 import type { TrackerNotice } from "../tracker/tracker";
 
@@ -46,7 +47,10 @@ export function ShellNotices({
             <div className="notice-body">
               {notice.kind === "upload_failed" ? (
                 <>
-                  <p>Your upload did not finish. Start a new assessment to upload the file again.</p>
+                  <p>
+                    Your upload did not finish.{" "}
+                    {notice.limitReached ? UPLOAD_LIMIT_REACHED : "Start a new assessment to upload the file again."}
+                  </p>
                   {notice.correlationId !== null && (
                     <p className="muted">
                       Reference: <code>{notice.correlationId}</code>

@@ -362,6 +362,22 @@ class TestDailyLimit:
         assert response_body(response)["error"]["code"] == "limit_reached"
         assert len(stored_items(api_env)) == before
 
+    def test_a_refused_call_reads_once_and_writes_nothing(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.use_up()
+        calls: list[str] = []
+        for name in ("get_item", "put_item"):
+            real = getattr(TenantRepository, name)
+
+            def counted(*args: Any, _name: str = name, _real: Any = real, **options: Any) -> Any:
+                calls.append(_name)
+                return _real(*args, **options)
+
+            monkeypatch.setattr(TenantRepository, name, counted)
+        assert call(api_event(body=valid_body()))["statusCode"] == 429
+        assert calls == ["get_item"]
+
     def test_it_is_for_each_tenant_and_ends_with_the_day(self, api_env: Any) -> None:
         self.use_up()
         assert call(api_event(tenant="tenant-b", body=valid_body()))["statusCode"] == 200

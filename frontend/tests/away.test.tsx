@@ -153,6 +153,18 @@ describe("an upload", () => {
     expect(document.activeElement).toBe(get(view, "main"));
   });
 
+  it("left and refused, because the uploads of the day are used up: says so", async () => {
+    const view = render(UPLOAD);
+    fill(view, "estate.csv", "12500.50");
+    vi.mocked(window.fetch).mockImplementationOnce(() => new Promise<Response>((done) => (answer = done)));
+    press(view, "Upload and assess");
+    await wait();
+    go("overview");
+    await finish(429, { error: { code: "limit_reached", correlation_id: "abcd-1234" } });
+    expect(news(view).textContent).toContain("limit of 30 uploads a day");
+    expect(news(view).textContent).not.toContain("Start a new assessment");
+  });
+
   it("still shown and failed: the error is on the form, which keeps its contents", async () => {
     const view = await startUpload();
     await finish(403);

@@ -59,7 +59,7 @@ def create_upload(
         ExpiresIn=UPLOAD_EXPIRY_SECONDS,
     )
 
-    # Not given back if the write below fails: this function may only create items, not delete.
+    # Not given back if the write below fails: this function may not delete items.
     take_slot(repo, "UPLOAD", limit=UPLOADS_PER_DAY, window_seconds=86_400)
     repo.put_item(
         assessment_sk(assessment_id),

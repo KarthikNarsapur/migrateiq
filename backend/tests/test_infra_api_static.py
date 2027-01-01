@@ -656,11 +656,14 @@ def test_assessment_start_has_only_what_validating_and_queueing_needs() -> None:
     assert "var.data_kms_key_arn" not in code
 
 
-def test_upload_url_signs_uploads_and_queues_but_cannot_read_items() -> None:
+def test_upload_url_reads_single_items_but_cannot_list_change_or_delete_them() -> None:
     actions = _allowed_actions("upload_url")
-    assert actions >= {"dynamodb:PutItem", "s3:PutObject", "sqs:SendMessage"}
-    assert actions >= {"kms:GenerateDataKey", "kms:Decrypt"}
-    for denied in ("dynamodb:GetItem", "dynamodb:Query", "s3:GetObject", "sqs:ReceiveMessage"):
+    assert {action for action in actions if action.startswith("dynamodb:")} == {
+        "dynamodb:GetItem",  # the last slot of the daily limit (services/limits.py)
+        "dynamodb:PutItem",
+    }
+    assert actions >= {"s3:PutObject", "sqs:SendMessage", "kms:GenerateDataKey", "kms:Decrypt"}
+    for denied in ("s3:GetObject", "sqs:ReceiveMessage"):
         assert denied not in actions, denied
 
 
