@@ -16,6 +16,7 @@ from migrateiq.core.azure_move import AzureMovePlan, Kind, NoSaving, Note, Reaso
 from migrateiq.core.azure_prices import FLAT_GROUPS, TIERED_GROUPS, AzurePrices, parse_azure_prices
 from migrateiq.core.price_snapshot import seal
 from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_RETAIL_SOURCE
+from migrateiq.core.sizing import Confidence
 from migrateiq.services import pricing_source, results
 from migrateiq.services.azure_estate import azure_document
 from test_azure_inventory import accept, scale_set, valid
@@ -284,6 +285,17 @@ def test_the_saving_needs_prices_for_most_items() -> None:
     assert plan.totals[0].compared_share == 1
     assert plan.comparison.no_saving is NoSaving.TOO_FEW_PRICES
     assert plan.comparison.saving_on_demand is None
+
+
+def test_paid_extras_of_a_bill_change_no_estimate() -> None:
+    extras = {"iops": 10_000, "engine_version": "13"}
+    disk = volume(type="Premium_LRS", size_gib=1024, tier="P30", region=REGION)
+    plan = estimate(databases=[flexible(**PG, **extras)], disks=[disk])
+    premium, database = plan.items
+    assert not premium.reasons + premium.notes + database.reasons
+    assert database.notes == (Note.PERFORMANCE_NOT_INCLUDED,)
+    assert premium.confidence is database.confidence is Confidence.NORMAL
+    assert premium.today and database.today
 
 
 def test_an_estimate_is_never_mixed_with_a_bill() -> None:

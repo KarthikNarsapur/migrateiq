@@ -61,7 +61,7 @@ Not compared: a disk with a copy in a second zone, and one in a storage pool (th
 - **Cloud SQL** becomes RDS for the same engine: the cheapest current class with at least the same vCPU and memory, with gp3 storage of the provisioned size. A standby becomes Multi-AZ. A burstable class
   only for a shared-core size. A replica is an instance of its own; a read pool counts each node. Not priced: stopped, and the copy (`green`) that Google makes for a change of version.
 - **SQL Server**: the edition from the version text, licence included, always low confidence. An unknown edition has a reason.
-- **Provisioned speed** has a cost of its own at Google and is not in the AWS price, so its price items (`IOPS`, `Throughput`) go to the rest. Above what Google includes (3,000 IOPS, 140 MiB/s) the item has a note and low confidence.
+- **Provisioned speed** has a cost of its own at Google and is not in the AWS price, so its price items (`IOPS`, `Throughput`) go to the rest. Above what the gp3 storage of RDS includes, the item has a note and low confidence: 12,000 IOPS and 500 MiB/s for PostgreSQL and MySQL from 400 GiB, otherwise 3,000 IOPS and 125 MiB/s (`rds_speed` in `core/estate_move.py`; the source, which still has to be checked, is in `azure-move.md`).
 - Notes: Enterprise Plus; storage above the 16 TiB of RDS (low confidence); an old version, for which AWS can charge extended support (low confidence).
 - **AlloyDB** becomes Aurora PostgreSQL with I/O-Optimized, because AlloyDB has no charge for I/O either (`cloud.google.com/alloydb/pricing`). One item for the cluster with its instances. A primary with a standby is
   two Aurora instances, a read pool one for each node, and the storage is what is used. `target` is the largest class. Always low confidence. A secondary cluster is not compared.
@@ -84,7 +84,7 @@ checks it for random estates. The rest is in three visible parts: items that are
   memory, storage, SQL Server licence. For a bucket: storage. Backups, network, requests, GPUs, Local SSD, provisioned speed of databases, extended support, other licences, and every name that we do not
   know go to the rest. So an unknown name can make Google look cheaper, never dearer.
 - **One-time credits** (`PROMOTION`) are not taken off, and are a line of their own. **Tax**, corrections of earlier months, adjustments and rounding are too.
-- **USD** only from Google's own rate in the file. Without it there is no saving.
+- **USD** only from Google's own rate in the file. Without it there is no saving. The same holds when only a billing account with commitment fees that are not assigned has no USD: their share of the cost is then not known.
 - **The first five days of a month.** Google adds the sustained use discount at the end of the billing cycle. If the file was made then (`month_not_final`) and the bill has no such credit, servers of the series that get it are not
   compared (`discount_not_final`).
 - **Fees that belong to no item** (`commitment_fees_not_assigned`) count as not compared in `compared_share` and in the rule of 80 percent.

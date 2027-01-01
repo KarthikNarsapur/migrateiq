@@ -18,7 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Final
 
-from migrateiq.core.aws_costs import GP3_IOPS
+from migrateiq.core.aws_costs import GP3_IOPS, GP3_MIBPS
 from migrateiq.core.aws_move import (
     MIN_PRICED_SHARE,
     MIN_REAL_TO_LIST,
@@ -65,6 +65,13 @@ MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
 USAGE_WINDOW: Final = timedelta(days=14)
 WINDOW_HOURS: Final = 14 * 24
 ALWAYS_ON_SHARE: Final = Decimal("0.95")
+# gp3 of RDS for these engines is striped from this size on, and then includes more speed. From
+# search results of AWS's RDS user guide, 2027-01-01: the page itself could not be read, so it still
+# has to be checked (docs/azure-move.md).
+RDS_STRIPED_ENGINES: Final = frozenset({"postgres", "mysql"})
+RDS_STRIPED_GIB: Final = 400
+RDS_STRIPED_IOPS: Final = 12_000
+RDS_STRIPED_MIBPS: Final = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +290,13 @@ def price_servers(
             _price_server(raw, sizing, prices)
 
 
+def rds_speed(engine: str, storage_gib: Decimal) -> tuple[int, int]:
+    """IOPS and MiB/s that the price of `Rds.price` includes."""
+    if engine in RDS_STRIPED_ENGINES and storage_gib >= RDS_STRIPED_GIB:
+        return RDS_STRIPED_IOPS, RDS_STRIPED_MIBPS
+    return GP3_IOPS, GP3_MIBPS
+
+
 class Rds:
     def __init__(self, prices: ServicePrices) -> None:
         self._prices = prices
@@ -417,19 +431,20 @@ def compare(
     raw: Sequence[RawItem],
     gaps: type[StrEnum],
     too_few: StrEnum | None,
-    beside_usd: Decimal = Decimal(0),
+    beside_usd: Decimal | None = Decimal(0),
 ) -> Comparison:
     """`gaps` has the codes for no saving. `too_few` is the one of an estimate with
-    `too_few_prices`, and None otherwise. `beside_usd` is that of `totals`, together."""
+    `too_few_prices`, and None otherwise. `beside_usd` is that of `totals`, together,
+    and None when a part of it has no USD figure: then there is no saving."""
     items = [one for one in raw if not one.reasons]
     today = known_sum([one.usd for one in items])
     on_demand = known_sum([one.on_demand for one in items])
     plan = known_sum([one.with_plan() for one in items])
-    share = _share(raw, lambda one: one.usd, beside_usd)
+    share = _share(raw, lambda one: one.usd, beside_usd or Decimal(0))
     gap = None
     if not items:
         gap = gaps("nothing_compared")
-    elif any(one.today is not None and one.usd is None for one in raw):
+    elif beside_usd is None or any(one.today is not None and one.usd is None for one in raw):
         gap = gaps("no_usd")
     elif too_few:
         gap = too_few
