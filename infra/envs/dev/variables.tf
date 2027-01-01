@@ -70,7 +70,7 @@ variable "alarm_email" {
 }
 
 variable "cognito_domain_prefix" {
-  description = "Override for the prefix of the Cognito managed login domain. Null (the default) derives a globally unique prefix from the name prefix and a hash of the account ID; an empty string creates no domain and means nobody can sign in."
+  description = "Override for the prefix of the Cognito managed login domain. Null (the default) derives a globally unique prefix from the name prefix and a hash of the account ID; an empty string creates no domain and leaves the app client SRP-only."
   type        = string
   default     = null
 }

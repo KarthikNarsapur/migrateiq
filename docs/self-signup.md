@@ -41,17 +41,6 @@ Customers create their own account. Each sign-up becomes its own tenant.
   pool has `enable_self_signup = false`, otherwise the buttons lead to a page without a sign-up form.
   It is a UI switch only, not a control: Cognito enforces sign-up.
 
-## Sign-in only on the managed login pages
-
-The web client allows no direct sign-in through the Cognito API (`ALLOW_USER_SRP_AUTH` was removed on
-2027-01-01): nothing in the site, the scripts or the runbooks used it, and a program could try passwords with it.
-Users who are signed in notice nothing: no token is revoked, and the next sign-in is on the same pages.
-
-We could not confirm in AWS's documentation that the password form of managed login works without that flow, and
-have not tried it. So after the deploy, sign out and sign in once with password and authenticator app. If it is
-refused, add `"ALLOW_USER_SRP_AUTH"` back to `explicit_auth_flows` in `infra/modules/auth/main.tf` and deploy; the
-client is changed in place.
-
 ## Login page style
 
 The sign-in and sign-up pages are Cognito managed login version 2, styled by

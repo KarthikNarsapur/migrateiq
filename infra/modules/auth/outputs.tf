@@ -9,7 +9,7 @@ output "user_pool_arn" {
 }
 
 output "user_pool_client_id" {
-  description = "ID of the web user pool client (no secret; the OAuth code flow when callback URLs are set)."
+  description = "ID of the web user pool client (no secret; SRP, plus the OAuth code flow when callback URLs are set)."
   value       = aws_cognito_user_pool_client.web.id
 }
 

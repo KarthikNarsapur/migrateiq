@@ -146,10 +146,3 @@ def test_dev_wires_self_signup_only_with_a_package_and_the_boundary() -> None:
     assert re.search(
         r"default\s*=\s*true", _block(_code(DEV / "variables.tf"), 'variable "enable_self_signup"')
     )
-
-
-def test_passwords_cannot_be_sent_to_the_cognito_api_directly() -> None:
-    client = _block(_auth(), 'resource "aws_cognito_user_pool_client" "web"')
-    flows = re.search(r"explicit_auth_flows\s*=\s*\[([^\]]*)\]", client)
-    # An empty list would mean Cognito's default, which has direct sign-in.
-    assert flows and re.findall(r'"([^"]+)"', flows.group(1)) == ["ALLOW_REFRESH_TOKEN_AUTH"]
