@@ -431,19 +431,20 @@ def compare(
     raw: Sequence[RawItem],
     gaps: type[StrEnum],
     too_few: StrEnum | None,
-    beside_usd: Decimal = Decimal(0),
+    beside_usd: Decimal | None = Decimal(0),
 ) -> Comparison:
     """`gaps` has the codes for no saving. `too_few` is the one of an estimate with
-    `too_few_prices`, and None otherwise. `beside_usd` is that of `totals`, together."""
+    `too_few_prices`, and None otherwise. `beside_usd` is that of `totals`, together,
+    and None when a part of it has no USD figure: then there is no saving."""
     items = [one for one in raw if not one.reasons]
     today = known_sum([one.usd for one in items])
     on_demand = known_sum([one.on_demand for one in items])
     plan = known_sum([one.with_plan() for one in items])
-    share = _share(raw, lambda one: one.usd, beside_usd)
+    share = _share(raw, lambda one: one.usd, beside_usd or Decimal(0))
     gap = None
     if not items:
         gap = gaps("nothing_compared")
-    elif any(one.today is not None and one.usd is None for one in raw):
+    elif beside_usd is None or any(one.today is not None and one.usd is None for one in raw):
         gap = gaps("no_usd")
     elif too_few:
         gap = too_few
