@@ -9,6 +9,7 @@ from typing import Any
 from migrateiq.common.auth import TenantContext
 from migrateiq.common.settings import Settings
 from migrateiq.common.tenancy import STATUS_ATTRIBUTE, TenantRepository
+from migrateiq.services.limits import take_slot
 from migrateiq.services.models import (
     SOURCE_ATTRIBUTE,
     UPLOAD_EXPIRY_SECONDS,
@@ -19,6 +20,10 @@ from migrateiq.services.models import (
 from migrateiq.services.processing import retention_attributes
 from migrateiq.services.validation import UploadRequest
 from migrateiq.services.work_queue import MAX_DELAY_SECONDS, WorkQueue
+
+# Uploads a tenant may start in one day (UTC). S3 accepts a form as often as it is sent until it
+# expires, and each copy is stored and scanned, so this limits the forms and not the copies.
+UPLOADS_PER_DAY = 30
 
 
 def create_upload(
@@ -54,6 +59,8 @@ def create_upload(
         ExpiresIn=UPLOAD_EXPIRY_SECONDS,
     )
 
+    # Not given back if the write below fails: this function may not delete items.
+    take_slot(repo, "UPLOAD", limit=UPLOADS_PER_DAY, window_seconds=86_400)
     repo.put_item(
         assessment_sk(assessment_id),
         {

@@ -12,6 +12,12 @@ output "alarm_names" {
   description = "Names of the alarms this module created."
   value = concat(
     [for a in aws_cloudwatch_metric_alarm.api_5xx : a.alarm_name],
+    [for a in aws_cloudwatch_metric_alarm.api_requests : a.alarm_name],
+    [
+      aws_cloudwatch_metric_alarm.sign_ups.alarm_name,
+      aws_cloudwatch_metric_alarm.sign_in_failures.alarm_name,
+      aws_cloudwatch_metric_alarm.sign_in_risk.alarm_name,
+    ],
     [for a in aws_cloudwatch_metric_alarm.api_throttled : a.alarm_name],
     [for a in aws_cloudwatch_metric_alarm.waf_rate_limit : a.alarm_name],
     [for a in aws_cloudwatch_metric_alarm.dlq : a.alarm_name],

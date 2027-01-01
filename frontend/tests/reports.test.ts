@@ -100,4 +100,11 @@ describe("report error messages", () => {
     expect(message.text).toMatch(/report for this assessment is not available/);
     expect(message.correlationId).toBe("abcd-1234-efgh");
   });
+
+  it("tells a used up number of uploads from a busy service", async () => {
+    const { describeError } = await import("../src/messages");
+    const { ApiError } = await import("../src/api/client");
+    expect(describeError(new ApiError(429, null, null, true)).text).toMatch(/30 uploads a day/);
+    expect(describeError(new ApiError(429, null)).text).toMatch(/Too many requests/);
+  });
 });

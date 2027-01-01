@@ -185,6 +185,34 @@ def test_alarm_coverage() -> None:
         assert needle in code, needle
 
 
+@pytest.mark.parametrize(
+    ("key", "metric", "threshold", "dimensions"),
+    [
+        ("api_requests", "Count", 20000, {"ApiName", "Stage"}),
+        ("sign_ups", "SignUpSuccesses", 10, {"UserPool", "UserPoolClient"}),
+        ("sign_in_failures", "SignInSuccesses", 30, {"UserPool", "UserPoolClient"}),
+        ("sign_in_risk", "Risk", 5, {"Operation", "UserPoolId"}),
+    ],
+)
+def test_alarms_on_abuse(key: str, metric: str, threshold: int, dimensions: set[str]) -> None:
+    block = _block(_module_code(), f'resource "aws_cloudwatch_metric_alarm" "{key}"')
+    assert _setting(block, "metric_name") == f'"{metric}"'
+    assert _setting(block, "threshold") == str(threshold)
+    assert _setting(block, "period") == "3600"
+    inside = re.search(r"dimensions = \{([^}]*)\}", block)
+    assert inside and set(re.findall(r"^\s*(\w+)\s*=", inside.group(1), re.M)) == dimensions
+    assert f"aws_cloudwatch_metric_alarm.{key}" in _code(ALARMS / "outputs.tf")
+    suffix = key.replace("_", "-")
+    assert _setting(block, "alarm_name") == f'"${{var.name_prefix}}-{suffix}"'
+    assert f"`-{suffix}`" in (INFRA.parent / "docs" / "alarms.md").read_text("utf-8")
+
+
+def test_failed_sign_ins_are_the_tries_less_the_good_ones() -> None:
+    block = _block(_module_code(), 'resource "aws_cloudwatch_metric_alarm" "sign_in_failures"')
+    assert '"tries - good"' in block
+    assert '{ tries = "SampleCount", good = "Sum" }' in block
+
+
 def test_no_hardcoded_account_ids_or_key_arns() -> None:
     code = _module_code()
     assert not re.search(r"(?<![0-9])[0-9]{12}(?![0-9])", code)
