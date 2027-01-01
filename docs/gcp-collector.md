@@ -76,11 +76,27 @@ chosen projects are put in, and each is checked first. Before it runs, a free te
 
 - appears in the query history of the project in which it runs: that of the table, or else the first of the chosen projects in which you may run queries. The
   screen names it. BigQuery also keeps the result there for 24 hours, for you only;
-- reads at most 100 GiB. The script shows the size first, and BigQuery refuses more;
+- reads at most 100 GiB. The script shows the size first, and BigQuery refuses more. Normally it reads every month in the table, so that no late cost can be
+  missing. If that is above the limit, it reads only what Google loaded since one month before the month (`RECENT_BILL`). If that is also too much, the status is
+  `not_asked`, and the screen says why and how to get at least the total;
 - costs nothing within Google's free 1 TiB a month for each billing account, and 6.25 USD for 1 TiB above it (US price, December 2026). So 100 GiB cost at most
   0.61 USD. The script does not know what else you used in the month. If its own queries need more than 1 TiB together, it asks, and with `--yes` it leaves the
   rest out;
 - is cancelled when you press Ctrl+C, and after ten minutes.
+
+**What is checked, and what is not.** BigQuery has not run this query yet, and neither has any other engine. It was compared with Google's documentation by reading. The
+tests compare each word of it with `backend/tests/fixtures/gcp_bill.sql`, so nobody can change it unnoticed, but that does not show that it is right. The sums in the
+tests come from a second version of the query in Python. Only a real bill can show the rest. Until then, compare the total with the invoice.
+
+**The day of loading.** Google's own examples for the detailed export use `_PARTITIONTIME`, which BigQuery has in tables that are divided by the time of loading. For the
+standard export Google shows no such example, so that one is always read in full. Google does not say into which day it puts late rows, or those of the month before that
+it fills in after the switch-on. That is why the script uses this filter only for a table above the limit, with a margin of a month, and says on the screen that a few
+costs can be missing. Rows that arrived just now can have no day yet (`NULL`), so they are always read.
+
+**Large bills.** A bill can have up to 60,000 lines in the file, and fewer when the other lists need the room. If it has more, the smallest costs of resources are
+added up for each price item, without their resource. The total stays exact, and each resource keeps its largest cost. If that is not enough, only this bill is left out.
+
+**First days of a month.** Google can still change the costs of the month before. Until day 5, the screen says so.
 
 **Which month.** The rows with the invoice month (`invoice.month`) before the day of the run in UTC, as Google advises for figures that match the invoice. Google cuts
 its months by the time of Los Angeles, and its own example queries do the same with `usage_start_time`. So that time zone decides which use counts as late use of

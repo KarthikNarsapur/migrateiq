@@ -361,8 +361,8 @@ calendar month**, the month before `collected_at` in UTC, read from Google's exp
 | `no_export` | No table found in the projects that the script may read. The person may also lack the right to see it, and the script cannot tell the two apart |
 | `no_data` | A table was found, but it gives no line for the month: it has no row that belongs in this file, or only rows whose lines are left out because they are zero and have no resource |
 | `denied` | A table was found or named, and Google refused to let the script read it |
-| `not_asked` | The customer said no to the question about the bill, or the BigQuery request would read more than the limit |
-| `error` | Anything else, such as two currencies |
+| `not_asked` | The export is too large: the BigQuery request would read more than the limit of 100 GiB. Or the requests of the run need more than 1 TiB together, and the customer did not agree |
+| `error` | Anything else, such as two currencies, or a bill for which the file has no room |
 
 The account ID at the end of a table name can have `_` in place of `-`. With both tables, the detailed one is used; the two are never mixed. With `available` and `standard_only`,
 `month`, `currency`, `other_projects` and `total` are present and `lines` is not empty. With the others, all fields but `key` and `status` are null or an empty list.
@@ -372,6 +372,10 @@ With `standard_only`, `counted` is empty and `list` and `id` are null in all lin
 
 Rows with `invoice.month` equal to the month (Google writes `YYYYMM`), so that the figures match the invoice as Google advises [C], and with a `project.id` that is
 one of the chosen projects or empty. Not chosen by the time of use: that would mix two invoices.
+
+The collector reads the whole table. Only when that is above the limit, it reads the detailed export from one month before the month on, by the day of loading
+(`_PARTITIONTIME`), and rows that have no such day yet. Whether Google puts every late row within that margin is [N], so such a bill can lack a few costs. The
+screen says so, and the file does not.
 
 ### `lines[]`
 
@@ -424,6 +428,10 @@ Cloud SQL, Spanner and Cloud Storage only `global_name` [C]. The form of `global
 
 A number is compared with the `id` that Google gives the resource. A resource that is not in the lists of this file, such as a server deleted during the month, gives a line without
 a resource: its cost is never lost, and it is in `counted`.
+
+**Too many lines.** When a bill has more lines than the file can hold, the collector adds the smallest `usage` lines of resources to the line with the same project,
+price item, region and kind but without a resource, until it fits. Each resource keeps its largest line, and the total stays exact. These costs are not in `counted`,
+because their resources are in the file. The screen says how many there are, and their sum. A bill that still does not fit has the status `error`.
 
 **Lines without a project**: support, some taxes, and commitment fees that Google does not attribute to a project [C]. With `other_projects` true, such a line can be for other
 projects too.

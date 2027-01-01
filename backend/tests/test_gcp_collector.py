@@ -409,6 +409,7 @@ def of_compute(kind: str, name: str, scope: str = f"zones/{ZONE}", project: str 
 
 SQL_SERVICE = ("9662-B51E-5089", "Cloud SQL")
 RUN_SERVICE = ("152E-C115-5142", "Cloud Run")
+SUPPORT = ("0009-0000-0001", "Support")
 FIRST = datetime(2026, 2, 1, 8, tzinfo=UTC)  # midnight in Los Angeles
 LAST = datetime(2026, 3, 1, 7, tzinfo=UTC)
 BILL = [
@@ -504,8 +505,8 @@ def answered(rows: list[Any], month: str, projects: list[str], detailed: bool) -
         money = [one["currency"] for one in ours]
         text = "%Y-%m-%dT%H:%M:%SZ"
         return [
-            min((one["service"] for one in found), default=None),
-            min((one["sku"] for one in found), default=None),
+            min((one["service"] for one in ours), default=None),
+            min((one["sku"] for one in ours), default=None),
             f"{sum((one['amount'] for one in ours), Decimal(0)).normalize():f}" if found else None,
             f"{sum((one['usd'] for one in ours), Decimal(0)).normalize():f}" if found else None,
             str(any(one["unrated"] for one in ours)).lower() if found else None,
@@ -614,6 +615,7 @@ class World:
         }
         self.tables: dict[str, Any] = {}  # what differs for a table
         self.size = 3 * collect.GIB
+        self.recent_size: Any = None  # of the question with a limit on the time of loading
         self.jobs: dict[str, tuple[str, list[Any]]] = {}
         self.delay: Callable[[SimpleNamespace], Any] = lambda seen: None
 
@@ -793,7 +795,9 @@ class World:
                     {"projectId": table[0], "datasetId": table[1], "tableId": table[2]}
                 ],
             }
-            return {"statistics": {"totalBytesProcessed": str(self.size), "query": query}}
+            recent = "_PARTITIONTIME" in seen.body["configuration"]["query"]["query"]
+            size = self.recent_size if recent else self.size
+            return {"statistics": {"totalBytesProcessed": str(size), "query": query}}
         rows = self.exports[table[:2]][table[2]]
         job = seen.body["jobReference"]
         self.jobs[job["jobId"]] = (
@@ -814,6 +818,9 @@ class World:
         (name,) = re.findall(r"FROM `([^`]+)`", query["query"])
         table = tuple(name.rsplit(".", 2))
         text = collect.DETAILED_BILL if "_resource_" in table[2] else collect.STANDARD_BILL
+        if "_PARTITIONTIME" in query["query"]:
+            assert "_resource_" in table[2]
+            text = collect.RECENT_BILL
         month, projects = query["queryParameters"]
         assert query == {
             "query": text.replace("TABLE_NAME", f"`{name}`"),
@@ -1330,9 +1337,9 @@ def test_nothing_private_reaches_the_file_the_cache_or_the_screen(
     original = collect.write_private
     written: dict[str, str] = {}
 
-    def write(path: str, data: bytes) -> None:
-        original(path, data)
-        written[path] = Path(path).name + data.decode()
+    def write(path: str, parts: Any) -> None:
+        original(path, parts)
+        written[path] = Path(path).name + Path(path).read_text()
 
     monkeypatch.setattr(collect, "write_private", write)
     world.rules.append(failing("LIST_DISKS", refusal(), TEST))
@@ -1665,7 +1672,7 @@ def test_odd_values_never_break_the_format(world: World, odd: Any) -> None:
             bill = [collect.Row(*(cell["v"] for cell in one["f"])) for one in found]
             projects = [one.project for one in readers]
             accounts, items = collect.build_bills(
-                {"b1": ("available", bill)}, "202602", projects, resources, names
+                {"b1": ("available", bill)}, "202602", projects, resources, names, 60_000, print
             )
             assert accounts[0]["status"] == "available"
             file = {
@@ -2648,10 +2655,10 @@ def test_a_folder_that_cannot_be_written_is_said_at_the_start(
 def test_a_full_disk_does_not_stop_the_run(world: World, monkeypatch, capsys) -> None:
     original = collect.write_private
 
-    def write(path: str, data: bytes) -> None:
+    def write(path: str, parts: Any) -> None:
         if collect.CACHE_FOLDER in path:
             raise OSError(28, SECRET_TEXT)
-        original(path, data)
+        original(path, parts)
 
     monkeypatch.setattr(collect, "write_private", write)
     assert world.run() == 0
@@ -2664,13 +2671,13 @@ def test_a_full_disk_does_not_stop_the_run(world: World, monkeypatch, capsys) ->
 # --- The question about the bill --------------------------------------------------------------
 
 TABLE = collect.Table(PROD, "costs", EXPORT)
-QUESTION = collect.Question(TABLE, "202602", [PROD], PROD, "EU", None)
+QUESTION = collect.Question(TABLE, "202602", [PROD], PROD, "EU", None, False)
 JOB = "migrateiq_" + "0a" * 16
 JOBS = f"/bigquery/v2/projects/{PROD}/jobs"
 
 
 def test_the_question_only_reads_one_table() -> None:
-    for text in (collect.DETAILED_BILL, collect.STANDARD_BILL):
+    for text in (collect.DETAILED_BILL, collect.STANDARD_BILL, collect.RECENT_BILL):
         assert text.strip().startswith("WITH bill AS (\n  SELECT\n")
         assert ";" not in text
         assert text.count("TABLE_NAME") == text.count("`") + 1 == 1
@@ -2696,10 +2703,27 @@ def test_the_question_only_reads_one_table() -> None:
         for name in ("project.name", "labels", "ancestors", "tags", "credit.name", "full_name"):
             assert name not in text
     assert "resource." not in collect.STANDARD_BILL
-    texts = [node for name in ("DETAILED_BILL", "STANDARD_BILL") for node in uses(name)]
+    every = ("DETAILED_BILL", "STANDARD_BILL", "RECENT_BILL")
+    texts = [node for name in every for node in uses(name)]
     used = [node for node in texts if node in inside("body_of")]
-    assert len(used) == 2
-    assert len(texts) == 5  # the two definitions, and the second is made from the first
+    assert len(used) == 3
+    assert len(texts) == 8  # the three definitions, and two are made from the first
+
+
+def test_each_word_of_the_question_is_as_expected() -> None:
+    """No engine runs the question in the tests, so any change must be checked by hand.
+
+    The file has the text that was compared with docs/gcp-inventory-format.md, part by part.
+    """
+    expected = (Path(__file__).parent / "fixtures" / "gcp_bill.sql").read_text()
+    expected = " ".join(re.sub(r"(?m)^\s*--.*$", "", expected).split())
+    found = re.search(r"/\* RECENT_BILL (.*?) \*/ ", expected)
+    assert found
+    detailed = expected.replace(found[0], "")
+    standard = detailed.replace("resource.global_name", "NULL").replace("resource.name", "NULL")
+    assert " ".join(collect.DETAILED_BILL.split()) == detailed
+    assert " ".join(collect.STANDARD_BILL.split()) == standard
+    assert " ".join(collect.RECENT_BILL.split()) == expected.replace(found[0], found[1] + " ")
 
 
 def test_a_body_is_made_only_when_it_is_sent() -> None:
@@ -2755,6 +2779,7 @@ BAD = "x` WHERE TRUE; DROP TABLE `y"
         {"location": "EU/.."},
         {"location": ""},
         {"job": JOB},  # a real run as a test run
+        {"table": TABLE._replace(name=STANDARD), "recent": True},  # Google documents no such time
     ],
 )
 def test_a_strange_question_is_not_sent(world: World, change: Any) -> None:
@@ -2833,13 +2858,69 @@ def test_the_size_is_shown_and_limited(world: World, capsys) -> None:
     assert world.run() == 0
     assert "reads 100.00 GiB" in capsys.readouterr().out
     assert the_bill(world)["status"] == "available"
+    assert len(world.sent("CHECK_QUESTION")) == 1  # the whole table, so nothing can be missing
     world.size += 1
+    world.recent_size = world.size
     world.requests.clear()
     shutil.rmtree(world.cache)
     assert world.run() == 0
-    assert "more than the limit of 100 GiB" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "b1: the bill is not read, because the export is too large" in shown
+    assert "gcp_billing_export_v1_..." in shown  # what to do
     assert the_bill(world)["status"] == "not_asked"
     assert not world.sent("START_QUESTION")
+
+
+def test_of_a_table_that_is_too_large_only_the_last_part_is_read(world: World, capsys) -> None:
+    world.size, world.recent_size = 900 * collect.GIB, 7 * collect.GIB
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    shown = capsys.readouterr().out
+    assert "the whole export has 900 GiB" in shown
+    assert "reads 7.00 GiB" in shown
+    assert "a few can be missing" in shown
+    (start,) = world.sent("START_QUESTION")
+    assert "_PARTITIONTIME" in start.body["configuration"]["query"]["query"]
+
+
+def test_a_large_table_without_a_time_of_loading_is_not_read(world: World) -> None:
+    world.size = 900 * collect.GIB
+
+    def rule(seen: Any) -> Any:
+        wrong = seen.kind == "CHECK_QUESTION" and "_PARTITIONTIME" in str(seen.body)
+        return refusal(400, "invalidQuery") if wrong else None
+
+    world.rules.append(rule)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "not_asked"
+    assert not world.sent("START_QUESTION")
+
+
+def test_a_large_standard_export_is_not_cut(world: World) -> None:
+    world.exports = {(PROD, "costs"): {STANDARD: BILL}}
+    world.size = 900 * collect.GIB
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "not_asked"
+    assert len(world.sent("CHECK_QUESTION")) == 1
+
+
+def test_a_query_that_did_not_run_does_not_count(world: World, monkeypatch) -> None:
+    """Else, a large one that is refused would stop a small one after it."""
+    monkeypatch.setattr(collect, "FREE_BYTES", 10 * collect.GIB)
+    other = EXPORT.replace("01AB23", "FFFFFF")
+    world.exports[PROD, "more"] = {other: [cost(5)]}
+    world.size = world.recent_size = 0
+    sizes = iter([101, 101, 9])
+    original = world.full
+
+    def full(seen: Any) -> Any:
+        if seen.kind == "CHECK_QUESTION":
+            world.size = world.recent_size = next(sizes) * collect.GIB
+        return original(seen)
+
+    monkeypatch.setattr(world, "full", full)
+    assert world.run("--billing-table", f"{PROD}.more.{other}") == 0
+    assert [one["status"] for one in world.data["billing_accounts"]] == ["not_asked", "available"]
 
 
 @pytest.mark.parametrize(
@@ -3426,10 +3507,89 @@ def test_a_bill_with_too_many_rows(world: World, monkeypatch) -> None:
 
 @pytest.mark.parametrize("name", ["MAX_LINES", "MAX_COUNTED", "MAX_PRICE_ITEMS"])
 def test_a_bill_above_a_limit_of_the_file(world: World, monkeypatch, capsys, name: str) -> None:
+    """Only this bill is left out."""
+    other = EXPORT.replace("01AB23", "FFFFFF")
+    world.exports[PROD, "more"] = {other: [cost(5)]}
+    world.exports[PROD, "costs"][EXPORT] = [
+        *BILL, cost(1, "//x.googleapis.com/a", service=SUPPORT),
+    ]  # fmt: skip
     monkeypatch.setattr(collect, name, 1)
-    assert world.run() == 1
-    assert "There are more than 1 " in capsys.readouterr().out
-    assert not world.output.exists()
+    assert world.run("--billing-table", f"{PROD}.more.{other}") == 0
+    assert "b1: the bill is left out (" in capsys.readouterr().out
+    assert [one["status"] for one in world.data["billing_accounts"]] == ["error", "available"]
+    assert len(world.data["price_items"]) == 1
+    assert world.data["servers"]
+
+
+def many_items(servers: int = 3, items: int = 6) -> list[Any]:
+    return [
+        cost(10 ** (item - 3) * (1 + server), of_compute("instances", number),
+             sku=(f"0001-AAAA-{item:04}", f"Item {item}"), credits=[credit(-0.0001)])
+        for server, number in enumerate(["11", "12", "13"][:servers])
+        for item in range(items)
+    ]  # fmt: skip
+
+
+def test_small_costs_are_added_up_when_there_are_too_many(
+    world: World, monkeypatch, capsys
+) -> None:
+    rows = many_items()
+    whole = bill_of(world, *rows)
+    assert len(whole["lines"]) == 18
+    monkeypatch.setattr(collect, "MAX_LINES", 12)
+    shutil.rmtree(world.cache, ignore_errors=True)
+    capsys.readouterr()
+    bill = bill_of(world, *rows)
+    assert (bill["total"], bill["total_usd"]) == (whole["total"], whole["total_usd"])
+    assert bill["status"] == "available"
+    assert len(bill["lines"]) <= 12
+    shown = capsys.readouterr().out
+    # The items 0 to 2 of each server: 0.006, 0.06 and 0.6, less nine credits.
+    assert "9 small costs of resources, together" in shown
+    assert "0.6651 INR" in shown
+    # The large ones still have their server, and the small ones their price item.
+    assert sum(one["id"] is not None for one in bill["lines"]) == 9
+    rest = [one for one in bill["lines"] if one["id"] is None]
+    assert [one["price_item"] for one in rest] == [f"0001-AAAA-{one:04}" for one in range(3)]
+    assert [one["amount"] for one in rest] == ["0.006", "0.06", "0.6"]
+
+
+def test_each_resource_keeps_its_largest_cost(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "MAX_LINES", 8)
+    fee = cost(0.001, of_compute("commitments", "one-year", f"regions/{REGION}"),
+               sku=("0008-AAAA-0001", "Commitment v1"))  # fmt: skip
+    bill = bill_of(world, *many_items(items=3), fee)
+    assert len({one["id"] for one in bill["lines"] if one["list"] == "servers"}) == 3
+    assert [one["kind"] for one in bill["lines"] if one["list"] == "commitments"]
+
+
+def test_a_bill_gets_the_room_that_is_left(world: World, monkeypatch) -> None:
+    rows = many_items()
+    whole = bill_of(world, *rows)
+    monkeypatch.setattr(collect, "MAX_LINES", 24)
+    monkeypatch.setattr(collect, "MAX_FILE_BYTES", world.output.stat().st_size - 1)
+    shutil.rmtree(world.cache, ignore_errors=True)
+    bill = bill_of(world, *rows)
+    assert (bill["status"], bill["total"]) == ("available", whole["total"])
+    assert len(bill["lines"]) <= 12
+    empty = len(collect.encoded({**world.data, "billing_accounts": [], "price_items": []}))
+    monkeypatch.setattr(collect, "MAX_FILE_BYTES", empty + 400)
+    shutil.rmtree(world.cache, ignore_errors=True)
+    assert bill_of(world, *rows)["status"] == "error"
+    assert world.data["servers"]
+
+
+@pytest.mark.parametrize(("day", "said"), [(1, True), (5, True), (6, False)])
+def test_in_the_first_days_the_bill_can_still_change(
+    world: World, capsys, day: int, said: bool
+) -> None:
+    world.now = datetime(2026, 3, day, 12, tzinfo=UTC)
+    world.rules += [failing("READ_PERCENTAGES", {}), failing("READ_FIGURES", {})]
+    assert world.run() == 0
+    assert ("Google can still change the costs of last month" in capsys.readouterr().out) == said
+    found = gcp_inventory.parse_gcp_inventory(world.output.read_bytes())
+    warnings = gcp_inventory.summarise(found).warnings["b1"]
+    assert ("month_not_final" in warnings) == said
 
 
 # --- The bill in the cache --------------------------------------------------------------------
@@ -3462,6 +3622,34 @@ def test_a_failure_is_not_kept(world: World) -> None:
     world.rules.pop()
     assert world.run() == 0
     assert the_bill(world)["status"] == "available"
+
+
+def test_a_bill_that_is_not_usable_is_read_again(world: World) -> None:
+    world.exports = {(PROD, "costs"): {EXPORT: [cost(1), cost(1, currency="USD")]}}
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "error"
+    world.exports = {(PROD, "costs"): {EXPORT: [cost(1)]}}
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+
+
+def test_names_of_projects_that_were_not_chosen_are_not_kept(world: World) -> None:
+    rows = [cost(5), cost(1, None, LAB, sku=("0000-AAAA-0001", "AAA private"),
+                          service=("0000-0000-0001", "AAA private"))]  # fmt: skip
+    assert bill_of(world, *rows)["other_projects"] is True
+    kept = "".join(one.read_text() for one in world.cache.iterdir())
+    assert "Compute Engine" in kept
+    assert "AAA private" not in kept
+
+
+def test_a_large_bill_is_kept_in_parts(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "ROWS_TOGETHER", 3)
+    assert world.run() == 0
+    expected = world.output.read_bytes()
+    world.requests.clear()
+    assert world.run() == 0
+    assert not world.sent("START_QUESTION")
+    assert world.output.read_bytes() == expected
 
 
 def test_the_cache_ends_with_the_month(world: World, capsys) -> None:
