@@ -20,6 +20,16 @@ variable "alarm_email" {
   }
 }
 
+variable "user_pool_id" {
+  description = "ID of the Cognito user pool whose sign-ups and sign-ins are watched."
+  type        = string
+}
+
+variable "user_pool_client_id" {
+  description = "ID of the web client of that pool."
+  type        = string
+}
+
 variable "api_enabled" {
   description = "True when the API module exists. Turns on the API Gateway, queue, Lambda and tenant isolation alarms. A plain boolean so it is known at plan time."
   type        = bool

@@ -238,6 +238,31 @@ resource "aws_cloudwatch_metric_alarm" "api_5xx" {
   ok_actions    = local.alarm_actions
 }
 
+# Requests cost money also when nothing fails. One address can send 12,000 an
+# hour (the WAF rate), and ten customers who wait for results about 7,000.
+resource "aws_cloudwatch_metric_alarm" "api_requests" {
+  for_each = local.api_on
+
+  alarm_name          = "${var.name_prefix}-api-requests"
+  alarm_description   = "The API received 20,000 or more requests within an hour: many addresses at once, or a page that asks too often. Each request costs money. Silence does not prove health."
+  namespace           = "AWS/ApiGateway"
+  metric_name         = "Count"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 20000
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    ApiName = local.api_name
+    Stage   = var.api_stage_name
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
 # API Gateway has no throttle metric. A throttled request is a 429, which the
 # JSON access log records in "status", so a metric filter counts them. A 429
 # from the backend (limit_reached: the tenant used up its tests or readings)
@@ -298,6 +323,91 @@ resource "aws_cloudwatch_metric_alarm" "waf_rate_limit" {
     WebACL = local.api_name
     Rule   = "${var.name_prefix}-api-rate-limit"
     Region = local.region
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
+# --- Sign-up and sign-in -------------------------------------------------------
+
+# Cognito's own metrics, so no log and no permission is needed. Not seen on our
+# pool yet: that the managed login pages are counted in them, and how the steps
+# of a sign-in with an authenticator app are counted (docs/alarms.md).
+resource "aws_cloudwatch_metric_alarm" "sign_ups" {
+  alarm_name          = "${var.name_prefix}-sign-ups"
+  alarm_description   = "Ten or more accounts were created within an hour. Each is a tenant with limits of its own, and uses up the emails that Cognito sends in a day. Silence does not prove health."
+  namespace           = "AWS/Cognito"
+  metric_name         = "SignUpSuccesses"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 10
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    UserPool       = var.user_pool_id
+    UserPoolClient = var.user_pool_client_id
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
+# SignInSuccesses is 1 or 0 for each try: the count less the sum is what failed.
+resource "aws_cloudwatch_metric_alarm" "sign_in_failures" {
+  alarm_name          = "${var.name_prefix}-sign-in-failures"
+  alarm_description   = "Thirty or more sign-ins failed within an hour: somebody may be trying passwords. Look at the user's sign-in history in Cognito. Silence does not prove health."
+  evaluation_periods  = 1
+  threshold           = 30
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  metric_query {
+    id          = "failed"
+    expression  = "tries - good"
+    label       = "Failed sign-ins"
+    return_data = true
+  }
+
+  dynamic "metric_query" {
+    for_each = { tries = "SampleCount", good = "Sum" }
+    content {
+      id = metric_query.key
+      metric {
+        namespace   = "AWS/Cognito"
+        metric_name = "SignInSuccesses"
+        stat        = metric_query.value
+        period      = 3600
+        dimensions = {
+          UserPool       = var.user_pool_id
+          UserPoolClient = var.user_pool_client_id
+        }
+      }
+    }
+  }
+
+  alarm_actions = local.alarm_actions
+  ok_actions    = local.alarm_actions
+}
+
+# The pool's threat protection rates each sign-in (advanced_security_mode).
+resource "aws_cloudwatch_metric_alarm" "sign_in_risk" {
+  alarm_name          = "${var.name_prefix}-sign-in-risk"
+  alarm_description   = "Cognito rated five or more sign-ins as risky within an hour (stolen password, or an unusual device or place). Silence does not prove health."
+  namespace           = "AWS/Cognito"
+  metric_name         = "Risk"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    Operation  = "SignIn"
+    UserPoolId = var.user_pool_id
   }
 
   alarm_actions = local.alarm_actions
