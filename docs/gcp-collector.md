@@ -106,7 +106,7 @@ was not checked permission by permission.
 | Storage Bucket Viewer | The list of buckets, not what is in them | `storage.buckets.list` |
 | Monitoring Viewer | CPU, memory and storage in use | `monitoring.timeSeries.list` |
 | BigQuery Data Viewer, on the table of the export or its dataset | The bill | `bigquery.tables.get`, `bigquery.tables.getData`. To find the table, also `bigquery.datasets.get` and `bigquery.tables.list`, which need the role on the dataset |
-| BigQuery Job User, on the project of the table or on one of the first 20 chosen projects | The query for the bill | `bigquery.jobs.create`. It also covers reading the result and cancelling |
+| BigQuery Job User, on the project of the table or on one of the first projects of the list (it tries 20) | The query for the bill | `bigquery.jobs.create`. It also covers reading the result and cancelling |
 
 Google does not name projects that you may not see, so nothing marks them as missing. Compare the numbers at the end of the run with what you expect.
 

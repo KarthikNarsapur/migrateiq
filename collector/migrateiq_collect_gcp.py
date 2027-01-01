@@ -2171,28 +2171,30 @@ def find_exports(google, projects, wanted):
     """{ID of a billing account: tables with its export}, for the accounts in `wanted`."""
     found, unread, seen = {}, [], []
 
-    def look(project):
+    def read(call, name, project, **where):
         try:
-            datasets, gap = read_list(google, LIST_DATASETS, "datasets", {"project": project})
-            for row in datasets:
-                dataset = about(row.get("datasetReference")).get("datasetId")
-                if len(seen) >= MAX_SEARCHED or not isinstance(dataset, str):
-                    gap = "too many"
-                    break
-                seen.append(dataset)
-                where = {"project": project, "dataset": dataset}
-                for one in read_list(google, LIST_TABLES, "tables", where)[0]:
-                    name = about(one.get("tableReference")).get("tableId")
-                    if isinstance(name, str) and re.fullmatch(EXPORT_TABLE, name):
-                        table = Table(project, dataset, name)
-                        found.setdefault(account_of(table), []).append(table)
+            rows, gap = read_list(google, call, name, {"project": project, **where})
         except Problem as error:
-            gap = None if error.off_in is not None else reason(error)
+            rows, gap = [], None if error.off_in is not None else reason(error)
         if gap:
             unread.append(project)
+        return rows
+
+    def look(project):
+        for row in read(LIST_DATASETS, "datasets", project):
+            dataset = about(row.get("datasetReference")).get("datasetId")
+            if len(seen) >= MAX_SEARCHED or not isinstance(dataset, str):
+                unread.append(project)
+                return
+            seen.append(dataset)
+            for one in read(LIST_TABLES, "tables", project, dataset=dataset):
+                name = about(one.get("tableReference")).get("tableId")
+                if isinstance(name, str) and re.fullmatch(EXPORT_TABLE, name):
+                    table = Table(project, dataset, name)
+                    found.setdefault(account_of(table), []).append(table)
 
     in_threads(google, projects[:MAX_SEARCHED], look, THREADS)
-    left = len(unread) + len(projects[MAX_SEARCHED:])
+    left = len(set(unread)) + len(projects[MAX_SEARCHED:])
     if left and not wanted <= found.keys():
         say(f"  Could not look for the billing export in all of {left} projects")
     return {account: tables for account, tables in found.items() if account in wanted}
@@ -2280,7 +2282,7 @@ class BillReader:
         tried = list(dict.fromkeys([*self._runs_in, table.project, *self._projects]))
         refused = None
         for project in tried[:MAX_RUNS_IN]:
-            question = Question(table, self._month, self._projects, project, place, None)
+            question = Question(table, self._month, sorted(self._projects), project, place, None)
             try:
                 answer = self._google.call(CHECK_QUESTION, {"project": project}, question=question)
             except Problem as error:
@@ -2349,7 +2351,7 @@ def read_bills(google, cache, projects, others, accounts, tables, month, ask):
     `tables` are those that the customer named, {ID of the account: Table}, and `others` the IDs of
     the projects that this person can see, but that are not read.
     """
-    chosen = sorted(one.id for one in projects)
+    chosen = [one.id for one in projects]
     bills, waiting = {}, []
     for account, key in accounts.items():
         named = tables.get(account)

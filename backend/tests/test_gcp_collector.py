@@ -3237,6 +3237,14 @@ def test_the_search_goes_on_without_a_project(world: World, capsys) -> None:
     assert "Could not look for the billing export in all of 1 projects" in capsys.readouterr().out
 
 
+def test_one_dataset_that_cannot_be_read_does_not_hide_the_next(world: World, capsys) -> None:
+    world.exports = {(PROD, "a"): {}, (PROD, "b"): {EXPORT: BILL}}
+    world.rules.append(lambda seen: refusal() if seen.path.endswith("/datasets/a/tables") else None)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    assert "Could not look for the billing export" not in capsys.readouterr().out
+
+
 def test_bigquery_can_be_switched_off(world: World, capsys) -> None:
     for project, number in ((PROD, PROD_NUMBER), (TEST, TEST_NUMBER), (LAB, LAB_NUMBER)):
         world.rules.append(failing("LIST_DATASETS", switched_off(number), project))
