@@ -79,8 +79,9 @@ configuration. The pull-request plan job holds an OIDC token and so never sees t
 
 ## Option A: Cloudflare Pages
 
-Workflow `deploy-dev.yml` has four jobs, arranged so that no job holds both an AWS OIDC token and anything
-third-party:
+Workflow `deploy-dev.yml` has five jobs, arranged so that no job holds both an AWS OIDC token and anything
+third-party. The first, `gate`, passes only when `ci.yml` succeeded for exactly the same files; the jobs that hold a
+secret or AWS access start after it. The other four:
 
 1. `build`: pip and npm. `contents: read`, no `id-token`, no secret. Packs `frontend/dist` into one tar and reports its
    SHA-256.

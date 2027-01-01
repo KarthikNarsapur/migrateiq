@@ -1,5 +1,14 @@
 # Temporary self-hosted runners
 
+> **Retired.** The servers are out of use once the variables `RUNNER_BUILD` and `RUNNER_DEPLOY` are deleted. The owner
+> deleted both on 2027-01-01. Remove what is left in the order under [Remove it](#remove-it).
+>
+> **A repository with self-hosted runners must never be public.** Anyone could then open a pull request from a fork
+> that runs their code on the server. Deleting the variables does not prevent this, because a pull request can name the
+> runner's label itself. Before the repository is made public, no runner may be listed under **Settings > Actions >
+> Runners**. If one was listed while the repository was public, do not use that server again: terminate it, and replace
+> the Cloudflare token if it was the build server.
+
 For the days when the GitHub Actions minutes are used up. Normally all jobs run on GitHub's machines, and they do so
 again as soon as the two repository variables below are deleted.
 
@@ -97,7 +106,12 @@ for its public address. The disk costs about 0.09 USD per day, also while the se
 
 ## Remove it
 
-1. Delete the variables `RUNNER_BUILD` and `RUNNER_DEPLOY` on GitHub. All jobs use GitHub's machines again.
-2. On GitHub, **Settings > Actions > Runners**, remove both runners.
-3. In EC2, **terminate** both servers (stopping is not enough). Check under **Volumes** that their disks are gone, and
-   delete their security groups.
+Keep this order, so that no job waits for a server that is gone and nothing that costs money is left.
+
+1. **Variables.** On GitHub, **Settings > Secrets and variables > Actions > Variables**, delete `RUNNER_BUILD` and
+   `RUNNER_DEPLOY`. New jobs use GitHub's machines again. Wait until no job is running on the servers.
+2. **Runners.** On GitHub, **Settings > Actions > Runners**, remove both. The list must be empty.
+3. **Servers.** In EC2, **terminate** both servers. Stopping them is not enough.
+4. **Volumes.** In EC2 under **Volumes**, check that their disks are gone, and delete any that are left.
+5. **Security groups.** In EC2, delete the security groups of both servers. This works only after the servers are
+   terminated.
