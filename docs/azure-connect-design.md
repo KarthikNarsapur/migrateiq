@@ -160,7 +160,8 @@ PRs 1, 2 and 3 can start at once, and 4 and 5 together after step 0. The issuer 
 
 ### How PR 4 does it, and what PRs 5 and 6 need
 
-PR 4 is switched off: no function runs `azure_handler`, and it refuses to run without `AZURE_AUDIENCE_PREFIX`.
+PR 4 is switched off: no function runs `azure_handler`, and it refuses to run without `AZURE_AUDIENCE_PREFIX`. The proof of step 0 is still to be done by
+the owner, and nothing may be switched on before it.
 
 **Settled in PR 4:**
 - The handler is `migrateiq.handlers.account_reader.azure_handler`. Everything around the sign-in is the code of the AWS reader
@@ -184,6 +185,11 @@ PR 4 is switched off: no function runs `azure_handler`, and it refuses to run wi
 | Its policy: the rest | As the AWS reader: `dynamodb:GetItem` and `UpdateItem` with the key prefix `TENANT#*`; `s3:PutObject` on `incoming/*`; the three KMS statements; X-Ray. `sqs:ReceiveMessage`, `DeleteMessage` and `GetQueueAttributes` only on `migrateiq-dev-azure-reads` and `migrateiq-dev-azure-tests`. `logs:CreateLogStream` and `PutLogEvents` only on `/aws/lambda/migrateiq-dev-azure-reader` and `/aws/lambda/migrateiq-dev-azure-connection-test` |
 | Boundary | Allow `sts:GetWebIdentityToken` with the same conditions, and `aws:PrincipalArn` equal to this role |
 | Apply role | `iam:PassRole` for this role, with `iam:PassedToService` equal to `lambda.amazonaws.com`. Repeat the check of `migrateiq-apigw-cloudwatch` (rule 3) |
+
+**NOT VERIFIED:** the condition keys `sts:IdentityTokenAudience`, `sts:SigningAlgorithm` and `sts:DurationSeconds` are written from memory, and so is
+which operators and value types they take. A wrong name in an allow either gives no notes or, with an operator ending in `IfExists`, does not limit
+anything. So PR 5 first takes the names from AWS's service authorization reference, uses no `IfExists`, and shows with a real call that another audience
+and a longer life are refused.
 
 **PR 6, functions:**
 

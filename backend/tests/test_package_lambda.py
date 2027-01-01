@@ -12,7 +12,7 @@ from types import ModuleType
 import pytest
 
 from migrateiq.core.regions import REGION_NAMES
-from migrateiq.services import account_access
+from migrateiq.services import account_access, azure_access
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "package_lambda.py"
@@ -158,13 +158,17 @@ def test_zip_has_no_tests_bytecode_or_scripts_and_keeps_data_files(
     assert not [n for n in names if n.startswith("bin/")]
     assert not [n for n in names if n.split("/")[0].lower().startswith("lxml")]
     assert digest == hashlib.sha256(out.read_bytes()).hexdigest()
-    # The reader runs the very script that customers can download, from the path it expects.
-    public = Path(__file__).resolve().parents[2] / "collector" / "migrateiq_collect.py"
-    assert zipfile.ZipFile(out).read("migrateiq_collect.py") == public.read_bytes()
-    module = Path(account_access.__file__)
-    root = module.parents[2]
-    assert module.relative_to(root).as_posix() == "migrateiq/services/account_access.py"
-    assert root / "migrateiq_collect.py" == account_access.COLLECTOR
+    # The readers run the very scripts that customers can download, from the paths they expect.
+    for module, script in (
+        (account_access, "migrateiq_collect.py"),
+        (azure_access, "migrateiq_collect_azure.py"),
+    ):
+        assert zipfile.ZipFile(out).read(script) == (ROOT / "collector" / script).read_bytes()
+        path = Path(module.__file__)
+        root = path.parents[2]
+        assert path.relative_to(root).parent.as_posix() == "migrateiq/services"
+        assert root / script == module.COLLECTOR
+    assert azure_access.STARTER.is_file() and azure_access.STARTER.suffix in pkg.SOURCE_SUFFIXES
 
 
 @pytest.mark.parametrize("entry", ["lxml/__init__.py", "lxml-6.1.3.dist-info/METADATA"])
