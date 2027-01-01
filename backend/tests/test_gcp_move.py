@@ -96,35 +96,40 @@ def prices_document(**changes: Any) -> dict[str, Any]:
 
 
 PRICES = parsed(prices_document())
-WITH_BURSTABLE = parse_snapshot(
-    seal(
-        {
-            "schema_version": 1,
-            "source": "aws-price-list",
-            "region": MUMBAI,
-            "currency": "USD",
-            "generated_at": "2026-12-22T00:00:00Z",
-            "price_list_version": "TEST-SYNTHETIC-1",
-            "storage_gp3_gb_month": "0.08",
-            "coverage_gaps": [],
-            "instance_types": [
-                instance("m7i.large", 2, 8, "x86_64", linux="0.1"),
-                *(
-                    instance(f"t3.{size}", vcpu, memory, "x86_64", linux=price)
-                    | {"category": "burstable"}
-                    for size, vcpu, memory, price in (
-                        ("micro", 2, 1, "0.01"),
-                        ("small", 2, 2, "0.02"),
-                        ("medium", 2, 4, "0.04"),
-                        ("large", 2, 8, "0.08"),
-                        ("xlarge", 4, 16, "0.16"),
-                    )
-                ),
-            ],
-        }
-    ),
-    now=NOW,
-)
+
+
+def sizes_document(generated_at: str = "2026-12-22T00:00:00Z") -> dict[str, Any]:
+    """With burstable types."""
+    return {
+        "schema_version": 1,
+        "source": "aws-price-list",
+        "region": MUMBAI,
+        "currency": "USD",
+        "generated_at": generated_at,
+        "price_list_version": "TEST-SYNTHETIC-1",
+        "storage_gp3_gb_month": "0.08",
+        "coverage_gaps": [],
+        "instance_types": [
+            instance("m7i.large", 2, 8, "x86_64", linux="0.1"),
+            # Cheap, and not to be used: of an old generation, and with a lower CPU share.
+            instance("m4.large", 2, 8, "x86_64", linux="0.001"),
+            instance("m7i-flex.large", 2, 8, "x86_64", linux="0.001"),
+            *(
+                instance(f"t3.{size}", vcpu, memory, "x86_64", linux=price)
+                | {"category": "burstable"}
+                for size, vcpu, memory, price in (
+                    ("micro", 2, 1, "0.01"),
+                    ("small", 2, 2, "0.02"),
+                    ("medium", 2, 4, "0.04"),
+                    ("large", 2, 8, "0.08"),
+                    ("xlarge", 4, 16, "0.16"),
+                )
+            ),
+        ],
+    }
+
+
+WITH_BURSTABLE = parse_snapshot(seal(sizes_document()), now=NOW)
 
 
 # -- Inventory --------------------------------------------------------------------------------
@@ -295,6 +300,7 @@ ABOUT_COST = {
     Reason.BILL_INCOMPLETE,
     Reason.TWO_BILLS,
     Reason.COMMITMENT_FEE_MISSING,
+    Reason.DISCOUNT_NOT_FINAL,
 }
 
 
@@ -358,6 +364,7 @@ def test_the_fee_of_a_commitment_is_spread_in_proportion_to_the_credits() -> Non
         ("Commitment v1: N2 Cpu in Mumbai", "126", "90.00", "36.00"),
         # For another kind of server.
         ("Commitment v1: M3 Memory-optimized Ram in Mumbai for 3 Years", "90", None, "90.00"),
+        ("Commitment v1: A2 Cpu in Mumbai for 3 Years", "90", None, "90.00"),
     ],
 )
 def test_the_unused_part_of_a_fee_is_a_line_of_its_own(
@@ -368,6 +375,75 @@ def test_the_unused_part_of_a_fee_is_a_line_of_its_own(
     assert web.today == D(today or "0.00")
     assert rest(plan) == ({OtherCost.COMMITMENT_UNUSED: D(unused)} if unused else {})
     assert (Reason.COMMITMENT_FEE_MISSING in web.reasons) == (today is None)
+
+
+@pytest.mark.parametrize(
+    ("use", "commitment_for", "one_year", "three_years"),
+    [
+        ("N2 Instance Core", "N2 Cpu", "63", "45"),
+        ("Compute optimized Core", "Compute optimized Cpu", "63", "40"),
+        ("C2D AMD Instance Core", "C2D AMD Cpu", "63", "45"),
+        ("M3 Memory-optimized Instance Core", "M3 Memory-optimized Cpu", "59", "30"),
+        ("M4Ultramem224 Instance Core", "M4Ultramem224 Cpu", "59", "30"),
+        ("Z4M Instance Core", "Z4M Cpu", "68", "44"),
+        ("A2 Instance Core", "A2 Cpu", "35", "35"),
+        ("G4 Instance Ram", "G4 Ram", "35", "35"),
+    ],
+)
+def test_the_largest_discount_of_each_kind(
+    use: str, commitment_for: str, one_year: str, three_years: str
+) -> None:
+    """What 100 of use can cost at the least, by the price pages of Google."""
+    for term, cost in ((1, one_year), (3, three_years)):
+        name = f"Commitment v1: {commitment_for} in Mumbai for {term} Year"
+        plan = move(covered("web", item=f"{use} in Mumbai"), fee("80", name), servers=[vm()])
+        assert only(plan).today == D(cost)
+        assert rest(plan) == {OtherCost.COMMITMENT_UNUSED: 80 - D(cost)}
+
+
+@pytest.mark.parametrize(
+    ("use", "commitment_for", "cost"),
+    [
+        ("Licensing Fee for RedHat Enterprise Linux 9", "RHEL for VM with 1 to 8 VCPU", "21"),
+        ("Nvidia Tesla T4 GPU running in Mumbai", "Nvidia Tesla T4 GPU in Mumbai", "35"),
+        ("SSD backed Local Storage in Mumbai", "Local SSD in Mumbai", "45"),
+    ],
+)
+def test_the_largest_discount_of_what_is_not_a_server(
+    use: str, commitment_for: str, cost: str
+) -> None:
+    for term in (1, 3):
+        name = f"Commitment v1: {commitment_for} for {term} Year"
+        plan = move(covered("web", item=use), fee("80", name), servers=[vm()])
+        assert rest(plan) == {
+            "Compute Engine": D(cost),
+            OtherCost.COMMITMENT_UNUSED: 80 - D(cost),
+        }
+
+
+def test_extended_memory_uses_less_of_a_fee() -> None:
+    # The same commitment price as for other memory, on a list price more than twice as high.
+    extended = "N2 Custom Extended Instance Ram running in Mumbai"
+    plan = move(covered("web", item=extended), fee("80"), servers=[vm()])
+    assert only(plan).today == D("19.80") and not only(plan).reasons
+
+
+@pytest.mark.parametrize(
+    "item", ["F61D-4D51-AAFC", "5515-81A8-03A2", "6723-40D7-8BDC", "B22F-51BE-D599"]
+)
+def test_the_fees_that_google_lists_as_spend_based(item: str) -> None:
+    document = inventory_file(
+        [account(covered("web"), fee("45", "Commitment for 3 Years"))], servers=[vm()]
+    )
+    price_items = document["price_items"]
+    old = price_items[1]["id"]
+    price_items[1]["id"] = item
+    for row in document["billing_accounts"][0]["lines"]:
+        row["price_item"] = item if row["price_item"] == old else row["price_item"]
+    plan = plan_gcp_move(accept(document), PRICES, SIZES, MUMBAI)
+    assert rest(plan) == {OtherCost.COMMITMENT_NOT_ASSIGNED: D("45.00")}
+    assert plan.spend_based_commitments
+    assert Reason.COMMITMENT_FEE_MISSING in only(plan).reasons
 
 
 def test_with_two_terms_the_cheaper_one_counts_as_used_first() -> None:
@@ -402,6 +478,11 @@ def test_a_fee_without_a_project_is_never_put_on_a_server() -> None:
     plan = move(covered("web", "100"), fee("45"), fee("30", project=None), servers=[vm()])
     assert only(plan).today == D("45.00") and not only(plan).reasons
     assert rest(plan) == {OtherCost.COMMITMENT_NOT_ASSIGNED: D("30.00")}
+    # It is a cost that is not compared: 45 of 75, and too few for a saving.
+    assert plan.totals[0].compared_share == D("0.6")
+    assert plan.comparison.no_saving is NoSaving.SHARE_TOO_SMALL
+    few = move(covered("web", "100"), fee("45"), fee("5", project=None), servers=[vm()])
+    assert few.totals[0].compared_share == D("0.9") and few.comparison.no_saving is None
 
 
 @pytest.mark.parametrize("project", [None, "p2"])
@@ -558,6 +639,35 @@ def test_a_discount_larger_than_its_servers_stays_in_the_rest() -> None:
     assert sum(rest(plan).values()) == D("-10.00")
 
 
+def test_the_dollars_of_a_discount_are_capped_with_it() -> None:
+    credit = {"type": "SUSTAINED_USAGE_DISCOUNT", "amount": "-8500", "usd": "-100"}
+    loose = paid(None, None, None, "0") | {"credits": [credit]}
+    row = paid("servers", "web", CORE, "4250", usd="60")
+    plan = move(row, loose, currency="INR", servers=[vm()])
+    # Half of it could be taken off.
+    assert (only(plan).today, only(plan).today_usd) == (D("0.00"), D("10.00"))
+
+
+def test_a_credit_larger_than_its_cost_is_not_a_discount_for_others() -> None:
+    credits = {"COMMITTED_USAGE_DISCOUNT": "-100.000000001"}
+    gone = paid(None, None, CORE, "100", credits=credits)
+    plan = move(paid("servers", "web", CORE, "150"), gone, servers=[vm()])
+    assert only(plan).today == D("150.00") and not only(plan).reasons
+
+
+def test_the_sustained_use_discount_comes_at_the_end_of_the_month() -> None:
+    lists = {"servers": [vm(), vm("e2", machine_type="e2-standard-4")]}
+    rows = paid("servers", "web", CORE, "200"), paid("servers", "e2", E2_CORE, "200")
+    early = {"collected_at": "2026-12-05T10:00:00Z"}
+    found = by_name(move(*rows, **lists, **early))
+    assert found["web"].reasons == (Reason.DISCOUNT_NOT_FINAL,) and not found["e2"].reasons
+    assert not by_name(move(*rows, **lists, collected_at="2026-12-06T10:00:00Z"))["web"].reasons
+    with_it = rows[0] | paid(
+        "servers", "web", CORE, "200", credits={"SUSTAINED_USAGE_DISCOUNT": "-1"}
+    )
+    assert not by_name(move(with_it, rows[1], **lists, **early))["web"].reasons
+
+
 def test_a_commitment_credit_on_a_line_of_its_own_leaves_no_comparison() -> None:
     loose = paid(None, None, None, "0", credits={"COMMITTED_USAGE_DISCOUNT": "-100"})
     plan = move(paid("servers", "web", CORE, "150"), loose, fee("45"), servers=[vm()])
@@ -617,9 +727,22 @@ PG = "Cloud SQL for PostgreSQL:"
         ("disks", "Hyperdisk Balanced Asynchronous Replication", "Compute Engine", False),
         ("sql_instances", f"{PG} Zonal - RAM in Mumbai", "Cloud SQL", True),
         ("sql_instances", f"{PG} Regional - Standard storage in Mumbai", "Cloud SQL", True),
+        # Provisioned speed is not in the AWS price.
         (
             "sql_instances",
             f"{PG} Zonal - Enterprise Storage Hyperdisk Balanced IOPS in Mumbai",
+            "Cloud SQL",
+            False,
+        ),
+        (
+            "sql_instances",
+            f"{PG} Zonal - Enterprise Plus Standard Storage HyperDisk Throughput in Mumbai",
+            "Cloud SQL",
+            False,
+        ),
+        (
+            "sql_instances",
+            f"{PG} Zonal - Enterprise Plus Standard Storage HyperDisk Capacity in Mumbai",
             "Cloud SQL",
             True,
         ),
@@ -869,6 +992,27 @@ def test_the_speed_of_a_disk(changes: dict[str, Any], target: str, price: str) -
 
 
 @pytest.mark.parametrize(
+    ("kind", "size", "price"),
+    [
+        # 8 a 100 GiB, 0.005 an IOPS above 3,000, 0.04 a MiB/s above 125.
+        ("pd-ssd", 10, "15.60"),  # 5,000 IOPS and 245 MiB/s
+        ("pd-ssd", 1, "4.72"),  # 3,000 and 241
+        ("pd-balanced", 1, "0.72"),  # 3,000 and 141
+    ],
+)
+def test_the_base_speed_of_a_small_disk_does_not_need_io2(kind: str, size: int, price: str) -> None:
+    item = one_disk(type=kind, size_gib=size)
+    assert (item.target, item.aws_on_demand) == ("gp3", D(price))
+    assert Note.LOWER_PERFORMANCE in item.notes
+
+
+def test_a_large_disk_can_still_need_io2() -> None:
+    assert one_disk(type="pd-ssd", size_gib=2_600).target == "gp3"  # 78,000 without the base
+    large = one_disk(type="pd-ssd", size_gib=3_000)
+    assert large.target == "io2" and Note.LOWER_PERFORMANCE not in large.notes
+
+
+@pytest.mark.parametrize(
     ("changes", "speed"),
     [
         ({"type": "pd-standard", "size_gib": 1}, (2, 1)),
@@ -960,7 +1104,8 @@ def test_a_database_without_an_aws_price(changes: dict[str, Any], reason: Reason
         ({"engine": "mysql", "version": "MYSQL_8_0_36"}, Note.OLD_VERSION, True),
         ({"role": "read_replica"}, Note.REPLICA, False),
         ({"storage_gib": 20_000}, Note.STORAGE_ABOVE_LIMIT, True),
-        ({"iops": 3001}, Note.PERFORMANCE_NOT_INCLUDED, False),
+        ({"iops": 3001}, Note.PERFORMANCE_NOT_INCLUDED, True),
+        ({"iops": 3000, "throughput_mibps": 141}, Note.PERFORMANCE_NOT_INCLUDED, True),
         ({"state": "other"}, Note.STATE_UNKNOWN, False),
     ],
 )
@@ -972,8 +1117,19 @@ def test_what_a_reader_must_know_about_a_database(
     assert (item.confidence is Confidence.LOW) == low
     for version in ("POSTGRES_14", "POSTGRES_16"):
         assert not one_sql(version=version).notes
+    assert not one_sql(iops=3000, throughput_mibps=140).notes  # what Google includes too
     new = one_sql(engine="mysql", version="MYSQL_8_4")
     assert not new.notes
+
+
+def test_the_speed_of_a_database_makes_no_saving() -> None:
+    plan = move(
+        paid("sql_instances", "orders", SQL_CPU, "190", "Cloud SQL"),
+        paid("sql_instances", "orders", f"{PG} Zonal - Hyperdisk IOPS", "630", "Cloud SQL"),
+        paid("sql_instances", "orders", f"{PG} Zonal - Hyperdisk Throughput", "64", "Cloud SQL"),
+        sql_instances=[sql(iops=23_000, throughput_mibps=800)],
+    )
+    assert only(plan).today == D("190.00") and rest(plan) == {"Cloud SQL": D("694.00")}
 
 
 def test_a_shared_core_database_can_be_burstable() -> None:
@@ -1090,6 +1246,8 @@ def test_each_storage_class_has_its_equal() -> None:
         item = one_bucket(sizes=stored(**{name: 1000}))
         assert item.aws_on_demand == price(kind, 1000).quantize(D("0.01")), name
         assert (Note.ARCHIVE_CAN_BE_CHEAPER in item.notes) == (name == "ARCHIVE")
+        small = Note.MINIMUM_OBJECT_SIZE in item.notes
+        assert small == (name in ("NEARLINE", "COLDLINE", "ARCHIVE"))
     every_kind = one_bucket(sizes=stored(STANDARD=500) + stored("soft_deleted", STANDARD=500))
     assert every_kind.aws_on_demand == price("StandardStorage", 1000).quantize(D("0.01"))
 
@@ -1123,9 +1281,13 @@ def test_only_real_prices_of_today_can_be_shown(monkeypatch: pytest.MonkeyPatch)
     fixture = JsonPricingProvider.from_path(FIXTURE)
     prices = parsed(document(fixture.region))
     assert not plan_gcp_move(file, prices, fixture, fixture.region).customer_presentable
-    old = parsed(prices_document() | {"generated_at": "2026-12-01T00:00:00Z"})
+    old = "2026-12-01T00:00:00Z"
+    old_prices = parsed(prices_document() | {"generated_at": old})
+    old_sizes = parse_snapshot(seal(sizes_document(old)), now=NOW)
     set_clock(monkeypatch, NOW + timedelta(days=30))
-    assert not plan_gcp_move(file, old, SIZES, MUMBAI).customer_presentable
+    assert plan_gcp_move(file, PRICES, SIZES, MUMBAI).customer_presentable
+    assert not plan_gcp_move(file, old_prices, SIZES, MUMBAI).customer_presentable
+    assert not plan_gcp_move(file, PRICES, old_sizes, MUMBAI).customer_presentable
 
 
 def test_the_price_files_must_be_for_the_target() -> None:

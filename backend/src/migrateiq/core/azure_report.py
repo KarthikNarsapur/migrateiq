@@ -121,9 +121,9 @@ _WORDS = EstateWords(
     list_source=AZURE_RETAIL_SOURCE,
     codes=azure_words,
     data=(
-        ("Disks", "disks_gb", "disks"),
-        ("Databases", "databases_gb", "databases"),
-        ("Blobs", "blobs_gb", "storage_accounts"),
+        ("Disks", "disks_gb", ("disks",)),
+        ("Databases", "databases_gb", ("databases",)),
+        ("Blobs", "blobs_gb", ("storage_accounts",)),
     ),
     preview=PREVIEW,
     today=TODAY,

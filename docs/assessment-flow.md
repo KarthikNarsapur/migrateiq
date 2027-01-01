@@ -57,8 +57,9 @@ signs the form first and then writes the item, so a signing failure leaves nothi
 - Conditions are exact: bucket, key, `Content-Type`, `x-amz-server-side-encryption=aws:kms`, the
   KMS key **ARN** (the bucket policy compares the ARN, not an alias), and
   `content-length-range [1, declared size]`. No `starts-with`.
-- Limits are per type: CSV 5 MiB, xlsx 10 MiB and AWS inventory `.json` 10 MiB and Azure inventory `.json` 20 MiB, the same
-  constants the parsers use. What differs for the `.json` files is in `docs/aws-assessment-api.md` and `docs/azure-assessment-api.md`.
+- Limits are per type: CSV 5 MiB, xlsx 10 MiB and AWS inventory `.json` 10 MiB and Azure or Google Cloud inventory `.json` 20 MiB, the same
+  constants the parsers use. What differs for the `.json` files is in `docs/aws-assessment-api.md`, `docs/azure-assessment-api.md` and
+  `docs/gcp-assessment-api.md`.
 
 ## Inventory formats
 

@@ -9,12 +9,12 @@ however large the workbook is.
    finished, in which case the stored state is returned and no work is queued twice).
 2. For a server list, the chosen Region's prices must be available. If they are not, the answer is
    a 503 and nothing is queued, because the work could not produce a presentable result (CLAUDE.md
-   rule 13). An AWS account and an Azure estate have a result without prices as well.
+   rule 13). An AWS account and an estate of another cloud have a result without prices as well.
 3. A move is stored before the scan result is known, because the client may ask again without it,
    such as after a page reload. It replaces an earlier one only while the assessment is READING
    or UPLOAD_PENDING and nobody else changed it since it was read. A call without a move leaves
    what is stored. For a connected account that is still READING this is all that a start does.
-   The target Region of an Azure estate is stored in the same way. It always needs one, so a call
+   The target Region of such an estate is stored in the same way. It always needs one, so a call
    without it is a 400 when none is stored.
 4. GetObjectTagging, with no version: no scan tag yet is "pending" (the client asks again), and
    any value but the exact clean one is rejected. The worker re-checks this on the exact
@@ -47,10 +47,10 @@ from migrateiq.common.tenancy import STATUS_ATTRIBUTE, VIOLATION_EVENT, TenantRe
 from migrateiq.core.pricing import PricingProvider
 from migrateiq.services.models import (
     CSV_TYPE,
+    ESTATE_SOURCES,
     GUARDDUTY_TAG,
     JSON_TYPE,
     KIND_AWS_ACCOUNT,
-    KIND_AZURE_ESTATE,
     KIND_SERVERS,
     MOVE_ATTRIBUTE,
     PRICING_REGION_ATTRIBUTE,
@@ -74,7 +74,7 @@ from migrateiq.services.processing import (
 )
 from migrateiq.services.validation import (
     AnyStartRequest,
-    AzureMoveRequest,
+    EstateMoveRequest,
     MoveRequest,
     StartRequest,
 )
@@ -85,7 +85,7 @@ _TIME = "%Y-%m-%dT%H:%M:%SZ"
 _BODIES: dict[str, tuple[type, ...]] = {
     KIND_SERVERS: (StartRequest,),
     KIND_AWS_ACCOUNT: (MoveRequest, type(None)),
-    KIND_AZURE_ESTATE: (AzureMoveRequest, type(None)),
+    **dict.fromkeys(ESTATE_SOURCES, (EstateMoveRequest, type(None))),
 }
 
 
@@ -126,7 +126,7 @@ def start_assessment(
     kind = kind_of(item)
     if not isinstance(request, _BODIES[kind]):
         raise ValidationError("body_does_not_match_file_type")
-    if kind == KIND_AZURE_ESTATE and request is None and item.get(MOVE_ATTRIBUTE) is None:
+    if kind in ESTATE_SOURCES and request is None and item.get(MOVE_ATTRIBUTE) is None:
         raise ValidationError("target_region_missing")
     status = item.get(STATUS_ATTRIBUTE)
     if status in TERMINAL:

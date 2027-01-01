@@ -207,3 +207,19 @@ method, integration and the CORS preflight need no bootstrap change.
 - Orphaned report objects from losing attempts expire with the `results/` lifecycle (retention
   plus margin), not sooner.
 - No per-tenant rate limit on download links (plan section 7).
+
+## Google Cloud to AWS assessments
+
+`core/gcp_report.py` builds the PDF and the CSV from the stored document of `docs/gcp-assessment-api.md`, with the layout that Azure uses
+(`core/estate_report.py`). `core/gcp_words.py` has the sentence for each code; `tests/test_gcp_report.py` fails if a code of the mapping or of
+the file has none.
+
+- **Refusal (rule 13):** nothing is built unless `kind` is `gcp_estate`, `customer_presentable` is exactly `True`, `pricing_source` is
+  `gcp-billing-export` and, when `move` is not null, `advice_pricing_source` is `aws-price-list`. Totals without a `month` are refused, and so
+  is every estimate at list prices, because there is no source for one yet.
+- **Today's cost:** the total in the customer's currency is without tax and without one-time credits. Both are shown below it with their
+  amounts. The comparison is in USD.
+- **Beside the saving:** the running commitments with their end dates, because the customer pays them also after a move.
+- **Preview:** the first part says that the figures have not been checked against a real bill.
+- **Only in the bill:** services that the file only counts, such as Cloud Run. They are not compared.
+- **Data to move:** the size, and that Google waives its charge for sending the data out only on request, for a customer who leaves.
