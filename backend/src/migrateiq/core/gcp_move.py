@@ -20,7 +20,7 @@ from decimal import Decimal, localcontext
 from enum import StrEnum
 from typing import Final
 
-from migrateiq.core.aws_costs import GP3_IOPS, MIN_HISTORY_HOURS, disk_items, list_disk
+from migrateiq.core.aws_costs import MIN_HISTORY_HOURS, disk_items, list_disk
 from migrateiq.core.aws_move import (
     CONTEXT,
     NOT_PRICED_NEEDS,
@@ -44,6 +44,7 @@ from migrateiq.core.estate_move import (
     optional_cents,
     price_servers,
     ran_part_time,
+    rds_speed,
     server_price,
     sum_of,
     totals,
@@ -537,7 +538,6 @@ _ENGINES: Final[Mapping[str, tuple[str, str | None]]] = {
     "STANDARD": ("sqlserver-se", "license-included"),
     "ENTERPRISE": ("sqlserver-ee", "license-included"),
 }
-INCLUDED_MIBPS: Final = 140  # Google has no price for it, up to here
 # AWS charges more for each vCPU of these. The list is not checked (docs/gcp-move.md).
 _OLD_VERSION = re.compile(r"MYSQL_(?:5_\d|8_0)(?:_.*)?|POSTGRES_(?:9_\d|1[0-3])")
 
@@ -548,6 +548,7 @@ def _sql(one: SqlInstance, rds: Rds) -> _Raw:
     server = one.engine == "sqlserver"
     engine = _ENGINES.get(one.version.rpartition("_")[2] if server else one.engine)
     vcpus = 1 if one.vcpus is None and one.shared_core else one.vcpus
+    included = rds_speed(engine[0] if engine else "", Decimal(one.storage_gib or 0))
     raw.low = server or bool(_OLD_VERSION.fullmatch(one.version))
     for note, applies in {
         Note.STATE_UNKNOWN: one.state == "other",
@@ -557,8 +558,8 @@ def _sql(one: SqlInstance, rds: Rds) -> _Raw:
         Note.REPLICA: one.role in ("read_replica", "read_pool"),
         Note.SQL_SERVER: server,
         Note.STORAGE_ABOVE_LIMIT: (one.storage_gib or 0) > MAX_DATABASE_GIB,
-        Note.PERFORMANCE_NOT_INCLUDED: (one.iops or 0) > GP3_IOPS
-        or (one.throughput_mibps or 0) > INCLUDED_MIBPS,
+        Note.PERFORMANCE_NOT_INCLUDED: (one.iops or 0) > included[0]
+        or (one.throughput_mibps or 0) > included[1],
     }.items():
         if applies:
             raw.notes.add(note)
@@ -1149,7 +1150,7 @@ class _Bill:
     services: _Rest = field(default_factory=lambda: defaultdict(Decimal))
     others: _Rest = field(default_factory=lambda: defaultdict(Decimal))  # by OtherCost
     spend_based: bool = False
-    open_fees_usd: Decimal = Decimal(0)
+    open_fees_usd: Decimal | None = Decimal(0)  # None when one account has fees without USD
 
     def open_fees(self) -> dict[str, Decimal]:
         return {
@@ -1175,7 +1176,11 @@ def _read_bill(inventory: GcpInventory, raw: Sequence[_Raw]) -> _Bill:
         bill = _Account(account, account.currency, owners, items, matches, final)
         bill.read()
         found.spend_based |= bill.spend_based
-        found.open_fees_usd += bill.open_fees.usd or Decimal(0)
+        fees = bill.open_fees
+        if fees.own > 0 and fees.usd is None:
+            found.open_fees_usd = None
+        elif found.open_fees_usd is not None:
+            found.open_fees_usd += fees.usd or Decimal(0)
         for service, amount in bill.services.items():
             found.services[account.currency, service] += amount
         for other, amount in bill.others.items():

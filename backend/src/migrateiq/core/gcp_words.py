@@ -160,8 +160,9 @@ NOTE = {
         "It has more than 16 TiB of storage. That is the largest size in the AWS price list."
     ),
     "performance_not_included": (
-        "It has more than 3,000 IOPS or 140 MiB/s in Google Cloud. The AWS price has no extra disk"
-        " speed, so it can be too low."
+        "It is faster in Google Cloud than the AWS price includes: 3,000 IOPS and 125 MiB/s, or "
+        "12,000 IOPS and 500 MiB/s for PostgreSQL and MySQL with at least 400 GiB. So the AWS "
+        "price can be too low."
     ),
     "check_alloydb_features": (
         "The match is Aurora PostgreSQL. Check whether you use the columnar engine or the AI"
@@ -221,8 +222,9 @@ OTHER_OTHER_COST = "Other costs that this report cannot name"
 
 COMMITMENTS = (
     "You have {count} for machines or licences. Google bills a commitment until it ends, also after"
-    " a move to AWS. The saving does not take that off."
+    " a move to AWS."
 )
+COMMITMENTS_AND_SAVING = "The saving does not take that off."  # only when there is a saving
 SPEND_BASED_COMMITMENTS = (
     "The bill also has fees of spend-based commitments. You pay them until they end too, but the"
     " file does not have the date. You find it in the Google Cloud console."

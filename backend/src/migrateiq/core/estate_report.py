@@ -274,7 +274,10 @@ def _commitment_notes(move: Mapping[str, Any], words: EstateWords) -> list[str]:
         unknown = len(found) - len(days)
         if unknown:
             ends = _join(ends, f"The end date of {unknown:,} is not known.")
-        notes.append(_join(words.codes.COMMITMENTS.format(count=count), ends))
+        text = words.codes.COMMITMENTS.format(count=count)
+        if move["comparison"]["no_saving"] is None:
+            text = _join(text, words.codes.COMMITMENTS_AND_SAVING)
+        notes.append(_join(text, ends))
     if move.get("spend_based_commitments"):
         notes.append(words.codes.SPEND_BASED_COMMITMENTS)
     return notes
