@@ -158,6 +158,46 @@ PRs 1, 2 and 3 can start at once, and 4 and 5 together after step 0. The issuer 
 
 **Tests with a real Azure (owner, a small subscription):** connect with the custom role; compare the result with the script's file for the same subscriptions; connect a second MigrateIQ tenant with the IDs of the first, which must fail; remove the role and see the access end; then a security test.
 
+### How PR 4 does it, and what PRs 5 and 6 need
+
+PR 4 is switched off: no function runs `azure_handler`, and it refuses to run without `AZURE_AUDIENCE_PREFIX`.
+
+**Settled in PR 4:**
+- The handler is `migrateiq.handlers.account_reader.azure_handler`. Everything around the sign-in is the code of the AWS reader
+  (`services/account_reading.py`). Only `services/azure_reading.py` and `services/azure_access.py` are for Azure.
+- The function itself exchanges the note for a token, only at `login.microsoftonline.com`. All requests to `management.azure.com`, the count of a
+  test included, are made by the public script in its own process. So its `ALLOWED_CALLS` is the only list.
+- The script now ends with a code of its own when there is no enabled subscription (3), when there is too much for the file (4) and when the cost
+  requests of the hour are used up (5). They become `no_subscriptions`, `account_too_large` and `try_again`.
+- A token with less than 15 minutes left is not used (`try_again`), because it cannot be renewed.
+- The process of the script gets no setting of ours except `LD_LIBRARY_PATH`, `SSL_CERT_FILE` and `SSL_CERT_DIR`, if Lambda has them, and `HOME`,
+  its empty folder.
+- `azure_refused` and `no_subscriptions` during a reading also set the connection to `REFUSED`. Only `azure_refused` is logged as
+  `connection_refused`. `web_identity_token_failed` is logged when AWS gives no note: that is our fault, and the customer sees `try_again`.
+
+**PR 5, bootstrap (protected; the owner reviews, merges and applies):**
+
+| What | Exactly |
+|---|---|
+| Role `migrateiq-azure-reader-dev` | Trust, boundary, `prevent_destroy` and maximum session as `aws_iam_role.account_reader`. Its ARN as an output |
+| Its policy: the note | Allow `sts:GetWebIdentityToken` on `*`. Conditions: every `sts:IdentityTokenAudience` is like `migrateiq-dev-azure-*` and the key is present, `sts:SigningAlgorithm` is `RS256`, `sts:DurationSeconds` is at most 300. Check the names of the keys in AWS's documentation first. No `sts:AssumeRole` |
+| Its policy: the rest | As the AWS reader: `dynamodb:GetItem` and `UpdateItem` with the key prefix `TENANT#*`; `s3:PutObject` on `incoming/*`; the three KMS statements; X-Ray. `sqs:ReceiveMessage`, `DeleteMessage` and `GetQueueAttributes` only on `migrateiq-dev-azure-reads` and `migrateiq-dev-azure-tests`. `logs:CreateLogStream` and `PutLogEvents` only on `/aws/lambda/migrateiq-dev-azure-reader` and `/aws/lambda/migrateiq-dev-azure-connection-test` |
+| Boundary | Allow `sts:GetWebIdentityToken` with the same conditions, and `aws:PrincipalArn` equal to this role |
+| Apply role | `iam:PassRole` for this role, with `iam:PassedToService` equal to `lambda.amazonaws.com`. Repeat the check of `migrateiq-apigw-cloudwatch` (rule 3) |
+
+**PR 6, functions:**
+
+| What | Exactly |
+|---|---|
+| Queues | `migrateiq-dev-azure-reads` (visibility 960 s) and `migrateiq-dev-azure-tests` (360 s). Key, TLS policy and dead-letter queue as for AWS |
+| Functions | `migrateiq-dev-azure-reader` (840 s) and `migrateiq-dev-azure-connection-test` (60 s), 1,769 MB, handler `migrateiq.handlers.account_reader.azure_handler`, the role of PR 5, batch size 1, maximum concurrency 2, partial batch responses |
+| Their settings | Those of the AWS reader, and `AZURE_AUDIENCE_PREFIX` = `migrateiq-dev-azure-`. The environment in it must be the end of the role's name |
+| The function `connections` | `AZURE_READS_QUEUE_URL` and `AZURE_TESTS_QUEUE_URL`, both or neither. `sqs:SendMessage` on the two new queues in its own role |
+| Library | `boto3` must have `get_web_identity_token`. Look in the Lambda runtime first. If it is too old, pin `boto3` and `botocore` in `requirements-runtime.txt` |
+| Gateway | The request models of `POST /connections` and `POST /connections/{id}/test` |
+| Alarms | Errors and throttles of both functions, and their log groups in the filters for `connection_refused` and `tenant_isolation_violation`. Add `web_identity_token_failed` |
+| Page | `azureIssuer` and `azureReaderRoleArn` in `/config.json`, last, after a real test |
+
 ## 6. Questions for the owner
 
 | # | Question | Recommended |
@@ -173,3 +213,6 @@ PRs 1, 2 and 3 can start at once, and 4 and 5 together after step 0. The issuer 
 - **AWS's own API description (botocore 1.45.8):** `GetWebIdentityToken` with free audience text, RS256, 60 to 3,600 seconds, not on the global STS address.
 - **Only from search results:** the AWS condition `sts:SigningAlgorithm` (the other two are in Microsoft's guide); that all commercial Regions have it; blogs in which Entra accepts the ID of a Cognito pool as audience.
 - **Not verified:** our own audience text with AWS as issuer; an ordinary application with the AWS note; the price of the notes; what CloudTrail records of them; whether the AWS library that Lambda brings along is new enough for the call (if not, we package it); the custom role on a real bill; all times and memory with a real Azure.
+- **Not verified in PR 4 either:** which error codes Entra really sends for wrong IDs, for a missing trust and for a policy of the customer that blocks
+  the sign-in; whether an identity without any role gets an empty list of subscriptions, as we expect; where the Python of Lambda finds its
+  certificates when the process has almost no settings; the names of the AWS condition keys in the table for PR 5.

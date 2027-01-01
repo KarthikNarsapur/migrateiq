@@ -21,6 +21,8 @@ _QUEUE_URL = re.compile(
 )
 # One exact origin: https, a host name, optionally a port. No wildcard, no path.
 _ORIGIN = re.compile(r"https://[a-z0-9][a-z0-9.\-]*[a-z0-9](?::[0-9]{1,5})?", re.ASCII)
+# The environment is the end of the name of the role that signs in (frontend/src/config.ts).
+_AZURE_AUDIENCE_PREFIX = re.compile(r"migrateiq-[a-z0-9\-]{1,41}-azure-", re.ASCII)
 
 
 DEFAULT_RETENTION_DAYS = 30
@@ -45,6 +47,9 @@ class Settings:
     # The same for connected Azure directories: both or neither. Without them Azure is switched off.
     azure_reads_queue_url: str | None = None
     azure_tests_queue_url: str | None = None
+    # Only for the functions that sign in to Azure: what every note to Azure is addressed to, before
+    # the code of the connection. Their role may ask AWS for no other notes.
+    azure_audience_prefix: str | None = None
     # How long an assessment's data is kept (DynamoDB TTL). The value is a CloudThat business
     # decision that is still open, so the default is deliberately short.
     retention_days: int = DEFAULT_RETENTION_DAYS
@@ -103,6 +108,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         tests_queue_url=_read_optional(source, "TESTS_QUEUE_URL", _QUEUE_URL),
         azure_reads_queue_url=azure_reads,
         azure_tests_queue_url=azure_tests,
+        azure_audience_prefix=_read_optional(
+            source, "AZURE_AUDIENCE_PREFIX", _AZURE_AUDIENCE_PREFIX
+        ),
         retention_days=_read_int(source, "RETENTION_DAYS", DEFAULT_RETENTION_DAYS, 1, 3650),
         pending_max_age_minutes=_read_int(
             source, "PENDING_MAX_AGE_MINUTES", DEFAULT_PENDING_MAX_AGE_MINUTES, 30, 10_080
