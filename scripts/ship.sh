@@ -30,7 +30,11 @@ base_ref="origin/$BASE_BRANCH"
 [ "$(git rev-list --count "$base_ref..HEAD")" -gt 0 ] || die "no commits ahead of $base_ref" 2
 
 # Protected-path rule, decided from the merge-base diff against origin/main.
-protected_hits="$(git diff --name-only "$base_ref...HEAD" | grep -E -e "$PROTECTED_RE" || true)"
+# --no-renames lists both names of a moved file. -z turns off git's quoting of
+# unusual names, which would hide the start of the path. If git fails, so does this.
+changed="$(git diff --name-only --no-renames -z "$base_ref...HEAD" | tr '\0' '\n')"
+# grep: 0 is a match, 1 is none, anything else is an error.
+protected_hits="$(grep -a -E -e "$PROTECTED_RE" <<<"$changed")" || [ $? -eq 1 ] || die "cannot check the protected paths"
 head_sha="$(git rev-parse HEAD)"
 
 printf 'ship: pushing %s\n' "$branch"
@@ -47,7 +51,7 @@ printf 'ship: PR %s\n' "$pr_url"
 if [ -n "$protected_hits" ]; then
   {
     printf 'ship: diff touches protected paths, not merging:\n'
-    while IFS= read -r path; do printf '  %s\n' "$path"; done <<<"$protected_hits"
+    while IFS= read -r path; do printf '  %q\n' "$path"; done <<<"$protected_hits"
     printf 'ship: after review, merge by hand:\n'
     printf '  gh pr merge %s --squash --delete-branch --match-head-commit %s\n' "$pr_url" "$head_sha"
   } >&2
