@@ -73,8 +73,9 @@ REASON = {
         "than the disk, such as paid bursting."
     ),
     "faster_than_priced": (
-        "It has more than 3,000 IOPS in Azure. Today's cost is also for that speed, and the AWS "
-        "price is not. The file does not show how much of the cost it is."
+        "It has more IOPS in Azure than the AWS price includes: 3,000 IOPS, or 12,000 for "
+        "PostgreSQL and MySQL with at least 400 GiB. The file does not show how much of today's "
+        "cost is for that speed."
     ),
     "unpriced_replicas": (
         "Today's cost is for more than one replica, and the AWS price is for at most one standby."
@@ -150,7 +151,8 @@ NOTE = {
         "It has more than 16 TiB of storage. That is the largest size in the AWS price list."
     ),
     "performance_not_included": (
-        "It has more than 3,000 IOPS in Azure. The AWS price has no extra disk speed."
+        "It has more IOPS in Azure than the AWS price includes: 3,000 IOPS, or 12,000 for "
+        "PostgreSQL and MySQL with at least 400 GiB."
     ),
     "serverless_at_its_maximum": (
         "It is serverless, so its cost in Azure depends on its use. It counts at its largest size "

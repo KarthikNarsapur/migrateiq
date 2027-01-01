@@ -52,7 +52,7 @@ export const REASON: Words = {
   cost_not_only_disk:
     "The EBS price is less than 65 percent of today's cost, so that cost seems to be for more than the disk, such as paid bursting.",
   faster_than_priced:
-    "It has more than 3,000 IOPS in Azure. Today's cost is also for that speed, and the AWS price is not. The file does not show how much of the cost it is.",
+    "It has more IOPS in Azure than the AWS price includes: 3,000 IOPS, or 12,000 for PostgreSQL and MySQL with at least 400 GiB. The file does not show how much of today's cost is for that speed.",
   unpriced_replicas: "Today's cost is for more than one replica, and the AWS price is for at most one standby.",
   extended_support:
     "Azure charges extended support for its old engine version. The file does not show how much of today's cost it is, and the AWS price does not have it.",
@@ -90,7 +90,8 @@ export const NOTE: Words = {
     "It has more than 30 databases. The number that one RDS instance can hold is limited, and we did not check it.",
   maximum_storage: "Its storage counts at the maximum size, which can be far more than what is used.",
   storage_above_limit: "It has more than 16 TiB of storage. That is the largest size in the AWS price list.",
-  performance_not_included: "It has more than 3,000 IOPS in Azure. The AWS price has no extra disk speed.",
+  performance_not_included:
+    "It has more IOPS in Azure than the AWS price includes: 3,000 IOPS, or 12,000 for PostgreSQL and MySQL with at least 400 GiB.",
   serverless_at_its_maximum:
     "It is serverless, so its cost in Azure depends on its use. It counts at its largest size for the full month.",
   replicas_not_included: "It has more than one paid replica. The AWS price has at most one standby.",

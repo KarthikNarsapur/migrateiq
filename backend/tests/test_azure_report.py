@@ -13,7 +13,14 @@ from typing import Any
 
 import pytest
 
-from migrateiq.core import azure_inventory, azure_move, azure_report, azure_words, sizing
+from migrateiq.core import (
+    azure_inventory,
+    azure_move,
+    azure_report,
+    azure_words,
+    estate_move,
+    sizing,
+)
 from migrateiq.core.account_report import MAX_PDF_ROWS
 from migrateiq.core.azure_move import AzureMovePlan, Kind, NoSaving, Note, Reason
 from migrateiq.core.azure_report import build_azure_reports
@@ -365,8 +372,10 @@ class TestWords:
             assert f" than {number:.0%}".replace("%", " percent") in text
         assert azure_move.MIN_HISTORY_HOURS == 7 * 24 and "one week" in note["short_history"]
         assert azure_move.USAGE_WINDOW.days == 14 and "14 days" in note["ran_part_of_the_time"]
-        assert f"{azure_move.GP3_IOPS:,} IOPS" in note["performance_not_included"]
-        assert f"{azure_move.GP3_IOPS:,} IOPS" in reason["faster_than_priced"]
+        striped = estate_move.RDS_STRIPED_IOPS, estate_move.RDS_STRIPED_GIB
+        included = f"{azure_move.GP3_IOPS:,} IOPS, or {striped[0]:,} for"
+        for text in (note["performance_not_included"], reason["faster_than_priced"]):
+            assert included in text and f"at least {striped[1]} GiB" in text
         assert f"{azure_move.MAX_FREE_BURST_GIB} GiB" in note["today_can_have_bursting"]
         assert f"{azure_move.STANDARD_EDITION_GIB} GiB" in note["above_standard_edition"]
         assert f"{azure_move.MANY_DATABASES} databases" in note["many_databases"]

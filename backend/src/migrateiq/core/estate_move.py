@@ -18,7 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Final
 
-from migrateiq.core.aws_costs import GP3_IOPS
+from migrateiq.core.aws_costs import GP3_IOPS, GP3_MIBPS
 from migrateiq.core.aws_move import (
     MIN_PRICED_SHARE,
     MIN_REAL_TO_LIST,
@@ -41,6 +41,13 @@ IO2_IOPS_PER_GIB: Final = 1_000
 IOPS_PER_MIBPS: Final = 4
 
 MIN_DATABASE_GIB: Final = 20
+# gp3 of RDS for these engines is striped from this size on, and then includes more speed. From
+# search results of AWS's RDS user guide, 2027-01-01: the page itself could not be read, so it still
+# has to be checked (docs/azure-move.md).
+RDS_STRIPED_ENGINES: Final = frozenset({"postgres", "mysql"})
+RDS_STRIPED_GIB: Final = 400
+RDS_STRIPED_IOPS: Final = 12_000
+RDS_STRIPED_MIBPS: Final = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +183,13 @@ def volume(
     if iops <= min(IO2_MAX_IOPS, size_gib * IO2_IOPS_PER_GIB) and mibps <= IO2_MAX_MIBPS:
         return "io2", iops, mibps
     return "too_fast"
+
+
+def rds_speed(engine: str, storage_gib: Decimal) -> tuple[int, int]:
+    """IOPS and MiB/s that the price of `Rds.price` includes."""
+    if engine in RDS_STRIPED_ENGINES and storage_gib >= RDS_STRIPED_GIB:
+        return RDS_STRIPED_IOPS, RDS_STRIPED_MIBPS
+    return GP3_IOPS, GP3_MIBPS
 
 
 class Rds:

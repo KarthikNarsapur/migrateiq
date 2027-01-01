@@ -475,6 +475,7 @@ class TestResult:
                             aws_on_demand="3.00",
                             reasons=["price_far_below_cost", "second_region"],
                             notes=["today_has_requests"],
+                            confidence="low",
                         ),
                     ],
                     "items_count": 3,

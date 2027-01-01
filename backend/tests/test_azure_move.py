@@ -969,11 +969,31 @@ def test_paid_speed_of_a_database_is_no_saving(
     assert Note.PERFORMANCE_NOT_INCLUDED in item.notes and item.aws_on_demand is not None
     assert plan.totals[0].not_compared == D(amount) and plan.totals[0].compared == 0
     assert plan.comparison.saving_on_demand is None
-    # The AWS price has 3,000 IOPS, so up to there both sides are for the same.
+    # These AWS prices have 3,000 IOPS, so up to there both sides are for the same.
     assert only(billed_database(category, amount, row | {"iops": 3000})).reasons == ()
     assert only(billed_database(category, amount, row | {"iops": None})).reasons == ()
     # Without a cost it is only a note.
     assert only(move(databases=[row])).reasons == (Reason.NO_COST,)
+
+
+@pytest.mark.parametrize(
+    ("row", "category", "most"),
+    [
+        (flexible(storage_gib=399), POSTGRESQL, 3_000),
+        (flexible(storage_gib=400), POSTGRESQL, 12_000),
+        (flexible(kind="mysql", storage_gib=399), MYSQL, 3_000),
+        (flexible(kind="mysql", storage_gib=400), MYSQL, 12_000),
+        (managed(storage_gib=1024), INSTANCE, 3_000),
+    ],
+)
+def test_the_speed_that_rds_includes(row: dict[str, Any], category: str, most: int) -> None:
+    """What Azure charges for speed that AWS includes is a true difference."""
+    slow = billed_database(category, "1000", row | {"iops": most})
+    assert only(slow).reasons == () and slow.comparison.saving_on_demand is not None
+    assert Note.PERFORMANCE_NOT_INCLUDED not in only(slow).notes
+    fast = only(billed_database(category, "1000", row | {"iops": most + 1}))
+    assert fast.reasons == (Reason.FASTER_THAN_PRICED,)
+    assert Note.PERFORMANCE_NOT_INCLUDED in fast.notes
 
 
 def test_one_fast_database_stops_the_whole_logical_server() -> None:
@@ -992,6 +1012,10 @@ def test_paid_replicas_that_have_no_price_are_no_saving(replicas: int, compared:
 @pytest.mark.parametrize(
     ("kind", "version", "month", "paid_for"),
     [
+        ("postgresql", "11", "2026-08", False),
+        ("postgresql", "11", "2026-09", True),
+        ("postgresql", "12", "2026-08", False),
+        ("postgresql", "12", "2026-09", True),
         ("postgresql", "13", "2026-09", True),
         ("postgresql", "13", "2026-08", False),
         ("postgresql", "11.22", "2026-11", True),
@@ -1039,6 +1063,10 @@ def test_a_large_premium_disk_can_have_paid_bursting() -> None:
     assert only(usual).notes == (Note.TODAY_CAN_HAVE_BURSTING,)
     assert only(usual).confidence is Confidence.LOW
     assert usual.comparison.low_confidence_usd == usual.comparison.today_usd
+    # 650 x 0.08 is 52.00, which is exactly 0.65 of 80.00.
+    edge = {"size_gib": 650, "iops": 3000, "throughput_mibps": 125}
+    assert only(costing("80", **edge)).reasons == ()
+    assert only(costing("80.01", **edge)).reasons == (Reason.COST_NOT_ONLY_DISK,)
     # The fee for bursting and for its operations.
     more = costing(str(limit + D("34.41")))
     assert only(more).reasons == (Reason.COST_NOT_ONLY_DISK,)
@@ -1051,6 +1079,20 @@ def test_a_large_premium_disk_can_have_paid_bursting() -> None:
     assert Note.TODAY_CAN_HAVE_BURSTING in only(costing("130", size_gib=513)).notes
     without = only(move(disks=[volume(type="Premium_LRS", size_gib=1024)]))
     assert without.notes == () and without.confidence is Confidence.NORMAL
+
+
+@pytest.mark.parametrize("tier", ["Hot", "Archive"])
+def test_the_cost_of_a_storage_account_is_always_unsure(tier: str) -> None:
+    """Requests, files and queues can be in it, below the limit for blobs too."""
+    row = account(blobs=blobs(**{tier: 1000}))
+    price = only(move(storage_accounts=[row])).aws_on_demand
+    assert price is not None
+    for rupees in (False, True):  # without dollars too
+        paying = [paid("storage_accounts", "images", STORAGE, str(price))]
+        paying = no_dollars(paying) if rupees else paying
+        item = only(move(*paying, currency="INR" if rupees else "USD", storage_accounts=[row]))
+        assert (item.reasons, item.confidence) == ((), Confidence.LOW)
+    assert only(move(storage_accounts=[row])).confidence is Confidence.NORMAL  # no cost
 
 
 def test_the_limits_are_in_dollars() -> None:

@@ -63,6 +63,7 @@ from migrateiq.core.estate_move import (
     known_sum,
     not_analysed,
     optional_cents,
+    rds_speed,
     sum_of,
     too_few_prices,
     totals,
@@ -566,15 +567,14 @@ class _Databases:
                 raw.notes.add(Note.MANY_DATABASES)
         else:
             memory = Decimal(str(first.memory_gib))
-        self._notes(raw, own, storage)
+        engine = _ENGINES.get(first.kind, _SQL_ENGINE)
+        self._notes(raw, own, storage, rds_speed(engine[0], storage)[0])
         burstable = not sql and first.tier.casefold() == "burstable"
-        self._rds.price(
-            raw, _ENGINES.get(first.kind, _SQL_ENGINE), vcores, memory, storage, burstable
-        )
+        self._rds.price(raw, engine, vcores, memory, storage, burstable)
         return raw
 
     @staticmethod
-    def _notes(raw: _Raw, own: Sequence[Database], storage: Decimal) -> None:
+    def _notes(raw: _Raw, own: Sequence[Database], storage: Decimal, iops: int) -> None:
         for note, applies in {
             Note.ONE_SERVER: len(raw.resources) > 1,
             Note.STORAGE_ABOVE_LIMIT: storage > MAX_DATABASE_GIB,
@@ -582,7 +582,7 @@ class _Databases:
             Note.NEW_LICENCE_COST: any(one.licence == "BasePrice" for one in own),
             # Multi-AZ has one copy.
             Note.REPLICAS: any(one.replicas > 1 for one in own),
-            Note.PERFORMANCE_NOT_INCLUDED: any((one.iops or 0) > GP3_IOPS for one in own),
+            Note.PERFORMANCE_NOT_INCLUDED: any((one.iops or 0) > iops for one in own),
         }.items():
             if applies:
                 raw.notes.add(note)
@@ -751,7 +751,10 @@ def _check_both_sides(inventory: AzureInventory, raw: Iterable[_Raw]) -> None:
             _check_database(one, month)
         elif one.kind is Kind.DISK and one.id in can_burst:
             _check_bursting(one)
-        if one.kind is not Kind.STORAGE or one.on_demand is None or one.usd is None:
+        if one.kind is not Kind.STORAGE or one.on_demand is None or one.today is None:
+            continue
+        one.low = True  # requests, files and queues can be in the cost
+        if one.usd is None:
             continue
         other = one.reasons & {Reason.SECOND_REGION, Reason.PREMIUM_STORAGE}
         if not other and one.on_demand < one.usd * MIN_BLOB_TO_COST:
