@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +28,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from migrateiq.core import gcp_inventory
+import test_gcp_move as gcp_move_tests
+from migrateiq.core import gcp_inventory, gcp_move
 
 SCRIPT = Path(__file__).resolve().parents[2] / "collector" / "migrateiq_collect_gcp.py"
 _spec = importlib.util.spec_from_file_location("migrateiq_collect_gcp", SCRIPT)
@@ -365,6 +367,160 @@ FIGURES: dict[tuple[str, str], list[dict[str, Any]]] = {
 }  # fmt: skip
 
 
+# --- A bill -----------------------------------------------------------------------------------
+
+EXPORT = "gcp_billing_export_resource_v1_01AB23_45CD67_89EF01"
+STANDARD = "gcp_billing_export_v1_01AB23_45CD67_89EF01"
+COMPUTE_ENGINE = "6F81-5844-456A"
+CORE = ("0001-AAAA-0001", "N2 Instance Core running in Mumbai")
+
+
+def cost(amount: float, name: str = "", project: str | None = PROD, **more: Any) -> dict[str, Any]:
+    """A row of the export, as Google's page describes it."""
+    sku, text = more.pop("sku", CORE)
+    service, title = more.pop("service", (COMPUTE_ENGINE, "Compute Engine"))
+    place = {"location": REGION, "country": "IN", "region": REGION, "zone": ZONE}
+    return {
+        "billing_account_id": ACCOUNT,
+        "invoice": {"month": "202602"},
+        "cost_type": "regular",
+        "service": {"id": service, "description": title},
+        "sku": {"id": sku, "description": text},
+        "usage_start_time": datetime(2026, 2, 10, 5, tzinfo=UTC),
+        "project": {"id": project, "number": "1", "name": "SECRET", "labels": ["LABEL-SECRET"]},
+        "resource": {"name": more.pop("title", "SECRET" if name else ""), "global_name": name},
+        "labels": ["LABEL-SECRET"],
+        "location": {**place, **more.pop("location", {})},
+        "cost": amount,
+        "currency": "INR",
+        "currency_conversion_rate": 83.5,
+        "credits": more.pop("credits", []),
+        **more,
+    }
+
+
+def credit(amount: float, kind: str | None = "SUSTAINED_USAGE_DISCOUNT") -> dict[str, Any]:
+    return {"name": "SECRET", "amount": amount, "type": kind, "id": "SECRET"}
+
+
+def of_compute(kind: str, name: str, scope: str = f"zones/{ZONE}", project: str = PROD) -> str:
+    return f"//compute.googleapis.com/projects/{project}/{scope}/{kind}/{name}"
+
+
+SQL_SERVICE = ("9662-B51E-5089", "Cloud SQL")
+RUN_SERVICE = ("152E-C115-5142", "Cloud Run")
+FIRST = datetime(2026, 2, 1, 8, tzinfo=UTC)  # midnight in Los Angeles
+LAST = datetime(2026, 3, 1, 7, tzinfo=UTC)
+BILL = [
+    # The same server by its number and by its name, in two hours.
+    cost(100.1234567891, of_compute("instances", "11"), credits=[credit(-10.5), credit(-1, None)]),
+    cost(50, of_compute("instances", f"web-{PROD}"), usage_start_time=FIRST,
+         credits=[credit(-5), credit(-2.25, "PROMOTION")]),
+    cost(7, of_compute("disks", f"web-{PROD}"), sku=("0002-AAAA-0001", "Balanced PD Capacity")),
+    cost(8, of_compute("disks", "shared", f"regions/{REGION}"),
+         sku=("0002-AAAA-0001", "Balanced PD Capacity in Mumbai")),
+    cost(9, "", title="old", usage_start_time=LAST),  # only the short name
+    cost(3, of_compute("instances", "99999"), location={"zone": "asia-south1-b"}),  # deleted
+    cost(20, f"//cloudsql.googleapis.com/projects/{PROD}/instances/orders", service=SQL_SERVICE,
+         sku=("0003-AAAA-0001", "Cloud SQL for PostgreSQL")),
+    cost(21, f"//alloydb.googleapis.com/{CLUSTER}/instances/main",
+         sku=("0004-AAAA-0001", "AlloyDB"), service=("0004-0000-0001", "AlloyDB")),
+    cost(22, f"//alloydb.googleapis.com/{CLUSTER}",
+         sku=("0004-AAAA-0002", "AlloyDB storage"), service=("0004-0000-0001", "AlloyDB")),
+    cost(23, f"//spanner.googleapis.com/projects/{PROD}/instances/own",
+         sku=("0005-AAAA-0001", "Spanner"), service=("0005-0000-0001", "Spanner")),
+    cost(24, f"//storage.googleapis.com/{LAB}-backups", location={"zone": None},
+         sku=("0006-AAAA-0001", "Standard Storage"), service=("0006-0000-0001", "Storage")),
+    cost(30, "//run.googleapis.com/a", sku=("0007-AAAA-0001", "CPU"), service=RUN_SERVICE),
+    cost(31, "//run.googleapis.com/b", sku=("0007-AAAA-0002", "Memory"), service=RUN_SERVICE),
+    cost(40, of_compute("commitments", "one-year", f"regions/{REGION}"),
+         sku=("0008-AAAA-0001", "Commitment v1: N2 in Mumbai"), location={"zone": None}),
+    cost(5, of_compute("instances", "11"), usage_start_time=FIRST - timedelta(hours=1)),
+    cost(-4, of_compute("instances", "11"), cost_type="adjustment"),
+    cost(18, of_compute("instances", "11"), cost_type="tax"),
+    cost(0.01, "", None, cost_type="rounding_error"),
+    cost(60, "", None, sku=("0009-AAAA-0001", f"Support {GUID}"),
+         service=("0009-0000-0001", "Support"),
+         location={"location": "global", "region": None, "zone": None}),
+    cost(0, "", TEST, sku=("0010-AAAA-0001", "Free")),  # left out
+    cost(1.5, of_compute("instances", "21", project=TEST), TEST),
+    cost(999, of_compute("instances", f"{LAB}-SECRET", project=LAB), LAB),  # not chosen
+    cost(888, invoice={"month": "202601"}),
+]  # fmt: skip
+
+
+def exactly(value: float) -> Decimal:
+    """CAST(… AS NUMERIC): 9 decimals, half away from zero."""
+    return Decimal(repr(value)).quantize(Decimal("1e-9"), ROUND_HALF_UP)
+
+
+def answered(rows: list[Any], month: str, projects: list[str], detailed: bool) -> list[Any]:
+    """What the question means, written a second time, with rows as BigQuery's API gives them."""
+    year, number = int(month[:4]), int(month[4:])
+    start = datetime(year, number, 1, 8, tzinfo=UTC)
+    end = datetime(year + number // 12, number % 12 + 1, 1, 8, tzinfo=UTC)
+    groups: dict[Any, list[Any]] = {}
+    in_month = [one for one in rows if one["invoice"]["month"] == month]
+    for row in in_month:
+        project, kind = row["project"]["id"] or "", (row["cost_type"] or "").lower()
+        kind = {"rounding_error": "rounding"}.get(kind, kind)
+        if kind not in ("regular", "tax", "rounding", "adjustment"):
+            kind = "other"
+        if kind == "regular":
+            text = (row["sku"]["description"] or "").lower()
+            fee = "commitment_fee" if text.startswith("commitment") else "usage"
+            kind = "earlier_month" if row["usage_start_time"] < start else fee
+        named = detailed and kind not in ("tax", "rounding", "other")
+        full = (row["resource"]["global_name"] or "") if named else ""
+        short = (row["resource"]["name"] or "") if named and not full else ""
+        where = row["location"]
+        rate = 1 if row["currency"] == "USD" else row["currency_conversion_rate"]
+        parts = [("", row["cost"])]
+        parts += [(one["type"] or "UNKNOWN", one["amount"]) for one in row["credits"]]
+        for name, amount in parts:
+            key = (
+                project, full, short, (where["zone"] or "") if named and not full else "",
+                where["region"] or where["location"] or "", row["service"]["id"] or "",
+                row["sku"]["id"] or "", kind, name,
+            )  # fmt: skip
+            groups.setdefault(key, []).append(
+                {
+                    "chosen": project == "" or project in projects,
+                    "service": row["service"]["description"] or "",
+                    "sku": row["sku"]["description"] or "",
+                    "amount": exactly(amount),
+                    "usd": exactly(amount / rate) if rate and rate > 0 else Decimal(0),
+                    "unrated": bool(amount) and not (rate and rate > 0),
+                    "currency": row["currency"],
+                    "used": row["usage_start_time"]
+                    if start <= row["usage_start_time"] < end
+                    else None,
+                }
+            )
+
+    def facts(found: list[Any]) -> list[Any]:
+        ours = [one for one in found if one["chosen"]]
+        used = [one["used"] for one in found if one["used"]]
+        money = [one["currency"] for one in ours]
+        text = "%Y-%m-%dT%H:%M:%SZ"
+        return [
+            min((one["service"] for one in found), default=None),
+            min((one["sku"] for one in found), default=None),
+            f"{sum((one['amount'] for one in ours), Decimal(0)).normalize():f}" if found else None,
+            f"{sum((one['usd'] for one in ours), Decimal(0)).normalize():f}" if found else None,
+            str(any(one["unrated"] for one in ours)).lower() if found else None,
+            min(money, default=None),
+            max(money, default=None),
+            str(len(ours) < len(found)).lower() if found else None,
+            min(used).strftime(text) if used else None,
+            max(used).strftime(text) if used else None,
+        ]
+
+    made = [["0", *key, *facts(found)] for key, found in groups.items() if found[0]["chosen"]]
+    made.append(["1", *[None] * 9, *facts([one for found in groups.values() for one in found])])
+    return [{"f": [{"v": value} for value in one]} for one in made]
+
+
 # --- The fake Google --------------------------------------------------------------------------
 
 
@@ -414,6 +570,10 @@ def refusal(status: int = 403, code: str = "forbidden", **details: Any):
     return status, {}, {"error": error}
 
 
+def pick(parameter: dict[str, Any]) -> dict[str, Any]:
+    return {"parameterValue": parameter["parameterValue"]}
+
+
 def switched_off(consumer: str) -> Any:
     about = {"reason": "SERVICE_DISABLED", "metadata": {"consumer": f"projects/{consumer}"}}
     return refusal(403, "accessNotConfigured", details=[{"@type": "x"}, about])
@@ -448,6 +608,13 @@ class World:
         self.figures = {PROD: FIGURES, TEST: {}}
         self.tree: dict[str, tuple[list[str], list[str]]] = {}  # parent: (projects, folders)
         self.page = 1000
+        # The export of the bill. Google also has a view and other tables there.
+        self.exports: dict[tuple[str, str], dict[str, list[Any]]] = {
+            (PROD, "costs"): {EXPORT: BILL, STANDARD: BILL, "other": [], "gcp_billing_export": []}
+        }
+        self.tables: dict[str, Any] = {}  # what differs for a table
+        self.size = 3 * collect.GIB
+        self.jobs: dict[str, tuple[str, list[Any]]] = {}
         self.delay: Callable[[SimpleNamespace], Any] = lambda seen: None
 
     @staticmethod
@@ -478,7 +645,7 @@ class World:
 
     # The network
 
-    def look(self, host: str, method: str, target: str, headers: dict[str, str]) -> Any:
+    def look(self, host: str, method: str, target: str, body: Any, headers: Any) -> Any:
         parts = urlsplit(target)
         assert target.startswith("/")
         assert headers["Authorization"].startswith(f"Bearer {TOKEN}")
@@ -492,12 +659,15 @@ class World:
             and call.fixed.items() <= query.items()
         ]
         found = re.search("/projects/([^/]+)", unquote(parts.path))
+        assert (body is None) == (kind not in ("CHECK_QUESTION", "START_QUESTION"))
+        assert ("Content-Type" in headers) == (body is not None)
         return SimpleNamespace(
             kind=kind,
             host=host,
             method=method,
             path=unquote(parts.path),
             query=query,
+            body=json.loads(body) if body else None,
             project=found[1] if found else query.get("project"),
             token=headers["Authorization"].removeprefix("Bearer "),
         )
@@ -563,6 +733,8 @@ class World:
             name = re.fullmatch('name = "(.+)"', seen.query["filter"])[1]
             rows = [{**SIZES[name], "zone": one} for one in (ZONE, "asia-south1-b")]
             return self.everywhere(seen, "machineTypes", rows)
+        if seen.host == collect.BIGQUERY_HOST:
+            return self._bigquery(seen)
         if kind.startswith("LIST_SERVERS_OF_"):
             name = seen.path.split("/")[-2]
             rows = [{"instance": url("instances", one), "id": "1"} for one in GROUPS[name]]
@@ -583,6 +755,84 @@ class World:
         name = seen.path.split("/")[-1]
         return self.everywhere(seen, name, self.rows(seen, name))
 
+    def _bigquery(self, seen: Any) -> Answer:
+        parts = seen.path.split("/")
+        if seen.kind == "LIST_DATASETS":
+            rows = [
+                {"datasetReference": {"datasetId": name, "projectId": "SECRET"}, "labels": "SECRET"}
+                for project, name in self.exports
+                if project == seen.project
+            ]
+            return self.paged(seen, "datasets", rows)
+        if seen.kind == "LIST_TABLES":
+            tables = self.exports[seen.project, parts[6]]
+            rows = [{"tableReference": {"tableId": one}, "labels": "SECRET"} for one in tables]
+            return self.paged(seen, "tables", rows)
+        if seen.kind == "READ_TABLE":
+            if parts[8] not in self.exports.get((seen.project, parts[6]), {}):
+                return refusal(404, "notFound")
+            found = {"type": "TABLE", "location": "EU", "lastModifiedTime": "5", "schema": "SECRET"}
+            return {**found, **self.tables.get(parts[8], {})}
+        if seen.kind == "CANCEL_QUESTION":
+            return {"job": {"status": {"state": "DONE"}}}
+        if seen.kind == "READ_ROWS":
+            place, rows = self.jobs[parts[6]]
+            assert seen.query["location"] == place
+            start = int(seen.query.get("pageToken", "0"))
+            answer = {"jobComplete": True, "totalRows": str(len(rows))}
+            answer["rows"] = rows[start : start + self.page]
+            if start + self.page < len(rows):
+                answer["pageToken"] = str(start + self.page)
+            return answer
+        table, month, projects = self.asked(seen)
+        assert seen.body["jobReference"]["projectId"] == seen.project
+        if seen.kind == "CHECK_QUESTION":
+            query = {
+                "statementType": "SELECT",
+                "referencedTables": [
+                    {"projectId": table[0], "datasetId": table[1], "tableId": table[2]}
+                ],
+            }
+            return {"statistics": {"totalBytesProcessed": str(self.size), "query": query}}
+        rows = self.exports[table[:2]][table[2]]
+        job = seen.body["jobReference"]
+        self.jobs[job["jobId"]] = (
+            job["location"],
+            answered(rows, month, projects, "_resource_" in table[2]),
+        )
+        return {"jobReference": job}
+
+    @staticmethod
+    def asked(seen: Any) -> tuple[tuple[str, ...], str, list[str]]:
+        """(table, month, projects) of a question, after a check of all the rest."""
+        job, query = seen.body["jobReference"], seen.body["configuration"].pop("query")
+        assert seen.body["configuration"] == {
+            "dryRun": seen.kind == "CHECK_QUESTION", "jobTimeoutMs": "600000",
+        }  # fmt: skip
+        assert ("jobId" in job) == (seen.kind == "START_QUESTION")
+        seen.body["configuration"]["query"] = query
+        (name,) = re.findall(r"FROM `([^`]+)`", query["query"])
+        table = tuple(name.rsplit(".", 2))
+        text = collect.DETAILED_BILL if "_resource_" in table[2] else collect.STANDARD_BILL
+        month, projects = query["queryParameters"]
+        assert query == {
+            "query": text.replace("TABLE_NAME", f"`{name}`"),
+            "useLegacySql": False,
+            "useQueryCache": False,
+            "maximumBytesBilled": str(100 * 1024**3),
+            "parameterMode": "NAMED",
+            "queryParameters": [
+                {"name": "month", "parameterType": {"type": "STRING"}, **pick(month)},
+                {
+                    "name": "projects",
+                    "parameterType": {"type": "ARRAY", "arrayType": {"type": "STRING"}},
+                    **pick(projects),
+                },
+            ],
+        }
+        values = [one["value"] for one in projects["parameterValue"]["arrayValues"]]
+        return table, month["parameterValue"]["value"], values
+
     def _figures(self, seen: Any) -> Answer:
         query = seen.query
         found = re.fullmatch(
@@ -602,6 +852,8 @@ class World:
         assert query["aggregation.alignmentPeriod"] == ("900s" if servers else "3600s")
         group = query.get("aggregation.groupByFields")
         assert (group is not None) == (found[1] == collect.SPANNER_STORAGE)
+        reducer = query.get("aggregation.crossSeriesReducer")
+        assert reducer == ("REDUCE_SUM" if group else None)
         rows = self.figures.get(seen.project, {})
         rows = rows.get((found[1], query["aggregation.perSeriesAligner"]), [])
         return self.paged(seen, "timeSeries", rows)
@@ -667,8 +919,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             self.host = host
 
         def request(self, method, target, body=None, headers=None) -> None:
-            assert body is None
-            self.asked = checked(made.look, self.host, method, target, headers)
+            self.asked = checked(made.look, self.host, method, target, body, headers)
 
         def getresponse(self) -> Any:
             made.delay(self.asked)  # without the lock, so that others can be faster
@@ -713,6 +964,7 @@ TEXT_OF_SCRIPT = SCRIPT.read_text(encoding="utf-8")
 # Must run on an old Python, because Cloud Shell's version is not known.
 TREE = ast.parse(TEXT_OF_SCRIPT, feature_version=(3, 9))
 COMPUTE = "/compute/v1/projects/{project}"
+BIGQUERY = "/bigquery/v2/projects/{project}"
 SERVERS_OF_GROUP = "/instanceGroupManagers/{name}/listManagedInstances"
 
 
@@ -737,7 +989,7 @@ def inside(owner: str) -> list[ast.AST]:
 def test_the_list_of_calls() -> None:
     """Written out a second time, so that nobody adds a call without noticing."""
     assert list(CALLS.values()) == list(collect.ALLOWED_CALLS)
-    assert len(collect.ALLOWED_CALLS) == len(CALLS) == 23
+    assert len(collect.ALLOWED_CALLS) == len(CALLS) == 30
     found = [(one.method, one.host.split(".")[0], one.path) for one in CALLS.values()]
     assert set(found) == {
         ("GET", "cloudresourcemanager", "/v3/projects:search"),
@@ -761,6 +1013,12 @@ def test_the_list_of_calls() -> None:
         ("GET", "spanner", "/v1/projects/{project}/instances"),
         ("GET", "storage", "/storage/v1/b"),
         ("GET", "monitoring", "/v3/projects/{project}/timeSeries"),
+        ("GET", "bigquery", BIGQUERY + "/datasets"),
+        ("GET", "bigquery", BIGQUERY + "/datasets/{dataset}/tables"),
+        ("GET", "bigquery", BIGQUERY + "/datasets/{dataset}/tables/{table}"),
+        ("POST", "bigquery", BIGQUERY + "/jobs"),
+        ("GET", "bigquery", BIGQUERY + "/queries/{job}"),
+        ("POST", "bigquery", BIGQUERY + "/jobs/{job}/cancel"),
     }  # fmt: skip
     assert {one.host for one in CALLS.values()} == set(collect.PACES)
 
@@ -789,7 +1047,7 @@ def test_every_request_in_the_script_is_on_the_list_and_the_other_way_round() ->
 def test_a_full_run_sends_only_requests_on_the_list(world: World) -> None:
     world.tree = {"folders/5": ([PROD, TEST], [])}
     assert world.run("--folder", "5") == 0
-    assert {one.kind for one in world.requests} == set(CALLS)
+    assert {one.kind for one in world.requests} == set(CALLS) - {"CANCEL_QUESTION"}
     for one in world.requests:
         call = CALLS[one.kind]
         always = {**call.fixed, "fields": call.fields, "prettyPrint": "false"}
@@ -857,7 +1115,7 @@ def test_a_target_with_anything_else_is_refused(world: World, target: str) -> No
     path = call.path.format(project=PROD)
     assert collect.is_allowed(call, f"{path}?{query}")
     with pytest.raises(collect.Stop, match="not on its list"):
-        collect.Google()._send(call, target.format(path=path, query=query))
+        collect.Google()._send(call, target.format(path=path, query=query), None, 1)
     assert world.requests == []
 
 
@@ -886,7 +1144,8 @@ def test_there_is_no_other_way_out() -> None:
         elif isinstance(node, ast.ImportFrom):
             imports.add(node.module)
     assert imports == {
-        "__future__", "argparse", "array", "collections", "contextlib", "datetime", "hashlib",
+        "__future__", "argparse", "array", "collections", "contextlib", "datetime",
+        "decimal", "hashlib",
         "http.client", "json", "math", "os", "re", "shutil", "ssl", "stat", "subprocess", "sys",
         "tempfile", "threading", "time", "unicodedata", "urllib.parse",
     }  # fmt: skip
@@ -933,6 +1192,7 @@ def test_files_are_written_only_by_the_helper() -> None:
         if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "open"
     ]
     assert sorted(opened) == [
+        "cache.open(' '.join(['bill', account, month, *(named or ()), *chosen]))",
         "cache.open('sizes')",
         "cache.open(project.id)",
         "open(os.path.join(self._folder, name), encoding='utf-8')",
@@ -1035,6 +1295,20 @@ def test_a_list_without_an_end_is_unread(world: World, monkeypatch) -> None:
     assert len(world.sent("LIST_DISKS")) == 2
 
 
+def test_a_list_with_too_many_pages_is_unread(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "MAX_PAGES", 3)
+
+    def rule(seen: Any) -> Any:
+        if seen.kind != "LIST_DISKS":
+            return None
+        return {"nextPageToken": str(len(world.requests))}
+
+    world.rules.append(rule)
+    assert world.run("--project", PROD) == 0
+    assert "disks" in world.about()["unread"]
+    assert len(world.sent("LIST_DISKS")) == 4
+
+
 def test_pages_of_all_lists_are_joined(world: World) -> None:
     assert world.run() == 0
     expected = world.output.read_bytes()
@@ -1064,7 +1338,7 @@ def test_nothing_private_reaches_the_file_the_cache_or_the_screen(
     world.rules.append(failing("LIST_DISKS", refusal(), TEST))
     assert world.run() == 0
     file = written.pop(str(world.output))
-    assert len(written) == 4  # two projects, the sizes and the time of the start
+    assert len(written) == 5  # the bill, two projects, the sizes and the time of the start
     shown = capsys.readouterr()
     assert "SECRET" in str(EVERYTHING)  # it was there to be read
     for text in (file, shown.out, shown.err, *written.values()):
@@ -1074,7 +1348,8 @@ def test_nothing_private_reaches_the_file_the_cache_or_the_screen(
     for known in (PROD, TEST, LAB, PROD_NUMBER, TEST_NUMBER, LAB_NUMBER):
         assert known not in file
     # The screen names each project once with its ID, and never the number.
-    assert shown.out.count(PROD) == shown.out.count(TEST) == 1
+    # Once more the one in whose history the query is.
+    assert (shown.out.count(PROD), shown.out.count(TEST)) == (2, 1)
     assert PROD_NUMBER not in shown.out
 
 
@@ -1158,8 +1433,7 @@ def test_a_full_run(world: World, capsys) -> None:
     ]
     assert world.about("Test")["unread"] == []
     assert world.about()["unread"] == ["sizes"]  # zz-made-up-2
-    assert [one["status"] for one in data["billing_accounts"]] == ["not_asked"]
-    assert data["price_items"] == []
+    assert [one["status"] for one in data["billing_accounts"]] == ["available"]
     assert data["collected_at"] == "2026-03-15T10:07:30Z"
     assert (world.output.stat().st_mode & 0o777) == 0o600
 
@@ -1384,8 +1658,16 @@ def test_odd_values_never_break_the_format(world: World, odd: Any) -> None:
                 )
             ]
             names = collect.Names([PROD, PROD_NUMBER])
-            lists = collect.build(readers, names, {}, {})
-            accounts, items = collect.read_bills([("b1", ACCOUNT)])
+            ids = collect.Ids(names)
+            lists = collect.build(readers, names, ids, {}, {})
+            resources = collect.Resources(readers, names, ids, lists)
+            found = answered(BILL, "202602", [PROD], True)
+            bill = [collect.Row(*(cell["v"] for cell in one["f"])) for one in found]
+            projects = [one.project for one in readers]
+            accounts, items = collect.build_bills(
+                {"b1": ("available", bill)}, "202602", projects, resources, names
+            )
+            assert accounts[0]["status"] == "available"
             file = {
                 "format": "migrateiq-gcp-inventory",
                 "version": 1,
@@ -1504,12 +1786,18 @@ def test_a_service_that_is_switched_off_means_nothing_there(
     assert "Could not read" not in capsys.readouterr().out
 
 
-def test_without_monitoring_there_are_no_figures_and_nothing_is_missing(world: World) -> None:
-    world.rules.append(failing("READ_PERCENTAGES", switched_off(PROD_NUMBER)))
+def test_monitoring_that_is_switched_off_is_a_gap(world: World, capsys) -> None:
+    """Other services then have nothing. Here, servers and buckets exist without their figures."""
+    for kind in ("READ_PERCENTAGES", "READ_FIGURES"):
+        world.rules.append(failing(kind, switched_off(PROD_NUMBER)))
     assert world.run("--project", PROD) == 0
-    assert world.about()["unread"] == ["sizes"]
+    assert world.about()["unread"] == ["sizes", "storage_used", "usage"]
     assert world.one("servers", "old")["memory"] is None
-    assert world.one("buckets", "PROJECT-backups")["sizes"] == []
+    assert world.one("buckets", "PROJECT-backups")["sizes"] is None
+    assert len(world.sent("READ_PERCENTAGES") + world.sent("READ_FIGURES")) == 1
+    shown = capsys.readouterr().out
+    assert shown.count("Could not read all of usage (Cloud Monitoring is switched off") == 1
+    assert shown.count("Could not read all of storage used (Cloud Monitoring is switched off") == 1
 
 
 @pytest.mark.parametrize(
@@ -1542,6 +1830,9 @@ def test_the_project_can_also_be_named_in_the_message(world: World) -> None:
         ("LIST_DISKS", {"unreachables": ["SECRET"]}),
         ("LIST_DISKS", {"items": {"zones/x": {"warning": {"code": "UNREACHABLE"}}}}),
         ("LIST_DISKS", {"warning": {"code": "LIST_OVERHEAD_QUOTA_EXCEED"}}),
+        ("LIST_KUBERNETES_SERVERS", {"unreachables": ["SECRET"]}),
+        ("LIST_MANAGED_GROUPS", {"unreachables": ["SECRET"]}),
+        ("LIST_COMMITMENTS", {"unreachables": ["SECRET"]}),
         ("LIST_SQL_INSTANCES", {"warnings": [{"code": "REGION_UNREACHABLE"}]}),
         ("LIST_ALLOYDB_CLUSTERS", {"unreachable": ["SECRET"]}),
         ("LIST_SPANNER_INSTANCES", {"unreachable": ["SECRET"]}),
@@ -1572,7 +1863,9 @@ def test_a_list_with_a_gap_is_used_but_marked_and_not_kept(
     world.rules.clear()
     assert world.run("--project", PROD) == 0
     assert world.about()["unread"] == ["sizes"]
-    assert {one.kind for one in world.requests} - {"READ_MACHINE_TYPE"} == {
+    groups = {"LIST_SERVERS_OF_ZONE_GROUP", "LIST_SERVERS_OF_REGION_GROUP"}
+    again = {"READ_MACHINE_TYPE", *(groups if kind == "LIST_MANAGED_GROUPS" else ())}
+    assert {one.kind for one in world.requests} - again == {
         "SEARCH_PROJECTS", "READ_BILLING_INFO", kind,
     }  # fmt: skip
 
@@ -1598,6 +1891,12 @@ def test_a_figure_that_google_does_not_know_is_no_data(world: World) -> None:
     assert "usage" not in world.about()["unread"]
 
 
+def test_a_primary_in_another_project_is_not_named(world: World) -> None:
+    world.change("sql", 1, masterInstanceName=f"{TEST}:orders")
+    assert world.run("--project", PROD) == 0
+    assert world.one("sql_instances", "orders-copy")["primary_id"] is None
+
+
 def test_a_group_that_was_deleted_in_the_meantime(world: World) -> None:
     world.rules.append(failing("LIST_SERVERS_OF_ZONE_GROUP", refusal(404, "notFound")))
     assert world.run("--project", PROD) == 0
@@ -1615,6 +1914,41 @@ def test_many_groups_without_an_answer_are_given_up(world: World) -> None:
     assert len(world.sent("LIST_SERVERS_OF_ZONE_GROUP")) <= collect.MAX_FAILURES + 9
     # Which ones were read depends on chance, so none is used.
     assert {one["managed_group"] for one in world.data["servers"]} == {None}
+
+
+@pytest.mark.parametrize("aligner", ["ALIGN_MEAN", "ALIGN_MAX"])
+@pytest.mark.parametrize("metric", [collect.CPU, collect.AGENT_MEMORY])
+def test_a_gap_in_one_of_two_figures_is_marked(world: World, aligner: str, metric: str) -> None:
+    def rule(seen: Any) -> Any:
+        query = seen.query
+        if metric not in query.get("filter", "") or aligner != query.get(
+            "aggregation.perSeriesAligner"
+        ):
+            return None
+        return {**mask(world.full(seen), query["fields"]), "unreachable": ["SECRET"]}
+
+    world.rules.append(rule)
+    assert world.run("--project", PROD) == 0
+    assert "usage" in world.about()["unread"]
+
+
+def test_a_type_of_alloydb_with_a_gap_is_read_again(world: World) -> None:
+    def rule(seen: Any) -> Any:
+        if seen.kind != "FIND_MACHINE_TYPE":
+            return None
+        return {**mask(world.full(seen), seen.query["fields"]), "unreachables": ["SECRET"]}
+
+    world.rules.append(rule)
+    assert world.run("--project", PROD) == 0
+    assert world.one("alloydb_instances", "main")["memory_gib"] == 32  # what is there is used
+    world.rules.pop()
+    world.requests.clear()
+    assert world.run("--project", PROD) == 0
+    assert len(world.sent("FIND_MACHINE_TYPE")) == 1
+    assert not world.sent("READ_MACHINE_TYPE")[1:]  # only the one that Google does not know
+    world.requests.clear()
+    assert world.run("--project", PROD) == 0
+    assert not world.sent("FIND_MACHINE_TYPE")
 
 
 def test_everything_denied_in_every_project(world: World, capsys) -> None:
@@ -1965,6 +2299,41 @@ def test_folders_and_organisations_are_walked(world: World) -> None:
     assert len(world.data["projects"]) == 2
 
 
+def test_numbers_of_folders_and_organisations_are_replaced(world: World) -> None:
+    organisation, folder, inner = "777000111222", "777000111333", "777000111444"
+    world.tree = {
+        f"organizations/{organisation}": ([], [f"folders/{folder}"]),
+        f"folders/{folder}": ([TEST], [f"folders/{inner}"]),
+        f"folders/{inner}": ([PROD], []),
+    }
+    rows = [vm(f"web-{one}", str(n)) for n, one in enumerate((organisation, folder, inner), 91)]
+    world.estates[PROD] = {"instances": rows}
+    assert world.run("--organization", organisation) == 0
+    names = {one["name"] for one in world.data["servers"] if one["id"].startswith("p1/")}
+    assert names == {"web-PROJECT"}
+    assert "777000111" not in world.output.read_text()
+
+
+def test_a_short_number_of_a_folder_does_not_change_other_names(world: World) -> None:
+    world.tree = {"folders/1": ([PROD], [])}
+    world.change("disks", 2, name="data-1")
+    assert world.run("--folder", "1") == 0
+    assert world.one("disks", "data-1")
+
+
+@pytest.mark.parametrize(
+    ("name", "text"), [("MAX_FOLDERS", "1 folders"), ("MAX_LOOKED_AT", "1 projects")]
+)
+def test_too_much_to_look_at_ends_the_run(
+    world: World, monkeypatch, capsys, name: str, text: str
+) -> None:
+    monkeypatch.setattr(collect, name, 1)
+    world.tree = {"folders/1": ([PROD, TEST], ["folders/2"]), "folders/2": ([], [])}
+    assert world.run("--folder", "1") == 1
+    assert f"There are more than {text}. Nothing was read." in capsys.readouterr().out
+    assert not world.sent("LIST_SERVERS")
+
+
 def test_a_folder_that_cannot_be_read_ends_the_run(world: World, capsys) -> None:
     world.rules.append(failing("LIST_FOLDERS", refusal()))
     world.tree = {"folders/2": ([PROD], [])}
@@ -2198,6 +2567,33 @@ def test_how_long_the_cache_is_used(world: World, hours: float, used: bool) -> N
     assert bool(world.sent("LIST_SERVERS")) != used
 
 
+def test_the_data_of_another_version_is_not_used(world: World, monkeypatch) -> None:
+    interrupt(world)
+    monkeypatch.setattr(collect, "VERSION", "1.0.1")
+    assert world.run() == 0
+    assert world.sent("LIST_SERVERS")
+
+
+def test_a_resumed_run_has_the_time_of_the_first(world: World) -> None:
+    """Its lists are from then, and the use of the servers is that of the 14 days before."""
+    interrupt(world)
+    world.now += timedelta(hours=20)
+    assert world.run() == 0
+    assert world.data["collected_at"] == "2026-03-15T10:07:30Z"
+
+
+def test_the_screen_says_that_cloud_shell_closes(world: World, monkeypatch, capsys) -> None:
+    assert world.run() == 0
+    shown = capsys.readouterr().out
+    assert "closes after 40 minutes without a key press" in shown
+    assert "the same command goes on where it stopped" in shown
+    world.person = ""  # nothing is kept
+    assert world.run() == 0
+    shown = capsys.readouterr().out
+    assert "closes after 40 minutes" in shown
+    assert "goes on where" not in shown
+
+
 @pytest.mark.parametrize("content", ["", "[]", "{", '{"steps": 5}', '{"version": "0"}'])
 def test_a_damaged_file_is_read_again(world: World, content: str) -> None:
     interrupt(world)
@@ -2265,6 +2661,828 @@ def test_a_full_disk_does_not_stop_the_run(world: World, monkeypatch, capsys) ->
     assert world.data
 
 
+# --- The question about the bill --------------------------------------------------------------
+
+TABLE = collect.Table(PROD, "costs", EXPORT)
+QUESTION = collect.Question(TABLE, "202602", [PROD], PROD, "EU", None)
+JOB = "migrateiq_" + "0a" * 16
+JOBS = f"/bigquery/v2/projects/{PROD}/jobs"
+
+
+def test_the_question_only_reads_one_table() -> None:
+    for text in (collect.DETAILED_BILL, collect.STANDARD_BILL):
+        assert text.strip().startswith("WITH bill AS (\n  SELECT\n")
+        assert ";" not in text
+        assert text.count("TABLE_NAME") == text.count("`") + 1 == 1
+        assert set(re.findall(r"@\w+", text)) == {"@month", "@projects"}
+        assert re.findall(r"(?:FROM|JOIN) (\S+)", text) == [
+            "UNNEST(credits)", "TABLE_NAME", "bill,", "amounts",
+        ]  # fmt: skip
+        words = set(re.findall(r"[A-Z_]+", text))
+        assert not words & {
+            "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "DROP", "ALTER", "EXPORT", "CALL",
+            "EXECUTE", "TRUNCATE", "GRANT", "REVOKE", "LOAD", "DECLARE", "BEGIN", "SET", "JOIN",
+            "EXTERNAL_QUERY", "INFORMATION_SCHEMA",
+        }  # fmt: skip
+        # The answer has the columns in the order in which the script takes them.
+        last = text.rpartition("\nSELECT\n")[2].partition("\nFROM amounts")[0]
+        names = [one.split(" AS ")[-1].strip() for one in last.split(",\n")]
+        assert tuple(names) == collect.Row._fields
+        # Rows of other projects only count for the line with the totals, and not in its sums.
+        assert text.strip().endswith("HAVING chosen OR GROUPING(kind) = 1")
+        for name in ("amount", "usd"):
+            assert f"SUM(IF(chosen, {name}, 0)) AS {name}" in last
+        # Nothing private is asked for.
+        for name in ("project.name", "labels", "ancestors", "tags", "credit.name", "full_name"):
+            assert name not in text
+    assert "resource." not in collect.STANDARD_BILL
+    texts = [node for name in ("DETAILED_BILL", "STANDARD_BILL") for node in uses(name)]
+    used = [node for node in texts if node in inside("body_of")]
+    assert len(used) == 2
+    assert len(texts) == 5  # the two definitions, and the second is made from the first
+
+
+def test_a_body_is_made_only_when_it_is_sent() -> None:
+    (one,) = [node for node in uses("body_of") if isinstance(node.ctx, ast.Load)]
+    assert one in inside("_send")
+    (sent,) = [
+        node
+        for node in ast.walk(TREE)
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "self._exchange"
+    ]
+    assert ast.unparse(sent) == "self._exchange(call, target, token, body)"
+
+
+def test_all_input_is_a_parameter() -> None:
+    text = json.loads(collect.body_of(collect.CHECK_QUESTION, JOBS, QUESTION))
+    other = QUESTION._replace(month="202512", projects=["another-1", "example.com:old-2"])
+    changed = json.loads(collect.body_of(collect.CHECK_QUESTION, JOBS, other))
+    query, second = (one["configuration"]["query"] for one in (text, changed))
+    assert query["query"] == second["query"]
+    assert query["queryParameters"] != second["queryParameters"]
+    started = json.loads(collect.body_of(collect.START_QUESTION, JOBS, QUESTION._replace(job=JOB)))
+    assert started["jobReference"].pop("jobId") == JOB
+    assert (text["configuration"].pop("dryRun"), started["configuration"].pop("dryRun")) == (
+        True,
+        False,
+    )
+    assert started == text
+
+
+BAD = "x` WHERE TRUE; DROP TABLE `y"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"table": TABLE._replace(project=BAD)},
+        {"table": TABLE._replace(project="Shop")},
+        {"table": TABLE._replace(dataset=BAD)},
+        {"table": TABLE._replace(dataset="costs.more")},
+        {"table": TABLE._replace(dataset="")},
+        {"table": TABLE._replace(name=BAD)},
+        {"table": TABLE._replace(name="customers")},
+        {"table": TABLE._replace(name=EXPORT + "`")},
+        {"table": TABLE._replace(name=EXPORT + "\n")},
+        {"table": TABLE._replace(name=EXPORT.replace("_45", "-45"))},
+        {"month": "2026-02"},
+        {"month": "202613"},
+        {"month": BAD},
+        {"projects": [PROD, BAD]},
+        {"projects": [""]},
+        {"runs_in": TEST},
+        {"runs_in": BAD},
+        {"location": "EU/.."},
+        {"location": ""},
+        {"job": JOB},  # a real run as a test run
+    ],
+)
+def test_a_strange_question_is_not_sent(world: World, change: Any) -> None:
+    question = QUESTION._replace(**change)
+    google = collect.Google()
+    with pytest.raises(collect.Stop, match="not its own"):
+        google.call(collect.CHECK_QUESTION, {"project": PROD}, question=question)
+    assert world.requests == world.programs == []
+
+
+@pytest.mark.parametrize(
+    ("call", "question"),
+    [
+        (collect.START_QUESTION, QUESTION),
+        (collect.START_QUESTION, QUESTION._replace(job="mine")),
+        (collect.CHECK_QUESTION, None),
+        (collect.START_QUESTION, None),
+        (collect.LIST_DATASETS, QUESTION),
+    ],
+)
+def test_each_request_has_its_own_body(world: World, call: Any, question: Any) -> None:
+    with pytest.raises(collect.Stop, match="Stopped"):
+        collect.Google().call(call, {"project": PROD}, question=question)
+    assert world.requests == world.programs == []
+
+
+def test_the_query_is_checked_before_it_runs(world: World) -> None:
+    assert world.run() == 0
+    kinds = [one.kind for one in world.requests if one.host == collect.BIGQUERY_HOST]
+    assert kinds[-3:] == ["CHECK_QUESTION", "START_QUESTION", "READ_ROWS"]
+    (check,), (start,) = world.sent("CHECK_QUESTION"), world.sent("START_QUESTION")
+    job = start.body["jobReference"].pop("jobId")
+    assert re.fullmatch("migrateiq_[0-9a-f]{32}", job)
+    assert check.body["configuration"].pop("dryRun") is True
+    assert start.body["configuration"].pop("dryRun") is False
+    assert check.body == start.body
+    # Only the chosen projects are in it.
+    assert LAB not in json.dumps(start.body)
+
+
+def checked(**query: Any) -> Rule:
+    """A test run with another answer."""
+    size = query.pop("size", "5")
+    only = {"projectId": PROD, "datasetId": "costs", "tableId": EXPORT}
+    about = {"statementType": "SELECT", "referencedTables": [only], **query}
+    return failing("CHECK_QUESTION", {"statistics": {"totalBytesProcessed": size, "query": about}})
+
+
+ONLY = {"projectId": PROD, "datasetId": "costs", "tableId": EXPORT}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"statementType": "INSERT"},
+        {"statementType": "SCRIPT"},
+        {"statementType": None},
+        {"referencedTables": []},
+        {"referencedTables": None},
+        {"referencedTables": [ONLY, {**ONLY, "tableId": "customers"}]},
+        {"referencedTables": [{**ONLY, "tableId": STANDARD}]},
+        {"size": None},
+        {"size": "-1"},
+        {"size": "x"},
+    ],
+)
+def test_a_query_that_would_do_something_else_is_not_run(world: World, answer: Any) -> None:
+    world.rules.append(checked(**answer))
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "error"
+    assert not world.sent("START_QUESTION")
+
+
+def test_the_size_is_shown_and_limited(world: World, capsys) -> None:
+    world.size = 100 * collect.GIB
+    assert world.run() == 0
+    assert "reads 100.00 GiB" in capsys.readouterr().out
+    assert the_bill(world)["status"] == "available"
+    world.size += 1
+    world.requests.clear()
+    shutil.rmtree(world.cache)
+    assert world.run() == 0
+    assert "more than the limit of 100 GiB" in capsys.readouterr().out
+    assert the_bill(world)["status"] == "not_asked"
+    assert not world.sent("START_QUESTION")
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"), [("y", "available"), ("", "not_asked"), (None, "not_asked")]
+)
+def test_above_the_free_amount_it_asks(
+    world: World, monkeypatch, capsys, answer: str | None, status: str
+) -> None:
+    monkeypatch.setattr(collect, "FREE_BYTES", world.size - 1)
+    asked = []
+
+    def ask(text: str) -> str:
+        asked.append(text)
+        return "y" if text.startswith("Continue") else answer
+
+    monkeypatch.setattr("builtins.input", ask)
+    yes = ["--yes"] if answer is None else []
+    assert collect.main(["--label", "x", *yes]) == 0
+    assert "6.25 USD" in capsys.readouterr().out
+    assert len(asked) == (0 if answer is None else 2)
+    assert the_bill(world)["status"] == status
+    assert bool(world.sent("START_QUESTION")) == (status == "available")
+
+
+def test_before_the_start_the_screen_says_what_the_query_means(world: World, capsys) -> None:
+    assert world.run() == 0
+    before = capsys.readouterr().out.partition("Looking for the billing export")[0]
+    for text in ("one query for each", "query history", "6.25 USD", "100 GiB", "1 TiB of a month"):
+        assert text in before
+
+
+# --- The bill in the file ---------------------------------------------------------------------
+
+
+def the_bill(world: World, key: str = "b1") -> dict[str, Any]:
+    (found,) = [one for one in world.data["billing_accounts"] if one["key"] == key]
+    return found
+
+
+def bill_of(world: World, *rows: Any, **tables: Any) -> dict[str, Any]:
+    """The bill with only these rows in the detailed export."""
+    world.exports = {(PROD, "costs"): {EXPORT: list(rows), **tables}}
+    assert world.run() == 0
+    return the_bill(world)
+
+
+def test_the_lines_of_a_bill(world: World) -> None:
+    assert world.run() == 0
+    bill = the_bill(world)
+    assert (bill["status"], bill["month"], bill["currency"]) == ("available", "2026-02", "INR")
+    assert (bill["first_usage"], bill["last_usage"]) == (
+        "2026-02-01T08:00:00Z",
+        "2026-03-01T07:00:00Z",
+    )
+    assert bill["other_projects"] is True
+    web = [one for one in bill["lines"] if one["id"] == f"p1/{ZONE}/web-PROJECT"]
+    assert [(one["list"], one["kind"], one["amount"]) for one in web] == [
+        ("disks", "usage", "7"),
+        ("servers", "adjustment", "-4"),
+        ("servers", "earlier_month", "5"),
+        ("servers", "usage", "150.123456789"),
+    ]
+    assert web[-1]["credits"] == [
+        {"type": "PROMOTION", "amount": "-2.25", "usd": "-0.026946108"},
+        {"type": "SUSTAINED_USAGE_DISCOUNT", "amount": "-15.5", "usd": "-0.185628743"},
+        {"type": "UNKNOWN", "amount": "-1", "usd": "-0.011976048"},
+    ]
+    assert {one["list"] for one in bill["lines"]} == {
+        None, "servers", "disks", "sql_instances", "alloydb_clusters", "alloydb_instances",
+        "spanner_instances", "buckets", "commitments",
+    }  # fmt: skip
+    assert {one["kind"] for one in bill["lines"]} == {
+        "usage", "earlier_month", "adjustment", "commitment_fee", "tax", "rounding",
+    }  # fmt: skip
+    (support,) = [one for one in bill["lines"] if one["price_item"] == "0009-AAAA-0001"]
+    assert (support["project"], support["region"], support["amount"]) == (None, "global", "60")
+    assert bill["counted"] == [
+        {"project": "p1", "service": "Cloud Run", "count": 2},
+        {"project": "p1", "service": "Compute Engine", "count": 1},
+    ]
+    items = {one["id"]: one for one in world.data["price_items"]}
+    assert "0010-AAAA-0001" not in items  # its only line is zero and was left out
+    assert items["0002-AAAA-0001"]["name"] == "Balanced PD Capacity"  # the first of two
+    assert items["0009-AAAA-0001"]["name"] == "Support ID"
+
+
+def test_the_total_is_that_of_the_chosen_projects(world: World) -> None:
+    def total(*projects: str) -> str:
+        shutil.rmtree(world.cache, ignore_errors=True)
+        assert world.run(*(one for name in projects for one in ("--project", name))) == 0
+        return the_bill(world)["total"]
+
+    assert total(PROD, TEST) == "449.883456789"
+    assert total(PROD) == "448.383456789"
+    assert total(TEST) == "61.51"  # with the costs that have no project
+
+
+def test_no_other_project_is_named(world: World, capsys) -> None:
+    assert world.run("--project", TEST) == 0
+    assert the_bill(world)["other_projects"] is True
+    text = world.output.read_text() + capsys.readouterr().out
+    assert "zebra" not in text
+    assert "web-" not in text
+
+
+def test_without_other_projects_it_says_so(world: World) -> None:
+    assert bill_of(world, cost(5))["other_projects"] is False
+
+
+def test_a_bill_in_usd(world: World) -> None:
+    """The rate is always 1, whatever the row says."""
+    rows = [
+        cost(10.1, currency="USD", currency_conversion_rate=rate, credits=[credit(-1.1)])
+        for rate in (1, None, 0, 2)
+    ]
+    bill = bill_of(world, *rows)
+    assert (bill["total"], bill["total_usd"]) == ("36", "36")
+
+
+@pytest.mark.parametrize("rate", [None, 0, -1])
+def test_without_a_rate_there_is_no_usd_at_all(world: World, rate: Any) -> None:
+    bill = bill_of(world, cost(10), cost(1, currency_conversion_rate=rate))
+    assert (bill["total"], bill["total_usd"]) == ("11", None)
+    assert [one["usd"] for one in bill["lines"]] == [None]
+
+
+def test_a_rate_that_nothing_needs_is_not_missing(world: World) -> None:
+    bill = bill_of(
+        world,
+        cost(10),
+        cost(0, currency_conversion_rate=None),
+        cost(7, project=LAB, currency_conversion_rate=None),
+    )
+    assert bill["total_usd"] == "0.119760479"
+
+
+def test_two_currencies_are_an_error(world: World, capsys) -> None:
+    bill = bill_of(world, cost(10), cost(1, currency="USD"))
+    assert (bill["status"], bill["lines"]) == ("error", [])
+    assert "more than one currency" in capsys.readouterr().out
+    assert world.data["price_items"] == []
+
+
+def test_another_currency_of_other_projects_does_not_count(world: World) -> None:
+    assert bill_of(world, cost(10), cost(1, project=LAB, currency="USD"))["currency"] == "INR"
+
+
+@pytest.mark.parametrize("rows", [[], [cost(5, project=LAB)], [cost(0)], [cost(1, credits=[
+    credit(0)], invoice={"month": "202601"})]])  # fmt: skip
+def test_a_bill_without_lines_is_no_data(world: World, capsys, rows: Any) -> None:
+    bill = bill_of(world, *rows)
+    assert (bill["status"], bill["total"]) == ("no_data", None)
+    assert "multi-region EU or US" in capsys.readouterr().out
+
+
+def test_zero_lines_of_a_resource_stay(world: World) -> None:
+    name = of_compute("instances", "11")
+    bill = bill_of(world, cost(0, name, credits=[credit(0)]), cost(0, "//x.googleapis.com/a"))
+    assert [(one["id"], one["amount"], one["credits"]) for one in bill["lines"]] == [
+        (f"p1/{ZONE}/web-PROJECT", "0", [])
+    ]
+    assert bill["total"] == "0"
+
+
+def test_cost_and_credit_that_cancel_each_other_stay(world: World) -> None:
+    bill = bill_of(world, cost(5, credits=[credit(-5)]))
+    assert bill["total"] == "0"
+    assert bill["lines"][0]["credits"][0]["amount"] == "-5"
+
+
+def test_odd_ids_and_places_of_the_bill(world: World) -> None:
+    bill = bill_of(
+        world,
+        cost(1, sku=("", ""), service=("", "")),
+        cost(2, sku=("x", "y"), location={"region": None, "location": "US"}),
+        cost(3, service=("x", "y"), location={"region": None, "location": None}),
+        cost(4, cost_type=None, location={"region": "Mumbai (India)!"}),
+        cost(5, sku=("0001-AAAA-0009", "\u202e")),
+        cost(6, credits=[credit(-1, "odd type"), credit(-1, ""), credit(-1, "A" * 65)]),
+    )
+    assert [one["price_item"] for one in bill["lines"]].count(None) == 3
+    assert {one["region"] for one in bill["lines"]} == {REGION, "us", None}
+    assert sum(one["kind"] == "other" for one in bill["lines"]) == 1
+    assert [one["credits"] for one in bill["lines"] if one["credits"]] == [
+        [{"type": "UNKNOWN", "amount": "-3", "usd": "-0.035928144"}]
+    ]
+    assert world.data["price_items"][-1]["name"] == "unassigned"
+
+
+@pytest.mark.parametrize(
+    ("row", "found"),
+    [
+        (cost(1, of_compute("instances", "12")), "servers"),
+        (cost(1, of_compute("instances", "12", project=PROD_NUMBER)), "servers"),
+        (cost(1, of_compute("instances", "12", project=TEST)), None),
+        (cost(1, of_compute("instances", "12", project="unknown-5")), None),
+        (cost(1, of_compute("instances", "12"), TEST), None),  # another project pays
+        (cost(1, of_compute("instances", "12", "zones/asia-south1-b")), None),
+        (cost(1, of_compute("nodeGroups", "licensed")), "node_groups"),
+        (cost(1, of_compute("instances", "12") + "/x"), None),
+        (cost(1, "x" + of_compute("instances", "12")), None),
+        (cost(1, "", title="old"), "servers"),
+        (cost(1, "", title="old", location={"zone": "asia-south1-b"}), None),
+        (cost(1, "", title="shared", location={"zone": None}), "disks"),
+        (cost(1, "", title=f"web-{PROD}"), None),  # a server and a disk have this name
+        (cost(1, "//x/y", title="old"), None),
+        (cost(1, of_compute("instances", "12"), sku=("0008-AAAA-0001", "Commitment")), None),
+        (cost(1, f"//storage.googleapis.com/{LAB}-backups", TEST), None),
+        (cost(1, f"//cloudsql.googleapis.com/projects/{PROD}/instances/outside"), None),
+    ],
+)
+def test_which_resource_a_row_is_for(world: World, row: Any, found: str | None) -> None:
+    bill = bill_of(world, row)
+    assert [one["list"] for one in bill["lines"]] == [found]
+    assert bill["total"] == "1"
+
+
+def test_numbers_of_disks_groups_and_commitments(world: World) -> None:
+    for part in ("disks", "nodeGroups", "commitments"):
+        world.change(part, id="777")
+    place = f"regions/{REGION}"
+    bill = bill_of(
+        world,
+        cost(1, of_compute("disks", "777")),
+        cost(1, of_compute("nodeGroups", "777")),
+        cost(1, of_compute("commitments", "777", place), sku=("0008-AAAA-0001", "Commitment")),
+    )
+    assert [one["list"] for one in bill["lines"]] == ["commitments", "disks", "node_groups"]
+
+
+def test_a_resource_that_was_left_out_of_the_file_is_only_counted(world: World) -> None:
+    world.change("instances", 1, machineType="??")
+    bill = bill_of(world, cost(1, of_compute("instances", "12")))
+    assert bill["lines"][0]["id"] is None
+    assert bill["counted"][0]["count"] == 1
+
+
+def test_the_screen_says_how_much_was_found(world: World, capsys) -> None:
+    bill_of(world, cost(3, of_compute("instances", "11")), cost(1, of_compute("instances", "5")))
+    shown = capsys.readouterr().out
+    assert "Resources that the bill names: 2. In the lists of the file: 1, with 75%" in shown
+    assert "Not one was found" not in shown
+    shutil.rmtree(world.cache)
+    bill_of(world, cost(3, "//compute.googleapis.com/another/form"))
+    assert "Not one was found" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "whole"),
+    [(FIRST, LAST, True), (FIRST + timedelta(days=1), LAST, False), (FIRST, FIRST, False)],
+)
+def test_a_month_that_is_not_complete_is_said(
+    world: World, capsys, first: datetime, last: datetime, whole: bool
+) -> None:
+    bill_of(world, cost(1, usage_start_time=first), cost(1, usage_start_time=last))
+    assert ("so this is not all" not in capsys.readouterr().out) == whole
+    found = gcp_inventory.parse_gcp_inventory(world.output.read_bytes())
+    assert ("month_incomplete" in found.billing_accounts[0].warnings) != whole
+
+
+def test_lines_that_do_not_add_up_are_not_written(world: World, monkeypatch, capsys) -> None:
+    def change(seen: Any) -> Any:
+        if seen.kind != "READ_ROWS":
+            return None
+        place, rows = world.jobs[seen.path.split("/")[6]]
+        rows[0]["f"][12]["v"] = "0.000000001"
+        return None
+
+    world.rules.append(change)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "error"
+    assert "do not add up to the total" in capsys.readouterr().out
+
+
+def test_random_bills_are_accepted_by_the_reader(world: World) -> None:
+    pick_one = random.Random(5)  # noqa: S311
+    names = [one["resource"]["global_name"] for one in BILL] + ["", "//x", None]
+    for _ in range(25):
+        rate = pick_one.choice([83.5, 0.91, None])
+        rows = [
+            cost(
+                pick_one.choice([0, 1e-10, -3.3, 1234567.123456789, 0.0000000005, 7]),
+                pick_one.choice(names),
+                pick_one.choice([PROD, TEST, LAB, None, ""]),
+                title=pick_one.choice(["old", "", None]),
+                cost_type=pick_one.choice(["regular", "Regular", "regular", "tax", "", None, "x"]),
+                currency_conversion_rate=pick_one.choice([83.5, rate]),
+                usage_start_time=FIRST + timedelta(hours=pick_one.randrange(-90, 800)),
+                location=pick_one.choice([{}, {"zone": None}, {"region": None, "location": None}]),
+                sku=(pick_one.choice(["0001-AAAA-0001", "0001-AAAA-0002", ""]), "x"),
+                credits=[
+                    credit(pick_one.choice([0, -1, 2.5]), pick_one.choice(["A", "B", "", None]))
+                    for _ in range(pick_one.randrange(4))
+                ],
+            )
+            for _ in range(60)
+        ]
+        shutil.rmtree(world.cache, ignore_errors=True)
+        bill = bill_of(world, *rows)
+        assert bill["status"] == "available"
+        ours = [one for one in rows if one["project"]["id"] != LAB]
+        parts = [one["cost"] for one in ours]
+        parts += [each["amount"] for one in ours for each in one["credits"]]
+        assert Decimal(bill["total"]) == sum(map(exactly, parts))
+
+
+def test_the_file_can_be_mapped_to_aws(world: World) -> None:
+    """core/gcp_move.py takes the file, and finds the cost of each resource in it."""
+    world.run()
+    content = world.output.read_bytes()
+    inventory = gcp_inventory.parse_gcp_inventory(content)
+    prices = gcp_move_tests.committed.__wrapped__()
+    plan = gcp_move.plan_gcp_move(
+        inventory, prices["prices"], prices["sizes"], gcp_move_tests.MUMBAI
+    )
+    assert gcp_move.has_usable_bill(inventory)
+    gcp_move_tests.check(plan)
+    assert sum(bool(one.today) for one in plan.items) > 3
+    assert sum(one.total for one in plan.totals) > 0
+
+
+# --- Where the bill is ------------------------------------------------------------------------
+
+
+def test_only_the_standard_export(world: World, capsys) -> None:
+    world.exports = {(PROD, "costs"): {STANDARD: BILL}}
+    assert world.run() == 0
+    bill = the_bill(world)
+    assert (bill["status"], bill["total"]) == ("standard_only", "449.883456789")
+    assert {one["id"] for one in bill["lines"]} == {None}
+    assert bill["counted"] == []
+    shown = capsys.readouterr().out
+    assert "no server has its own cost" in shown
+    assert "Billing Account Costs Manager" in shown
+    assert "multi-region EU or US" in shown
+
+
+def test_a_new_detailed_export_without_the_month(world: World) -> None:
+    march = cost(1, invoice={"month": "202603"})
+    assert bill_of(world, march, **{STANDARD: BILL})["status"] == "standard_only"
+
+
+def test_an_old_detailed_export_is_used_after_the_new_one(world: World) -> None:
+    world.exports = {(PROD, "new"): {EXPORT: []}, (PROD, "old"): {EXPORT: BILL, STANDARD: BILL}}
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    assert len(world.sent("START_QUESTION")) == 2
+
+
+def test_the_table_with_the_newest_data_is_used(world: World) -> None:
+    other = EXPORT.replace("_01AB23_45CD67_", "_01AB23-45CD67-")
+    world.exports = {(PROD, "a"): {EXPORT: [cost(1)]}, (PROD, "b"): {other: [cost(2)]}}
+    world.tables = {other: {"lastModifiedTime": "1700000000000"}}
+    assert world.run() == 0
+    assert the_bill(world)["total"] == "2"
+
+
+def test_without_an_export_the_screen_says_how_to_get_it(world: World, capsys) -> None:
+    world.exports = {}
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "no_export"
+    shown = capsys.readouterr().out
+    for text in ("Billing export", "detailed", "multi-region EU or US", "five days", "--billing-t"):
+        assert text in shown
+
+
+def test_the_export_of_another_billing_account_is_not_used(world: World) -> None:
+    other = EXPORT.replace("01AB23", "FFFFFF")
+    world.exports = {(PROD, "costs"): {other: BILL}}
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "no_export"
+
+
+def test_the_export_can_be_in_a_project_that_is_not_read(world: World) -> None:
+    world.exports = {(LAB, "costs"): {EXPORT: BILL}}
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    assert world.sent("LIST_DATASETS", "gone-55") == []
+
+
+def test_other_projects_are_not_searched_without_need(world: World) -> None:
+    assert world.run() == 0
+    assert not world.sent("LIST_DATASETS", LAB)
+
+
+def test_the_search_goes_on_without_a_project(world: World, capsys) -> None:
+    world.exports = {(TEST, "costs"): {EXPORT: BILL}}
+    world.rules.append(failing("LIST_DATASETS", refusal(), PROD))
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    world.exports = {}
+    shutil.rmtree(world.cache)
+    capsys.readouterr()
+    assert world.run() == 0
+    assert "Could not look for the billing export in all of 1 projects" in capsys.readouterr().out
+
+
+def test_one_dataset_that_cannot_be_read_does_not_hide_the_next(world: World, capsys) -> None:
+    world.exports = {(PROD, "a"): {}, (PROD, "b"): {EXPORT: BILL}}
+    world.rules.append(lambda seen: refusal() if seen.path.endswith("/datasets/a/tables") else None)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    assert "Could not look for the billing export" not in capsys.readouterr().out
+
+
+def test_bigquery_can_be_switched_off(world: World, capsys) -> None:
+    for project, number in ((PROD, PROD_NUMBER), (TEST, TEST_NUMBER), (LAB, LAB_NUMBER)):
+        world.rules.append(failing("LIST_DATASETS", switched_off(number), project))
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "no_export"
+    assert "Could not look" not in capsys.readouterr().out
+
+
+def test_the_search_ends_at_its_limit(world: World, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(collect, "MAX_SEARCHED", 1)
+    world.exports = {(PROD, "a"): {}, (PROD, "b"): {EXPORT: BILL}}
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "no_export"
+    assert "Could not look for the billing export in all" in capsys.readouterr().out
+    assert len(world.sent("LIST_TABLES")) <= 2
+
+
+@pytest.mark.parametrize("form", ["{0}.{1}.{2}", "{0}:{1}.{2}", "`{0}.{1}.{2}`"])
+def test_a_table_can_be_named(world: World, form: str) -> None:
+    world.exports = {(LAB, "costs"): {EXPORT: BILL}}
+    assert world.run("--billing-table", form.format(LAB, "costs", EXPORT)) == 0
+    assert the_bill(world)["status"] == "available"
+    assert not world.sent("LIST_DATASETS")
+
+
+def test_a_table_of_another_billing_account_can_be_named(world: World) -> None:
+    other = EXPORT.replace("01AB23", "FFFFFF")
+    world.exports[PROD, "more"] = {other: [cost(5)]}
+    assert world.run("--billing-table", f"{PROD}.more.{other}") == 0
+    assert [(one["key"], one["status"]) for one in world.data["billing_accounts"]] == [
+        ("b1", "available"),
+        ("b2", "available"),
+    ]
+    assert the_bill(world, "b2")["total"] == "5"
+
+
+@pytest.mark.parametrize(
+    "text", ["", EXPORT, f"costs.{EXPORT}", f"{PROD}.costs.customers", f"{PROD}.a b.{EXPORT}", BAD]
+)
+def test_a_strange_table_name_is_refused(world: World, text: str) -> None:
+    with pytest.raises(SystemExit):
+        world.run("--billing-table", text)
+    assert world.requests == []
+
+
+def test_one_table_for_each_billing_account(world: World) -> None:
+    table = ["--billing-table", f"{PROD}.costs.{EXPORT}"]
+    with pytest.raises(SystemExit):
+        world.run(*table, "--billing-table", f"{PROD}.costs.{STANDARD}")
+
+
+@pytest.mark.parametrize(
+    ("kind", "answer", "status"),
+    [
+        ("READ_TABLE", refusal(), "denied"),
+        ("READ_TABLE", refusal(404, "notFound"), "no_export"),
+        ("READ_TABLE", {"type": "VIEW", "location": "EU"}, "error"),
+        ("READ_TABLE", {"type": "TABLE", "location": "EU/.."}, "error"),
+        ("READ_TABLE", {"type": "TABLE"}, "error"),
+        ("CHECK_QUESTION", refusal(), "denied"),
+        ("CHECK_QUESTION", refusal(404, "notFound"), "error"),
+        ("CHECK_QUESTION", refusal(400, "invalidQuery"), "error"),
+        ("START_QUESTION", refusal(), "denied"),
+        ("READ_ROWS", refusal(), "denied"),
+        ("READ_ROWS", refusal(400, "bytesBilledLimitExceeded"), "error"),
+    ],
+)
+def test_a_bill_that_cannot_be_read(
+    world: World, capsys, kind: str, answer: Any, status: str
+) -> None:
+    world.rules.append(failing(kind, answer))
+    assert world.run() == 0
+    assert the_bill(world)["status"] == status
+    shown = capsys.readouterr().out
+    assert "SECRET" not in shown
+    assert ("BigQuery Data Viewer on the table" in shown) == (status == "denied")
+    assert ("To try again, run the same command" in shown) or status == "no_export"
+    # Never the standard export instead: the detailed one is there.
+    assert not [one for one in world.sent("START_QUESTION") if STANDARD in str(one.body)]
+
+
+def test_another_project_to_ask_from(world: World) -> None:
+    """Who may read only the table has the right to ask in a project of their own."""
+    world.exports = {(LAB, "costs"): {EXPORT: BILL}}
+    world.rules.append(failing("CHECK_QUESTION", refusal(), LAB))
+    world.rules.append(failing("CHECK_QUESTION", refusal(), PROD))
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    assert [one.project for one in world.sent("CHECK_QUESTION")] == [LAB, PROD, TEST]
+    assert [one.project for one in world.sent("START_QUESTION")] == [TEST]
+
+
+# --- While the query runs ---------------------------------------------------------------------
+
+
+def test_a_query_that_takes_a_while(world: World) -> None:
+    left = [1] * 5
+
+    def rule(seen: Any) -> Any:
+        return {"jobComplete": False} if seen.kind == "READ_ROWS" and left and left.pop() else None
+
+    world.rules.append(rule)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    assert not world.sent("CANCEL_QUESTION")
+
+
+def test_a_query_that_never_ends_is_cancelled(world: World) -> None:
+    world.rules.append(failing("READ_ROWS", {"jobComplete": False}))
+    world.delay = lambda seen: world.sleep(45) if seen.kind == "READ_ROWS" else None
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "error"
+    assert 10 <= len(world.sent("READ_ROWS")) <= 15
+    (cancel,) = world.sent("CANCEL_QUESTION")
+    (job,) = world.jobs
+    assert cancel.path.endswith(f"/jobs/{job}/cancel")
+    assert cancel.query["location"] == "EU"
+
+
+@pytest.mark.parametrize("kind", ["START_QUESTION", "READ_ROWS"])
+@pytest.mark.parametrize("answer", [None, refusal(503, "backendError"), refusal(404, "notFound")])
+def test_ctrl_c_cancels_the_query(world: World, capsys, kind: str, answer: Any) -> None:
+    def rule(seen: Any) -> None:
+        if seen.kind == kind:
+            raise KeyboardInterrupt
+
+    world.rules += [rule, failing("CANCEL_QUESTION", answer)]
+    assert world.run() == 130
+    assert len(world.sent("CANCEL_QUESTION")) == 1
+    assert "Traceback" not in capsys.readouterr().out
+    assert not world.output.exists()
+
+
+def test_a_start_whose_answer_was_lost(world: World) -> None:
+    """The job has our own name, so that it never runs twice."""
+    lost = [1]
+
+    def rule(seen: Any) -> Any:
+        if seen.kind != "START_QUESTION":
+            return None
+        if lost:
+            lost.pop()
+            world.full(seen)
+            return refusal(503, "backendError")
+        return refusal(409, "duplicate")
+
+    world.rules.append(rule)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+    assert len(world.jobs) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"totalRows": "3"},
+        {"totalRows": None},
+        {"rows": None},
+        {"rows": [{"f": [{"v": "1"}]}], "totalRows": "1"},
+        {"rows": [{"f": [{"v": 5}] * 20}], "totalRows": "1"},
+        {"rows": ["x"], "totalRows": "1"},
+    ],
+)
+def test_strange_rows_are_not_used(world: World, change: Any) -> None:
+    def rule(seen: Any) -> Any:
+        return {**world.full(seen), **change} if seen.kind == "READ_ROWS" else None
+
+    world.rules.append(rule)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "error"
+
+
+def test_a_bill_with_too_many_rows(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "MAX_BILL_ROWS", 5)
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "error"
+    assert world.sent("CANCEL_QUESTION")
+
+
+@pytest.mark.parametrize("name", ["MAX_LINES", "MAX_COUNTED", "MAX_PRICE_ITEMS"])
+def test_a_bill_above_a_limit_of_the_file(world: World, monkeypatch, capsys, name: str) -> None:
+    monkeypatch.setattr(collect, name, 1)
+    assert world.run() == 1
+    assert "There are more than 1 " in capsys.readouterr().out
+    assert not world.output.exists()
+
+
+# --- The bill in the cache --------------------------------------------------------------------
+
+
+def test_the_bill_is_read_once(world: World, capsys) -> None:
+    assert world.run() == 0  # one size is not known, so the cache stays
+    expected = world.output.read_bytes()
+    world.requests.clear()
+    capsys.readouterr()
+    assert world.run() == 0
+    assert "read by an earlier run" in capsys.readouterr().out
+    assert not [one for one in world.requests if one.host == collect.BIGQUERY_HOST]
+    assert world.output.read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    "more", [("--project", PROD), ("--billing-table", f"{PROD}.costs.{STANDARD}")]
+)
+def test_another_choice_asks_again(world: World, more: tuple[str, str]) -> None:
+    assert world.run() == 0
+    world.requests.clear()
+    assert world.run(*more) == 0
+    assert world.sent("START_QUESTION")
+
+
+def test_a_failure_is_not_kept(world: World) -> None:
+    world.rules.append(failing("CHECK_QUESTION", refusal()))
+    assert world.run() == 0
+    world.rules.pop()
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "available"
+
+
+def test_the_cache_ends_with_the_month(world: World, capsys) -> None:
+    world.now = datetime(2026, 3, 31, 20, tzinfo=UTC)
+    world.rules += [failing("READ_PERCENTAGES", {}), failing("READ_FIGURES", {})]
+    interrupt(world)
+    assert "kept until 2026-04-01 00:00 UTC" in capsys.readouterr().out
+    world.now = datetime(2026, 4, 1, tzinfo=UTC)
+    assert world.run() == 0
+    assert world.sent("LIST_SERVERS")
+    assert the_bill(world)["status"] == "no_data"  # of March
+
+
+def test_the_month_of_the_bill(world: World) -> None:
+    world.now = datetime(2026, 1, 1, tzinfo=UTC)
+    world.rules += [failing("READ_PERCENTAGES", {}), failing("READ_FIGURES", {})]
+    december = datetime(2025, 12, 10, tzinfo=UTC)
+    bill = bill_of(world, cost(1, invoice={"month": "202512"}, usage_start_time=december))
+    assert bill["month"] == "2025-12"
+
+
 # --- Limits of the file -----------------------------------------------------------------------
 
 
@@ -2299,6 +3517,10 @@ def test_the_limits_are_those_of_the_reader() -> None:
     for ours, theirs in (
         ("MAX_PROJECTS", "MAX_PROJECTS"),
         ("MAX_BILLING_ACCOUNTS", "MAX_BILLING_ACCOUNTS"),
+        ("MAX_PRICE_ITEMS", "MAX_PRICE_ITEMS"),
+        ("MAX_LINES", "MAX_LINES"),
+        ("MAX_CREDITS", "MAX_CREDITS"),
+        ("MAX_COUNTED", "MAX_COUNTED"),
         ("MAX_ATTACHMENTS", "MAX_ATTACHMENTS"),
         ("MAX_LICENCES", "MAX_LICENCES"),
         ("MAX_SIZES", "MAX_BUCKET_SIZES"),

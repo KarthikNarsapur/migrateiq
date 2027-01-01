@@ -16,7 +16,8 @@ without a mark are our own decisions.
 
 ## What is never in the file
 
-- Project IDs and numbers, organisation and folder numbers, billing account IDs, commitment IDs, e-mail addresses.
+- Project IDs and numbers, billing account IDs, commitment IDs, e-mail addresses. Numbers of organisations and folders, except for one that the script
+  never sees and that someone used in a name: it sees only those given with `--organization` or `--folder`, and the folders below them.
 - Labels, tags, metadata, startup scripts, descriptions, IP addresses, host names, service accounts, passwords and keys.
 - The names of projects that the customer did not choose. The sign-in token. The name of the BigQuery table.
 
@@ -26,7 +27,7 @@ in this order. They are not made in regions, zones, types and keys. In the `conf
 
 | Found | Becomes |
 |---|---|
-| ID or number of any project that the script has seen, longest first, upper or lower case, also inside a word | `PROJECT` |
+| ID or number of any project that the script has seen, and number (8 digits or more) of a folder or organisation that it has seen, longest first, upper or lower case, also inside a word | `PROJECT` |
 | E-mail address, also with letters outside ASCII such as `ü` or Hindi: `[A-Za-z0-9._%+\x80-\U0010ffff-]+@[A-Za-z0-9\x80-\U0010ffff-]+(\.[A-Za-z0-9\x80-\U0010ffff-]+)+`. Everything outside ASCII counts as a letter | `EMAIL` |
 | GUID with dashes. Billing account ID (three groups of 6 hexadecimal characters, joined by `-` or by `_`, with no letter or digit beside it) | `ID` |
 
@@ -109,7 +110,8 @@ Projects with `state` `ACTIVE` in `projects.search` (Resource Manager v3 [A]) th
 | `billing_account` | The billing account |
 
 A place that Google names in `unreachables` or `unreachable` counts as "only in part". A service that is switched off in the project counts as
-read, with an empty list. The bill has its own `status` and is not in `unread`. Projects that the person may not see are missing, and nothing marks
+read, with an empty list. Cloud Monitoring is the exception: when it is switched off, `usage` and `storage_used` are in `unread`, because the resources
+exist and only their figures are missing. The bill has its own `status` and is not in `unread`. Projects that the person may not see are missing, and nothing marks
 that: the page and the report say so.
 
 ## `servers[]`: Compute Engine instances

@@ -4,7 +4,9 @@
 Run it in Google Cloud Shell:  python3 -I migrateiq_collect_gcp.py --label Production
 
 - It only reads. Every request it can send is in ALLOWED_CALLS below, with the fields that it asks
-  for, and all go to the eight addresses of Google that are named there.
+  for, and all go to the nine addresses of Google that are named there.
+- For the costs of last month it asks BigQuery one question, DETAILED_BILL below. That
+  can only read your billing export. It shows how much it reads, and at most reads 100 GiB.
 - It sends nothing to MigrateIQ or anyone else. It writes one file, migrateiq-gcp-inventory.json,
   which you can read before you upload it.
 - It never asks for metadata, startup scripts, labels, IP addresses or passwords. Project IDs and
@@ -35,6 +37,7 @@ import urllib.parse
 from array import array
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 VERSION = "1.0.0"
 OUTPUT = "migrateiq-gcp-inventory.json"
@@ -51,8 +54,9 @@ ACCOUNT_COMMAND = ["gcloud", "auth", "list", "--filter=status:ACTIVE", "--format
 #
 # Google._send refuses anything else. `fields` is what Google may answer: it leaves out the rest.
 # `fixed` are parameters that are always sent like this, and `chosen` the names of those whose value
-# the program sets. All requests can also have the token of the next page. The two POSTs only read:
-# Google offers them with the scope compute.readonly.
+# the program sets. All requests can also have the token of the next page. The two POSTs to Compute
+# Engine only read: Google offers them with the scope compute.readonly. Those to BigQuery check,
+# start and cancel the question about the bill. `body_of` makes their body, and nobody else can.
 
 Call = namedtuple("Call", "method host path fields fixed chosen")
 
@@ -64,6 +68,7 @@ ALLOYDB_HOST = "alloydb.googleapis.com"
 SPANNER_HOST = "spanner.googleapis.com"
 STORAGE_HOST = "storage.googleapis.com"
 MONITORING_HOST = "monitoring.googleapis.com"
+BIGQUERY_HOST = "bigquery.googleapis.com"
 
 COMPUTE = "/compute/v1/projects/{project}"
 # With the second, Google answers although it cannot reach some places, and names them.
@@ -141,7 +146,7 @@ LIST_DISKS = Call(
     COMPUTE + "/aggregated/disks",
     everywhere(
         "disks",
-        "name,zone,region,replicaZones,type,sizeGb,provisionedIops,provisionedThroughput,"
+        "id,name,zone,region,replicaZones,type,sizeGb,provisionedIops,provisionedThroughput,"
         "storagePool,status,users,creationTimestamp",
     ),
     COMPUTE_LIST,
@@ -172,7 +177,7 @@ LIST_COMMITMENTS = Call(
     COMPUTE + "/aggregated/commitments",
     everywhere(
         "commitments",
-        "name,region,status,category,type,plan,resources(type,amount),licenseResource/amount,"
+        "id,name,region,status,category,type,plan,resources(type,amount),licenseResource/amount,"
         "autoRenew,startTimestamp,endTimestamp",
     ),
     COMPUTE_LIST,
@@ -182,7 +187,7 @@ LIST_NODE_GROUPS = Call(
     "GET",
     COMPUTE_HOST,
     COMPUTE + "/aggregated/nodeGroups",
-    everywhere("nodeGroups", "name,zone,status,nodeTemplate,size,creationTimestamp"),
+    everywhere("nodeGroups", "id,name,zone,status,nodeTemplate,size,creationTimestamp"),
     COMPUTE_LIST,
     (),
 )
@@ -267,6 +272,53 @@ READ_FIGURES = READ_PERCENTAGES._replace(
         "aggregation.groupByFields",
     ),
 )
+BIGQUERY = "/bigquery/v2/projects/{project}"
+LIST_DATASETS = Call(
+    "GET",
+    BIGQUERY_HOST,
+    BIGQUERY + "/datasets",
+    "datasets/datasetReference/datasetId,nextPageToken,unreachable",
+    {"maxResults": "1000"},
+    (),
+)
+LIST_TABLES = Call(
+    "GET",
+    BIGQUERY_HOST,
+    BIGQUERY + "/datasets/{dataset}/tables",
+    "tables/tableReference/tableId,nextPageToken",
+    {"maxResults": "1000"},
+    (),
+)
+READ_TABLE = Call(
+    "GET",
+    BIGQUERY_HOST,
+    BIGQUERY + "/datasets/{dataset}/tables/{table}",
+    "type,location,lastModifiedTime",
+    {},
+    (),
+)
+# A test run: BigQuery says what the question would do and read, and does not run it.
+CHECK_QUESTION = Call(
+    "POST",
+    BIGQUERY_HOST,
+    BIGQUERY + "/jobs",
+    "statistics(totalBytesProcessed,"
+    "query(statementType,referencedTables(projectId,datasetId,tableId)))",
+    {},
+    (),
+)
+START_QUESTION = CHECK_QUESTION._replace(fields="jobReference/jobId")
+READ_ROWS = Call(
+    "GET",
+    BIGQUERY_HOST,
+    BIGQUERY + "/queries/{job}",
+    "jobComplete,totalRows,rows/f/v,pageToken",
+    {"maxResults": "20000", "timeoutMs": "45000"},  # it waits so long for the rows. Below TIMEOUT
+    ("location",),
+)
+CANCEL_QUESTION = Call(
+    "POST", BIGQUERY_HOST, BIGQUERY + "/jobs/{job}/cancel", "job/status/state", {}, ("location",)
+)
 ALLOWED_CALLS = (
     SEARCH_PROJECTS,
     LIST_PROJECTS,
@@ -291,6 +343,13 @@ ALLOWED_CALLS = (
     LIST_BUCKETS,
     READ_PERCENTAGES,
     READ_FIGURES,
+    LIST_DATASETS,
+    LIST_TABLES,
+    READ_TABLE,
+    CHECK_QUESTION,
+    START_QUESTION,
+    READ_ROWS,
+    CANCEL_QUESTION,
 )
 
 # How often it may ask each service, for all projects together: (requests, seconds). Below Google's
@@ -304,6 +363,7 @@ PACES = {
     SPANNER_HOST: ((1, 0.25), (240, 60)),  # Google: 5 in a second
     STORAGE_HOST: ((1, 0.1), (300, 60)),  # Google does not publish it, and the next one neither
     MONITORING_HOST: ((1, 0.1), (300, 60)),
+    BIGQUERY_HOST: ((1, 0.05), (900, 60)),  # Google: 100 in a second
 }
 
 TIMEOUT = 60  # seconds without any data
@@ -323,6 +383,13 @@ THREADS = 8  # for many small requests of the same kind
 MAX_FAILURES = 20  # after so many failures of the same kind, none of that kind is used
 MAX_LOOKED_AT = 5_000  # projects whose billing is looked up
 MAX_FOLDERS = 2_000
+MAX_SEARCHED = 1_000  # projects, and as many datasets, in which it looks for the billing export
+MAX_RUNS_IN = 20  # projects that it tries, to find one in which this person can ask BigQuery
+GIB = 1024**3
+MAX_BYTES_BILLED = 100 * GIB  # BigQuery refuses a question that would read more
+FREE_BYTES = 1024 * GIB  # that Google does not charge for in a month
+MAX_QUESTION_SECONDS = 600
+MAX_BILL_ROWS = 500_000
 
 # What the file can hold (docs/gcp-inventory-format.md).
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -330,6 +397,10 @@ MAX_CONTAINERS = 600_000  # objects and lists
 MAX_COMMAS = 1_200_000
 MAX_PROJECTS = 500
 MAX_BILLING_ACCOUNTS = 100
+MAX_PRICE_ITEMS = 10_000
+MAX_LINES = 60_000
+MAX_CREDITS = 20
+MAX_COUNTED = 10_000
 LIMITS = {
     "servers": 5_000,
     "disks": 20_000,
@@ -387,13 +458,140 @@ def status_of(error):
     return error.status if isinstance(error, Problem) else 0
 
 
+# --- The question about the bill ---------------------------------------------------------------
+#
+# The whole text. TABLE_NAME is the only thing that is replaced, by a name of the form EXPORT_TABLE.
+# The month and the IDs of the chosen projects are parameters, which BigQuery never reads as a part
+# of the question. Google cuts its months by the time of Los Angeles.
+#
+# Each amount becomes an exact decimal before it is added. The answer has one row for each sum, one
+# for each type of credit in it, and one for all of the chosen projects together, with is_total = 1.
+# Of other projects, it only has whether there are any.
+
+DETAILED_BILL = """
+WITH bill AS (
+  SELECT
+    IFNULL(project.id, '') AS project,
+    (IFNULL(project.id, '') = '' OR project.id IN UNNEST(@projects)) AS chosen,
+    CASE
+      WHEN LOWER(cost_type) = 'tax' THEN 'tax'
+      WHEN LOWER(cost_type) = 'rounding_error' THEN 'rounding'
+      WHEN LOWER(cost_type) = 'adjustment' THEN 'adjustment'
+      WHEN IFNULL(LOWER(cost_type), '') != 'regular' THEN 'other'
+      WHEN usage_start_time < TIMESTAMP(
+        PARSE_DATE('%Y%m%d', CONCAT(@month, '01')), 'America/Los_Angeles') THEN 'earlier_month'
+      WHEN LOWER(sku.description) LIKE 'commitment%' THEN 'commitment_fee'
+      ELSE 'usage'
+    END AS kind,
+    IFNULL(resource.global_name, '') AS global_name,
+    IFNULL(resource.name, '') AS name,
+    IFNULL(location.zone, '') AS zone,
+    IFNULL(IFNULL(NULLIF(location.region, ''), location.location), '') AS region,
+    IFNULL(service.id, '') AS service_id,
+    IFNULL(service.description, '') AS service,
+    IFNULL(sku.id, '') AS sku_id,
+    IFNULL(sku.description, '') AS sku,
+    IF(
+      usage_start_time >= TIMESTAMP(
+        PARSE_DATE('%Y%m%d', CONCAT(@month, '01')), 'America/Los_Angeles')
+      AND usage_start_time < TIMESTAMP(
+        DATE_ADD(PARSE_DATE('%Y%m%d', CONCAT(@month, '01')), INTERVAL 1 MONTH),
+        'America/Los_Angeles'),
+      usage_start_time,
+      NULL
+    ) AS used_at,
+    currency,
+    IF(currency = 'USD', 1, currency_conversion_rate) AS rate,
+    ARRAY_CONCAT(
+      [STRUCT('' AS type, IFNULL(cost, 0) AS amount)],
+      ARRAY(
+        SELECT AS STRUCT
+          IFNULL(NULLIF(credit.type, ''), 'UNKNOWN') AS type,
+          IFNULL(credit.amount, 0) AS amount
+        FROM UNNEST(credits) AS credit
+      )
+    ) AS parts
+  FROM TABLE_NAME
+  WHERE invoice.month = @month
+),
+amounts AS (
+  SELECT
+    bill.project,
+    bill.chosen,
+    IF(bill.kind IN ('tax', 'rounding', 'other'), '', bill.global_name) AS global_name,
+    IF(bill.kind IN ('tax', 'rounding', 'other') OR bill.global_name != '', '', bill.name)
+      AS name,
+    IF(bill.kind IN ('tax', 'rounding', 'other') OR bill.global_name != '', '', bill.zone)
+      AS zone,
+    bill.region,
+    bill.service_id,
+    bill.sku_id,
+    bill.kind,
+    part.type AS credit,
+    bill.service,
+    bill.sku,
+    CAST(part.amount AS NUMERIC) AS amount,
+    CAST(IF(bill.rate > 0, part.amount / bill.rate, 0) AS NUMERIC) AS usd,
+    (part.amount != 0 AND NOT IFNULL(bill.rate > 0, FALSE)) AS unrated,
+    bill.currency,
+    bill.used_at
+  FROM bill, UNNEST(bill.parts) AS part
+)
+SELECT
+  GROUPING(kind) AS is_total,
+  project,
+  global_name,
+  name,
+  zone,
+  region,
+  service_id,
+  sku_id,
+  kind,
+  credit,
+  MIN(service) AS service,
+  MIN(sku) AS sku,
+  SUM(IF(chosen, amount, 0)) AS amount,
+  SUM(IF(chosen, usd, 0)) AS usd,
+  LOGICAL_OR(chosen AND unrated) AS unrated,
+  MIN(IF(chosen, currency, NULL)) AS first_currency,
+  MAX(IF(chosen, currency, NULL)) AS last_currency,
+  LOGICAL_OR(NOT chosen) AS other_projects,
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MIN(used_at), 'UTC') AS first_usage,
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MAX(used_at), 'UTC') AS last_usage
+FROM amounts
+GROUP BY GROUPING SETS (
+  (chosen, project, global_name, name, zone, region, service_id, sku_id, kind, credit),
+  ()
+)
+HAVING chosen OR GROUPING(kind) = 1
+"""
+# The standard export has the same columns, but not the resource.
+STANDARD_BILL = DETAILED_BILL.replace("resource.global_name", "NULL").replace(
+    "resource.name", "NULL"
+)
+Row = namedtuple(
+    "Row",
+    "is_total project global_name name zone region service_id sku_id kind credit service sku "
+    "amount usd unrated first_currency last_currency other_projects first_usage last_usage",
+)
+Table = namedtuple("Table", "project dataset name")
+# `projects` are the IDs that it is about, `runs_in` the one that Google counts it for, and `job`
+# its name there, or None for a test run.
+Question = namedtuple("Question", "table month projects runs_in location job")
+
 # --- Google access ----------------------------------------------------------------------------
 
 PROJECT_ID = r"(?:[a-z0-9.-]{1,100}:)?[a-z][a-z0-9-]{3,61}[a-z0-9]"  # old ones have a domain
+EXPORT_TABLE = (
+    "gcp_billing_export_(?:resource_)?v1_[0-9A-F]{6}(?P<sign>[-_])[0-9A-F]{6}(?P=sign)[0-9A-F]{6}"
+)
 PLACES = {
     "{project}": PROJECT_ID.replace(":)", "%3A)"),
     "{place}": "[a-z0-9-]{1,63}",
     "{name}": "[a-z0-9-]{1,64}",
+    "{dataset}": "[A-Za-z0-9_]{1,1024}",
+    "{table}": EXPORT_TABLE,
+    "{job}": "migrateiq_[0-9a-f]{32}",
 }
 
 
@@ -418,6 +616,69 @@ def is_allowed(call, target):
         and always.items() <= sent.items()
         and sent.keys() - always.keys() <= {*call.chosen, "pageToken"}
     )
+
+
+def is_detailed(table):
+    return table.name.startswith("gcp_billing_export_resource_")
+
+
+def parameter(name, kind, value):
+    return {"name": name, "parameterType": kind, "parameterValue": value}
+
+
+def body_of(call, target, question):
+    """The body of a request, or None. Only a question about the bill has one.
+
+    It is made here, right before it is sent, so nothing else can change what is asked.
+    """
+    if question is None:
+        if call not in (CHECK_QUESTION, START_QUESTION):
+            return None
+        raise Stop("Stopped: the collector tried a request without its question.")
+    table, runs_in = question.table, urllib.parse.quote(question.runs_in, safe="")
+    usable = (
+        call == (START_QUESTION if question.job else CHECK_QUESTION)
+        and target.partition("?")[0] == call.path.format(project=runs_in)
+        and all(
+            re.fullmatch(pattern, value)
+            for pattern, value in (
+                (PROJECT_ID, table.project),
+                (PLACES["{dataset}"], table.dataset),
+                (EXPORT_TABLE, table.name),
+                ("20[0-9]{2}(0[1-9]|1[0-2])", question.month),
+                ("[A-Za-z0-9-]{1,40}", question.location),
+                (PLACES["{job}"], question.job or "migrateiq_" + 32 * "0"),
+                *((PROJECT_ID, one) for one in question.projects),
+            )
+        )
+    )
+    if not usable:
+        raise Stop("Stopped: the collector tried a question that is not its own.")
+    text = DETAILED_BILL if is_detailed(table) else STANDARD_BILL
+    job = {"jobId": question.job} if question.job else {}
+    strings = {"type": "ARRAY", "arrayType": {"type": "STRING"}}
+    projects = {"arrayValues": [{"value": one} for one in question.projects]}
+    return json.dumps(
+        {
+            "jobReference": {"projectId": question.runs_in, "location": question.location, **job},
+            "configuration": {
+                "dryRun": not question.job,
+                "jobTimeoutMs": str(MAX_QUESTION_SECONDS * 1000),
+                "query": {
+                    "query": text.replace("TABLE_NAME", f"`{'.'.join(table)}`"),
+                    "useLegacySql": False,
+                    # For an answer that it still has, Google does not say which tables were read.
+                    "useQueryCache": False,
+                    "maximumBytesBilled": str(MAX_BYTES_BILLED),
+                    "parameterMode": "NAMED",
+                    "queryParameters": [
+                        parameter("month", {"type": "STRING"}, {"value": question.month}),
+                        parameter("projects", strings, projects),
+                    ],
+                },
+            },
+        }
+    ).encode()
 
 
 def parse_answer(content):
@@ -583,19 +844,21 @@ class Google:
             if not pace.held():  # or else another thread was told to wait in the meantime
                 return
 
-    def _exchange(self, call, target, token):
+    def _exchange(self, call, target, token, body=None):
         """One request and its answer. http.client never follows a redirect."""
         headers = {
             "Accept": "application/json",
             "Authorization": f"Bearer {token}",
             "User-Agent": "migrateiq-gcp-collector",
         }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
         # The scanner warns that Python before 3.4.3 does not check certificates by itself. Here
         # `_tls` always does, and a test makes sure of it.
         # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected
         connection = http.client.HTTPSConnection(call.host, timeout=TIMEOUT, context=self._tls)
         try:
-            connection.request(call.method, target, headers=headers)
+            connection.request(call.method, target, body=body, headers=headers)
             answer = connection.getresponse()
             content = bytearray()
             # In pieces, because Python 3.9 takes the memory for the whole limit at once.
@@ -608,10 +871,11 @@ class Google:
         finally:
             connection.close()
 
-    def _send(self, call, target):
+    def _send(self, call, target, question, most):
         """Sends a request, again if Google is busy. Every request goes through here."""
         if not is_allowed(call, target):
             raise Stop("Stopped: the collector tried a request that is not on its list.")
+        body = body_of(call, target, question)
         pace = self._paces[call.host]
         tries, waited, refused = 0, 0, None
         while True:
@@ -620,7 +884,7 @@ class Google:
             token = self._current_token(refused)
             self._wait_for_turn(pace)
             try:
-                status, headers, content = self._exchange(call, target, token)
+                status, headers, content = self._exchange(call, target, token, body)
             except (OSError, http.client.HTTPException):
                 status, headers, content = 0, {}, b""
             if len(content) > MAX_ANSWER_BYTES:
@@ -647,22 +911,25 @@ class Google:
             # request gives up, or else the next one would be sent at once.
             if too_often or asked_wait(headers):
                 pace.hold(wait, problem)
-            if tries == MAX_TRIES or waited > MAX_WAIT:
+            if tries >= most or waited > MAX_WAIT:
                 raise problem
             if wait >= 30:
                 say(f"  Google is busy. Waiting {wait} seconds.")
             self.wait(wait)
 
-    def pages(self, call, places=None, query=None):
-        """The answer, and the next ones as long as Google gives a token for them."""
+    def pages(self, call, places=None, query=None, question=None, most=MAX_TRIES):
+        """The answer, and the next ones as long as Google gives a token for them.
+
+        `question` is for BigQuery, and `most` how often it tries if Google is busy.
+        """
         quoted = {name: urllib.parse.quote(one, safe="") for name, one in (places or {}).items()}
         path = call.path.format(**quoted)
         query = {**(query or {}), **call.fixed, "fields": call.fields, "prettyPrint": "false"}
         seen = set()
         while True:
-            answer = self._send(call, f"{path}?{urllib.parse.urlencode(query)}")
+            answer = self._send(call, f"{path}?{urllib.parse.urlencode(query)}", question, most)
             yield answer
-            token = answer.get("nextPageToken")
+            token = answer.get("nextPageToken") or answer.get("pageToken")
             if not token:
                 return
             if not isinstance(token, str) or len(token) > MAX_PAGE_TOKEN:
@@ -672,9 +939,9 @@ class Google:
             seen.add(token)
             query["pageToken"] = token
 
-    def call(self, call, places=None):
+    def call(self, call, places=None, *more, **options):
         """One answer, for requests whose answers have no pages."""
-        return next(self.pages(call, places))
+        return next(self.pages(call, places, *more, **options))
 
 
 def in_threads(google, items, work, count):
@@ -1133,29 +1400,36 @@ class Reader:
         self.failed = set()  # steps with a gap
         self._count = count
         self._off = set()  # services that are switched off in this project
+        self._said = set()
 
     def note(self, what, why):
         """Marks a part as not read and tells the customer. The run continues."""
         self.unread.add(what)
-        name = f"{self.project.key} {self.project.name}"
-        say(f"  {name}: Could not read all of {what.replace('_', ' ')} ({why})")
+        text = f"Could not read all of {what.replace('_', ' ')} ({why})"
+        if text not in self._said:
+            self._said.add(text)
+            say(f"  {self.project.key} {self.project.name}: {text}")
 
     def part(self, step, unread_as, host, read, *args):
         """Reads one part. If that fails, it is empty and noted."""
         rows, gap = [], None
         if step in self.saved.steps:
             rows = self.saved.steps[step]
-        elif host not in self._off:
+        elif host not in self._off or host == MONITORING_HOST:
             try:
-                rows, gap = read(self.google, *args)
+                if host not in self._off:
+                    rows, gap = read(self.google, *args)
             except Stop:
                 raise
             except Exception as error:
                 here = (self.project.id, self.project.number)
                 if isinstance(error, Problem) and error.off_in and error.off_in in here:
-                    self._off.add(host)  # so there is nothing of this service
+                    self._off.add(host)
                 else:
                     gap = reason(error)
+            # When another service is off, it has nothing. Here, only the figures are missing.
+            if host == MONITORING_HOST and host in self._off:
+                gap = "Cloud Monitoring is switched off in this project"
             if gap:
                 self.failed.add(step)
                 self.note(unread_as, gap)
@@ -1231,19 +1505,19 @@ def read_machine_type(google, project, wanted):
     row = google.call(READ_MACHINE_TYPE, {"project": project, "place": zone, "name": name})
     required(whole(row.get("guestCpus"), 1, MAX_VCPUS))
     required(gib(row.get("memoryMb")))
-    return row
+    return row, None
 
 
 def read_memory_of_type(google, project, name):
-    """{region: MB}. AlloyDB names a type, and not how much memory it has."""
+    """({region: MB}, gap). AlloyDB names a type, and not how much memory it has."""
     query = {"filter": f'name = "{name}"'}
-    rows, _ = read_everywhere(google, FIND_MACHINE_TYPE, project, "machineTypes", query)
+    rows, gap = read_everywhere(google, FIND_MACHINE_TYPE, project, "machineTypes", query)
     found = {}
     for row in sorted(rows, key=lambda one: one["zone"], reverse=True):
         found[region_of(location(row["zone"]))] = row["memoryMb"]
     if not found:
         raise Problem("no such type", NOT_FOUND)
-    return found
+    return found, gap
 
 
 def read_sizes(google, saved, readers):
@@ -1262,7 +1536,7 @@ def read_sizes(google, saved, readers):
             with contextlib.suppress(AttributeError, ValueError):
                 one = code(about(row.get("machineConfig")).get("machineType"))
                 wanted.setdefault((read_memory_of_type, one), {})[reader.project.id] = True
-    failures = []
+    failures, partial = [], {}  # a type with a gap is used, but read again by the next run
 
     def step_of(one):
         return " ".join([one[1]] if isinstance(one[1], str) else one[1])
@@ -1274,7 +1548,8 @@ def read_sizes(google, saved, readers):
         problem = None
         for project in list(wanted[one])[:3]:
             try:
-                saved.steps[step] = one[0](google, project, one[1])
+                found, gap = one[0](google, project, one[1])
+                (partial if gap else saved.steps)[step] = found
                 return
             except Stop:
                 raise
@@ -1290,7 +1565,7 @@ def read_sizes(google, saved, readers):
     if failures:
         say(f"  Could not read all machine types ({reason(failures[0])})")
     # Which ones were tried depends on chance, and the file must not.
-    steps = {} if len(failures) >= MAX_FAILURES else saved.steps
+    steps = {} if len(failures) >= MAX_FAILURES else {**partial, **saved.steps}
     found = {read_machine_type: {}, read_memory_of_type: {}}
     for one in wanted:
         if step_of(one) in steps:
@@ -1848,9 +2123,8 @@ class Builder:
         ]
 
 
-def build(readers, names, server_types, alloydb_types):
+def build(readers, names, ids, server_types, alloydb_types):
     """The lists of the file, in the order of the projects."""
-    ids = Ids(names)
     result = {name: [] for name in LIMITS}
     for reader in readers:
         builder = Builder(reader, names, ids, server_types, alloydb_types)
@@ -1863,24 +2137,532 @@ def build(readers, names, server_types, alloydb_types):
 # --- The bill ---------------------------------------------------------------------------------
 
 
-def read_bills(accounts):
-    """(billing_accounts, price_items) of the file, for the billing accounts [(key, ID)].
+BILL_HELP = """
+For the cost of each server, MigrateIQ needs Google's detailed billing export:
+1. Someone with the role Billing Account Costs Manager or Billing Account Administrator, and the
+   role BigQuery User on the project for it, opens Billing > Billing export > BigQuery export
+   and switches on the detailed usage cost.
+2. Choose a dataset in the multi-region EU or US. Only then Google also fills in the month before,
+   within up to five days. In a single region, the export starts on the day of switching it on.
+3. Run the collector again when the last month is there.
+If the export exists in a project that you cannot see, ask for the role BigQuery Data Viewer on
+that one table, and add  --billing-table PROJECT.DATASET.TABLE"""
+DENIED_HELP = """
+Google did not let the collector read the billing export. You need two roles:
+- BigQuery Data Viewer on the table of the export, or on its dataset,
+- BigQuery Job User on the project of the table, or on one of the first projects of the list above.
+Then run the same command again."""
+# From harmless to serious. If no table gives the bill, the most serious status counts.
+FAILED = ("no_export", "no_data", "not_asked", "denied", "error")
 
-    This version does not read the bill, so each account has the status `not_asked`. The next
-    version reads it here, from the export to BigQuery.
+
+def export_table(text):
+    """The Table of a name such as project.dataset.gcp_billing_export_resource_v1_… or None."""
+    found = re.fullmatch(rf"({PROJECT_ID})[.:]([A-Za-z0-9_]+)\.({EXPORT_TABLE})", text)
+    return Table(*found.group(1, 2, 3)) if found else None
+
+
+def account_of(table):
+    """The ID of the billing account, which the name of the table ends with."""
+    return table.name.partition("_v1_")[2].replace("_", "-")
+
+
+def find_exports(google, projects, wanted):
+    """{ID of a billing account: tables with its export}, for the accounts in `wanted`."""
+    found, unread, seen = {}, [], []
+
+    def read(call, name, project, **where):
+        try:
+            rows, gap = read_list(google, call, name, {"project": project, **where})
+        except Problem as error:
+            rows, gap = [], None if error.off_in is not None else reason(error)
+        if gap:
+            unread.append(project)
+        return rows
+
+    def look(project):
+        for row in read(LIST_DATASETS, "datasets", project):
+            dataset = about(row.get("datasetReference")).get("datasetId")
+            if len(seen) >= MAX_SEARCHED or not isinstance(dataset, str):
+                unread.append(project)
+                return
+            seen.append(dataset)
+            for one in read(LIST_TABLES, "tables", project, dataset=dataset):
+                name = about(one.get("tableReference")).get("tableId")
+                if isinstance(name, str) and re.fullmatch(EXPORT_TABLE, name):
+                    table = Table(project, dataset, name)
+                    found.setdefault(account_of(table), []).append(table)
+
+    in_threads(google, projects[:MAX_SEARCHED], look, THREADS)
+    left = len(set(unread)) + len(projects[MAX_SEARCHED:])
+    if left and not wanted <= found.keys():
+        say(f"  Could not look for the billing export in all of {left} projects")
+    return {account: tables for account, tables in found.items() if account in wanted}
+
+
+class BillReader:
+    """Asks BigQuery for the bill of the last full month, one billing account after the other."""
+
+    def __init__(self, google, projects, month, ask):
+        """`projects` are the IDs of the chosen ones, `month` has the form YYYYMM."""
+        self._google = google
+        self._projects = projects
+        self._month = month
+        self._ask = ask  # whether the customer can be asked
+        self._bytes = 0  # that this run reads in BigQuery
+        self._runs_in = []  # the project that worked for the bill before
+
+    def read(self, key, tables):
+        """(status, rows) of one billing account."""
+        usable, failed = [], "no_export"
+        for table in tables:
+            try:
+                usable.append(self._look(table))
+            except Problem as error:
+                failed = self._failure(key, error, {404: "no_export"})
+        # Google keeps the tables of an earlier setting. The one with the newest data is in use.
+        usable.sort(key=lambda one: (-one[0], one[1]))
+        for detailed in (True, False):
+            for _, table, place in usable:
+                if is_detailed(table) is not detailed:
+                    continue
+                try:
+                    status, rows = self._question(key, table, place)
+                except Problem as error:
+                    status, rows = self._failure(key, error, {}), []
+                if rows:
+                    return status, rows
+                failed = max(failed, status, key=FAILED.index)
+            # The standard export takes its place only if there is no detailed one for the month.
+            if failed in ("not_asked", "denied", "error"):
+                break
+        return failed, []
+
+    @staticmethod
+    def _failure(key, error, more):
+        say(f"  {key}: Could not read the bill ({reason(error)})")
+        return {403: "denied", **more}.get(error.status, "error")
+
+    def _look(self, table):
+        """(time of the last change, table, location of its dataset)"""
+        where = {"project": table.project, "dataset": table.dataset, "table": table.name}
+        found = self._google.call(READ_TABLE, where)
+        place = found.get("location")
+        if found.get("type") != "TABLE" or not re.fullmatch("[A-Za-z0-9-]{1,40}", str(place or "")):
+            raise Problem("this is not a table of the export")
+        return whole(found.get("lastModifiedTime"), 0, 10**18) or 0, table, place
+
+    def _question(self, key, table, place):
+        """(status, rows) from one table."""
+        question, size = self._check(table, place)
+        self._bytes += size
+        say(f"  {key}: the question reads {max(size / GIB, 0.01):,.2f} GiB, in the project")
+        say(f"  {question.runs_in}, which has it in its query history")
+        if size > MAX_BYTES_BILLED:
+            say(f"  {key}: that is more than the limit of 100 GiB, so the bill is not read")
+            return "not_asked", []
+        if self._bytes > FREE_BYTES and not self._agreed():
+            say(f"  {key}: the bill is not read")
+            return "not_asked", []
+        rows = self._run(question._replace(job=f"migrateiq_{os.urandom(16).hex()}"))
+        if all(one.is_total == "1" for one in rows):
+            return "no_data", []
+        return "available" if is_detailed(table) else "standard_only", rows
+
+    def _agreed(self):
+        say("Together, that is more than the 1 TiB a month that Google does not charge for.")
+        say("Above it, Google's price is 6.25 USD for 1 TiB (US, December 2026).")
+        return self._ask and yes("Read this bill too? [y/N] ")
+
+    def _check(self, table, place):
+        """(question, bytes that it reads), from a test run, which is free.
+
+        It runs in the project of the table, or in the first other one in which this person may ask.
+        """
+        tried = list(dict.fromkeys([*self._runs_in, table.project, *self._projects]))
+        refused = None
+        for project in tried[:MAX_RUNS_IN]:
+            question = Question(table, self._month, sorted(self._projects), project, place, None)
+            try:
+                answer = self._google.call(CHECK_QUESTION, {"project": project}, question=question)
+            except Problem as error:
+                if error.status != 403:
+                    raise
+                refused = refused or error
+                continue
+            facts = about(answer.get("statistics"))
+            query = about(facts.get("query"))
+            only = [{"projectId": table.project, "datasetId": table.dataset, "tableId": table.name}]
+            size = whole(facts.get("totalBytesProcessed"), 0, 10**18)
+            if query.get("statementType") != "SELECT" or query.get("referencedTables") != only:
+                raise Problem("the question would do something else than read this table")
+            if size is None:
+                raise Problem("Google does not say how much the question reads")
+            self._runs_in = [project]
+            return question, size
+        raise refused
+
+    def _run(self, question):
+        job = {"project": question.runs_in, "job": question.job}
+        where = {"location": question.location}
+        try:
+            try:
+                self._google.call(START_QUESTION, {"project": question.runs_in}, question=question)
+            except Problem as error:
+                if error.status != 409:  # it is there: only the answer to the first try was lost
+                    raise
+            return self._rows(job, where)
+        except BaseException:  # Ctrl+C too. Google would go on without us
+            with contextlib.suppress(Exception):
+                self._google.call(CANCEL_QUESTION, job, where, most=1)
+            raise
+
+    def _rows(self, job, where):
+        until = time.monotonic() + MAX_QUESTION_SECONDS
+        while True:
+            rows, total, same = [], None, {}
+            for page in self._google.pages(READ_ROWS, job, where):
+                if page.get("jobComplete") is not True:
+                    break
+                total = whole(page.get("totalRows"), 0, 10**18)
+                for row in listed(page.get("rows")):
+                    # Each different text once, because most are in many rows.
+                    values = [about(one).get("v") for one in listed(about(row).get("f"))]
+                    if len(values) != len(Row._fields) or {type(one) for one in values} - {
+                        str,
+                        type(None),
+                    }:
+                        raise Problem("Google's answer has another form than expected")
+                    rows.append(Row(*(same.setdefault(one, one) for one in values)))
+                if len(rows) > MAX_BILL_ROWS:
+                    raise Problem(f"the bill has more than {MAX_BILL_ROWS} rows")
+            else:
+                if len(rows) != total:
+                    raise Problem("rows of the bill are missing")
+                return rows
+            if time.monotonic() > until:
+                raise Problem("BigQuery took too long")
+            self._google.wait(1)
+
+
+def read_bills(google, cache, projects, others, accounts, tables, month, ask):
+    """{key of a billing account: (status, rows)}. `accounts` is {ID: key}.
+
+    `tables` are those that the customer named, {ID of the account: Table}, and `others` the IDs of
+    the projects that this person can see, but that are not read.
     """
-    empty = {
-        "month": None,
-        "currency": None,
-        "first_usage": None,
-        "last_usage": None,
-        "other_projects": None,
-        "total": None,
-        "total_usd": None,
-        "lines": [],
-        "counted": [],
+    chosen = [one.id for one in projects]
+    bills, waiting = {}, []
+    for account, key in accounts.items():
+        named = tables.get(account)
+        saved = cache.open(" ".join(["bill", account, month, *(named or ()), *chosen]))
+        found = saved.steps.get("bill")
+        if found:
+            say(f"{key}: the bill was read by an earlier run")
+            bills[key] = found[0], [Row(*one) for one in found[1]]
+        else:
+            waiting.append((account, key, saved))
+    exports = {account: [table] for account, table in tables.items()}
+    for where in (chosen, others):
+        detailed = {one for one, found in exports.items() if any(map(is_detailed, found))}
+        wanted = {one for one, _, _ in waiting} - detailed - tables.keys()
+        if wanted and where:
+            say(f"Looking for the billing export in {len(where)} projects")
+            for account, found in find_exports(google, where, wanted).items():
+                exports[account] = exports.get(account, []) + found
+    reader = BillReader(google, chosen, month, ask)
+    for account, key, saved in waiting:
+        users = [one.key for one in projects if one.account == account]
+        more = " and more" if len(users) > 10 else ""
+        say(f"{key}: reading the bill of {month[:4]}-{month[4:]} ({', '.join(users[:10])}{more})")
+        bills[key] = reader.read(key, sorted(exports.get(account, [])))
+        if bills[key][1]:
+            saved.keep("bill", bills[key])
+    return bills
+
+
+# --- The bill in the file ---------------------------------------------------------------------
+
+PRICE_ITEM = "[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}"
+WITH_RESOURCE = ("usage", "earlier_month", "adjustment")  # and fees, but only of commitments
+KINDS = (*WITH_RESOURCE, "commitment_fee", "tax", "rounding", "other")
+# The names of resources that Google documents for its APIs. That the bill has the same is not
+# documented, so the customer sees how many of them were found.
+GLOBAL_NAME = (
+    r"//(compute|cloudsql|alloydb|spanner|storage)\.googleapis\.com/(?:projects/([^/]+)/)?(.+)"
+)
+COMPUTE_NAMES = {
+    "servers": "instances",
+    "disks": "disks",
+    "node_groups": "nodeGroups",
+    "commitments": "commitments",
+}
+
+
+class Resources:
+    """Finds the resource in the file that a row of the bill is about."""
+
+    def __init__(self, readers, names, ids, lists):
+        self._projects = {}  # ID or number: key
+        self._found = {}  # (key of the project, service and rest of the name): (list, ID)
+        self._named = {}  # (key of the project, zone or region, name): {(list, ID)}
+        in_file = {(name, one["id"]) for name, entries in lists.items() for one in entries}
+        for reader in readers:
+            key = reader.project.key
+            self._projects.update({reader.project.id: key, reader.project.number: key})
+            config_of = Builder(reader, names, ids, {}, {}).spanner_config
+            for name in lists:
+                for row in reader.found.get(name) or []:
+                    with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
+                        start, place, title, paths = self._paths(name, key, row, ids, config_of)
+                        one = name, ids.get(name, start, place, title)
+                        if one in in_file:
+                            self._found.update({(key, path): one for path in paths})
+                            if paths[0].startswith("compute"):
+                                self._named.setdefault((key, place, title), set()).add(one)
+
+    @staticmethod
+    def _paths(name, key, row, ids, config_of):
+        """(start of the ID, place, name, names that the bill can have for it)"""
+        title = last_part(row["name"])
+        if name in COMPUTE_NAMES:
+            place = location(row.get("zone") or row["region"])
+            scope = "zones" if row.get("zone") else "regions"
+            path = f"compute/{scope}/{place}/{COMPUTE_NAMES[name]}"
+            return key, place, title, [f"{path}/{one}" for one in (title, row.get("id")) if one]
+        if name.startswith("alloydb"):
+            region, cluster, instance = alloydb_path(row)
+            path = f"alloydb/locations/{region}/clusters/{cluster}"
+            if name == "alloydb_clusters":
+                return key, region, cluster, [path]
+            start = ids.get("alloydb_clusters", key, region, cluster)
+            return start, "", instance, [f"{path}/instances/{instance}"]
+        if name == "sql_instances":
+            return key, location(row["region"]), title, [f"cloudsql/instances/{title}"]
+        if name == "spanner_instances":
+            return key, config_of(row), title, [f"spanner/instances/{title}"]
+        return key, location(row["location"]), title, [f"storage/{title}"]
+
+    def find(self, project, row):
+        """(list, ID) or (None, None). `project` is the key of the project that pays."""
+        one = None
+        full = re.fullmatch(GLOBAL_NAME, row.global_name)
+        if full and (full[1] == "storage" or self._projects.get(full[2]) == project):
+            one = self._found.get((project, f"{full[1]}/{full[3]}"))
+        elif row.name and not row.global_name:
+            # A disk often has the name of its server. Then nobody can tell which one it is.
+            same = self._named.get((project, row.zone or row.region, row.name), ())
+            one = next(iter(same)) if len(same) == 1 else None
+        fits = one and (
+            row.kind in WITH_RESOURCE or (row.kind == "commitment_fee" and one[0] == "commitments")
+        )
+        return one if fits else (None, None)
+
+
+def first_of(*texts):
+    return min((one for one in texts if one), default="")
+
+
+def is_price_item(row):
+    return all(re.fullmatch(PRICE_ITEM, one) for one in (row.sku_id, row.service_id))
+
+
+def price_items(bills, names):
+    """{ID of a service: its name} and {ID: price item}, for all rows.
+
+    If one has several names, the first in the order of the alphabet counts.
+    """
+    services, items = {}, {}
+    for row in (row for _, rows in bills.values() for row in rows if row.is_total != "1"):
+        services[row.service_id] = first_of(services.get(row.service_id), row.service)
+        if is_price_item(row):
+            service, name = items.get(row.sku_id, (None, None))
+            items[row.sku_id] = first_of(service, row.service_id), first_of(name, row.sku)
+    services = {one: names.text(text) or "unassigned" for one, text in services.items()}
+    return services, {
+        one: {
+            "id": one,
+            "service_id": service,
+            "service": services[service],
+            "name": names.text(name) or "unassigned",
+        }
+        for one, (service, name) in items.items()
     }
-    return [{"key": key, "status": "not_asked", **empty} for key, _ in accounts], []
+
+
+def exact(value):
+    """Google's text for an exact decimal, as a Decimal."""
+    return Decimal(matching(r"-?[0-9]{1,29}(\.[0-9]{1,9})?([eE][+-]?[0-9]{1,2})?", value))
+
+
+def money(value):
+    """As a plain text, without an exponent."""
+    if abs(value) >= 10**12:
+        raise ValueError("the amount is too large")
+    text = f"{value:f}"
+    text = text.rstrip("0").rstrip(".") if "." in text else text
+    return "0" if text in ("", "-0") else text
+
+
+LineKey = namedtuple("LineKey", "project list id price_item region kind")
+
+
+class Sum:
+    """A line of the file while it grows: cost and credits, in both currencies."""
+
+    def __init__(self):
+        self.parts = {}  # type of credit, or "" for the cost: [amount, usd]
+
+    def add(self, credit, amount, usd):
+        old = self.parts.get(credit, (Decimal(0), Decimal(0)))
+        self.parts[credit] = old[0] + amount, old[1] + usd
+
+    def entry(self, with_usd):
+        def both(part):
+            return {"amount": money(part[0]), "usd": money(part[1]) if with_usd else None}
+
+        credits = [
+            {"type": credit, **both(part)}
+            for credit, part in sorted(self.parts.items())
+            if credit and (part[0] or (with_usd and part[1]))
+        ]
+        if len(credits) > MAX_CREDITS:
+            raise ValueError("too many types of credit")
+        return {**both(self.parts.get("", (Decimal(0), Decimal(0)))), "credits": credits}
+
+
+EMPTY_BILL = {
+    "month": None,
+    "currency": None,
+    "first_usage": None,
+    "last_usage": None,
+    "other_projects": None,
+    "total": None,
+    "total_usd": None,
+    "lines": [],
+    "counted": [],
+}
+
+
+def bill_entry(rows, month, projects, resources, services, items):
+    """The fields of a billing account in the file, and what the screen says about it.
+
+    `projects` is {ID: key}. A value that is not usable ends in a ValueError.
+    """
+    (total,) = [one for one in rows if one.is_total == "1"]
+    if total.first_currency != total.last_currency:
+        raise ValueError("more than one currency")
+    with_usd = total.unrated == "false"
+    lines, counted, seen, found = {}, {}, set(), set()
+    for row in rows:
+        if row.is_total == "1":
+            continue
+        project = projects[row.project] if row.project else None
+        name, one = resources.find(project, row)
+        full_name = row.global_name or row.name
+        if row.kind == "usage" and full_name:
+            seen.add((project, full_name))
+            if one:
+                found.add((project, full_name))
+            elif row.global_name:
+                counted.setdefault((project, services[row.service_id]), set()).add(full_name)
+        region = None
+        with contextlib.suppress(ValueError):
+            region = matching("[a-z0-9-]{1,32}", row.region.lower())
+        item = row.sku_id if is_price_item(row) else None
+        key = LineKey(project, name, one, item, region, matching("|".join(KINDS), row.kind))
+        credit = row.credit
+        if credit and not re.fullmatch("[A-Z][A-Z0-9_]{0,63}", credit):
+            credit = "UNKNOWN"
+        lines.setdefault(key, Sum()).add(credit, exact(row.amount), exact(row.usd))
+
+    entries = []
+    for key in sorted(lines, key=lambda one: [part or "" for part in one]):
+        entry = lines[key].entry(with_usd)
+        if key.id or entry["credits"] or entry["amount"] != "0" or entry["usd"] not in (None, "0"):
+            entries.append({**key._asdict(), **entry})
+    for what, place, limit in (("", 0, "amount"), (" in USD", 1, "usd")):
+        if place and not with_usd:
+            continue
+        added = sum(
+            (Decimal(one[limit]) for line in entries for one in (line, *line["credits"])),
+            Decimal(0),
+        )
+        if added != exact((total.amount, total.usd)[place]):
+            raise ValueError(f"the lines do not add up to the total{what}")
+    bill = {
+        "month": f"{month[:4]}-{month[4:]}",
+        "currency": matching("[A-Z]{3}", total.first_currency),
+        "first_usage": created(total.first_usage),
+        "last_usage": created(total.last_usage),
+        "other_projects": total.other_projects == "true",
+        "total": money(exact(total.amount)),
+        "total_usd": money(exact(total.usd)) if with_usd else None,
+        "lines": entries,
+        "counted": [
+            {"project": project, "service": service, "count": len(names)}
+            for (project, service), names in sorted(
+                counted.items(), key=lambda one: (one[0][0] or "", one[0][1])
+            )
+        ],
+    }
+    return bill, (len(found), len(seen))
+
+
+def show_bill(key, status, bill, found, seen):
+    say(f"{key}: the bill of {bill['month']} is {bill['total']} {bill['currency']} for the chosen")
+    say("  projects, after all credits and with tax. Compare it with your invoice.")
+    if bill["other_projects"]:
+        say("  The billing account also has costs of projects that are not in the file.")
+    first, last = read_time(bill["first_usage"]), read_time(bill["last_usage"])
+    start = datetime.strptime(bill["month"], "%Y-%m").replace(tzinfo=UTC)
+    end = (start + timedelta(days=32)).replace(day=1)
+    if not first or first >= start + timedelta(hours=32) or last < end - timedelta(hours=16):
+        say("  Google has no data for the first or the last day of the month, so this is not all.")
+        say("  After the export is switched on, it can take five days until the month is there.")
+    if status == "standard_only":
+        say("  This is the standard export: the total is exact, but no server has its own cost.")
+        return
+    use = [one for one in bill["lines"] if one["kind"] == "usage"]
+    cost, matched = (
+        sum(Decimal(one["amount"]) for one in use if one["id"] or not only) for only in (0, 1)
+    )
+    share = f", with {matched / cost:.0%} of the cost of use" if cost > 0 else ""
+    say(f"  Resources that the bill names: {seen}. In the lists of the file: {found}{share}.")
+    say("  The others are of services that are only counted, or were deleted.")
+    if seen and not found:
+        say("  Not one was found. Google does not document how it writes these names, so please")
+        say("  tell MigrateIQ. The total is not affected.")
+
+
+def build_bills(bills, month, projects, resources, names):
+    """(billing_accounts, price_items) of the file, from what `read_bills` gave."""
+    services, items = price_items(bills, names)
+    keys = {one.id: one.key for one in projects}
+    accounts, used = [], set()
+    for key, (status, rows) in bills.items():
+        bill = EMPTY_BILL
+        if rows:
+            try:
+                bill, (found, seen) = bill_entry(rows, month, keys, resources, services, items)
+            except (ArithmeticError, KeyError, TypeError, ValueError) as error:
+                why = error if type(error) is ValueError else type(error).__name__
+                say(f"{key}: the bill is left out ({why})")
+                status = "error"
+            else:
+                if len(bill["lines"]) > MAX_LINES:
+                    raise too_many("lines of the bill", MAX_LINES)
+                if len(bill["counted"]) > MAX_COUNTED:
+                    raise too_many("other services on the bill", MAX_COUNTED)
+                used |= {one["price_item"] for one in bill["lines"]}
+                if not bill["lines"]:
+                    status, bill = "no_data", EMPTY_BILL
+                else:
+                    show_bill(key, status, bill, found, seen)
+        accounts.append({"key": key, "status": status, **bill})
+    if len(used) > MAX_PRICE_ITEMS:
+        raise too_many("price items on the bill", MAX_PRICE_ITEMS)
+    return accounts, [items[one] for one in sorted(items) if one in used]
 
 
 # --- Files ------------------------------------------------------------------------------------
@@ -1955,9 +2737,9 @@ class Cache:
     def __init__(self, folder, account, now):
         self._folder = folder
         self._account = account
-        self._started = now  # of the first run that saved something here
+        self.started = now  # the time of the first run that saved something here
         self._used = set()
-        self._usable = False  # this folder, for this account
+        self.usable = False  # this folder, for this account
         self._full = False  # no more is saved after a failure
         self._lock = threading.Lock()
         try:
@@ -1971,10 +2753,10 @@ class Cache:
                 say(f"The folder {os.path.basename(folder)} {why}, so nothing is kept in")
                 say("between. If the run is cut off, it starts from the beginning.")
                 return
-            self._usable = True
+            self.usable = True
             started = self._read_start(now)
             if started:
-                self._started = started
+                self.started = started
                 return
             shutil.rmtree(folder)  # too old, or of another version
             self._make()
@@ -2006,7 +2788,10 @@ class Cache:
         return started if usable and started <= now < self._expiry(started) else None
 
     def _expiry(self, started):
-        return started + timedelta(hours=CACHE_HOURS)
+        """The bill in it is that of the last month, so it also ends with the month."""
+        next_month = (started.replace(day=1) + timedelta(days=32)).replace(day=1)
+        midnight = next_month.replace(hour=0, minute=0, second=0)
+        return min(started + timedelta(hours=CACHE_HOURS), midnight)
 
     def _write(self, name, value):
         try:
@@ -2019,19 +2804,19 @@ class Cache:
         """The steps that were saved for one project, by this account."""
         name = fingerprint(self._account, what)[:32] + ".json"
         self._used.add(name)
-        return Saved(self, name, self._read(name) if self._usable else {})
+        return Saved(self, name, self._read(name) if self.usable else {})
 
     def save(self, name, value):
         with self._lock:
-            if self._usable and not self._full:
+            if self.usable and not self._full:
                 self._write(name, value)
 
     def advice(self):
-        if not self._usable:
+        if not self.usable:
             return "What was read is not kept. The same command starts from the beginning."
         if self._full:
             return "Not everything that was read is kept. The same command reads the rest again."
-        until = self._expiry(self._started).strftime("%Y-%m-%d %H:%M UTC")
+        until = self._expiry(self.started).strftime("%Y-%m-%d %H:%M UTC")
         return (
             f"What was read is kept until {until}. The same command does not read it again.\n"
             "If you get more rights to see resources, first delete the folder\n"
@@ -2040,7 +2825,7 @@ class Cache:
 
     def remove(self):
         """Deletes what this run used, and the folder if nothing of another run is left."""
-        if not self._usable:
+        if not self.usable:
             return
         with contextlib.suppress(OSError):
             for name in self._used & set(os.listdir(self._folder)):
@@ -2088,11 +2873,22 @@ def folder_number(text):
     return text
 
 
-def list_projects(google, folders, organizations):
-    """(all projects that this person can see, those in the folders and organisations).
+def billing_table(text):
+    found = export_table(text.strip().strip("`"))
+    if not found:
+        raise argparse.ArgumentTypeError(
+            "give the name as PROJECT.DATASET.TABLE, with a table of Google's export, such as "
+            "gcp_billing_export_resource_v1_ and the ID of the billing account"
+        )
+    return found
 
-    Both are {ID: row}. The first is also needed with a folder: a name can hold the ID of any
-    project.
+
+def list_projects(google, folders, organizations):
+    """(all projects that this person can see, those in the folders and organisations, and the
+    numbers of these folders and organisations).
+
+    The first two are {ID: row}. The first is also needed with a folder: a name can hold the ID of
+    any project.
     """
 
     def projects_of(call, query=None):
@@ -2123,7 +2919,7 @@ def list_projects(google, folders, organizations):
             "For --folder and --organization you need the role Browser there.\n"
             "Check your sign-in and your roles, then run the collector again."
         ) from None
-    return {**inside, **seen}, inside
+    return {**inside, **seen}, inside, [last_part(one) for one in done]
 
 
 def choose(seen, chosen, wanted):
@@ -2168,26 +2964,30 @@ def shown_name(row):
     return visible(row.get("displayName")).strip()[:SHORT_TEXT] or "no name"
 
 
+def yes(question):
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def confirm(ask):
     say("This only reads. Nothing in your projects is changed.")
-    say("This version does not read costs.")
+    say("It reads the costs of last month in BigQuery, if Google exports your bill there. That is")
+    say("one query for each billing account. It appears in the query history. Google's price: the")
+    say("first 1 TiB of a month free, then 6.25 USD for 1 TiB (US, December 2026). The size is")
+    say("shown first, and a query of more than 100 GiB (0.61 USD) is not run.")
     say("It reads up to about seven series of figures for each server, and a few for each bucket.")
     say("Google's price in December 2026: 1,000,000 series a month free for each billing account,")
     say("then 0.50 USD for 1,000,000.")
-    if not ask:
-        return
-    try:
-        answer = input("Continue? [y/N] ")
-    except EOFError:
-        answer = ""
-    if answer.strip().lower() not in ("y", "yes"):
+    if ask and not yes("Continue? [y/N] "):
         raise Stop("Stopped. Nothing was read.")
 
 
 def prepare(google, arguments):
-    """([Project], Names) to read, after the customer agreed."""
+    """([Project] to read, IDs of the other active ones, Names), after the customer agreed."""
     say("Looking for your projects")
-    seen, inside = list_projects(google, arguments.folder, arguments.organization)
+    seen, inside, folders = list_projects(google, arguments.folder, arguments.organization)
     named = arguments.project or arguments.folder or arguments.organization
     rows = choose(seen, inside if named else seen, arguments.project)
     if len(rows) > MAX_LOOKED_AT:
@@ -2206,7 +3006,9 @@ def prepare(google, arguments):
         raise too_many("projects", MAX_PROJECTS)
 
     numbers = {one: last_part(row["name"]) for one, row in seen.items()}
-    names = Names([*seen, *numbers.values(), *(one.split(":")[-1] for one in seen)])
+    # Google's numbers of folders are long. A short one is a mistake, and would change other names.
+    folders = [one for one in folders if len(one) >= 8]
+    names = Names([*seen, *numbers.values(), *(one.split(":")[-1] for one in seen), *folders])
     if names.text(arguments.label) != arguments.label:
         raise Stop("The label has the ID of a project in it. Choose another. Nothing was read.")
     projects = []
@@ -2218,7 +3020,9 @@ def prepare(google, arguments):
         say(f"  {key}  {shown_name(row)} ({project})")
     say("The file has p1, p2 and so on in place of the IDs. Only this list shows which is which.")
     confirm(not arguments.yes)
-    return projects, names
+    chosen = {one.id for one in projects}
+    others = [one for one in seen if one not in chosen and seen[one].get("state") == "ACTIVE"]
+    return projects, others, names
 
 
 def read_all(google, cache, projects, now):
@@ -2254,7 +3058,9 @@ def summary(inventory):
         if name != "servers":
             title = name.replace("_", " ").replace("sql", "SQL").replace("alloydb", "AlloyDB")
             say(f"{title[0].upper() + title[1:] + ':':<20}{len(inventory[name])}")
-    say("Costs:              not read by this version")
+    bills = {one["key"]: one["status"] for one in inventory["billing_accounts"]}
+    shown = ", ".join(f"{key} {status.replace('_', ' ')}" for key, status in bills.items())
+    say(f"Costs:              {shown or 'no billing account is known'}")
     total = f"{len(used)} running servers"
     missing("Without CPU figures", [one for one in used if not one["cpu"]], total)
     missing("Without memory figures", [one for one in used if not one["memory"]], total)
@@ -2273,24 +3079,41 @@ def summary(inventory):
     if all("servers" in one["unread"] for one in projects):
         say("The servers could not be read in any project.")
         say("Check that you have the role Viewer, then run the collector again.")
+    if "denied" in bills.values():
+        say(DENIED_HELP)
+    if {"no_export", "no_data", "standard_only"} & set(bills.values()):
+        say(BILL_HELP)
+    say()
     say("Google does not name projects that you may not see. Check that these numbers look right.")
 
 
-def collect(google, cache, projects, names, label, path, now):
+def collect(google, cache, projects, others, names, arguments, path, now):
+    say("Cloud Shell closes after 40 minutes without a key press. Press Enter now and then.")
+    if cache.usable:
+        say("If the run is cut off, the same command goes on where it stopped.")
     accounts = {}
     for one in projects:
         if one.account:
             accounts.setdefault(one.account, f"b{len(accounts) + 1}")
+    tables = {account_of(one): one for one in arguments.billing_table}
+    for one in tables:
+        accounts.setdefault(one, f"b{len(accounts) + 1}")
     if len(accounts) > MAX_BILLING_ACCOUNTS:
         raise too_many("billing accounts", MAX_BILLING_ACCOUNTS)
+    month = (now.replace(day=1) - timedelta(days=1)).strftime("%Y%m")
+    ask = not arguments.yes
+    # First, because a question about the price may come, and most of the time follows after it.
+    bills = read_bills(google, cache, projects, others, accounts, tables, month, ask)
     readers, sizes = read_all(google, cache, projects, now)
-    lists = build(readers, names, *sizes)
-    billing_accounts, price_items = read_bills([(key, one) for one, key in accounts.items()])
+    ids = Ids(names)
+    lists = build(readers, names, ids, *sizes)
+    resources = Resources(readers, names, ids, lists)
+    billing_accounts, items = build_bills(bills, month, projects, resources, names)
     inventory = {
         "format": "migrateiq-gcp-inventory",
         "version": 1,
         "collector_version": VERSION,
-        "label": label,
+        "label": arguments.label,
         "collected_at": time_text(now),
         "projects": [
             {
@@ -2304,12 +3127,13 @@ def collect(google, cache, projects, names, label, path, now):
             for one in readers
         ],
         "billing_accounts": billing_accounts,
-        "price_items": price_items,
+        "price_items": items,
         **lists,
     }
     write_private(path, content_of(inventory))
     summary(inventory)
-    if any(one["unread"] for one in inventory["projects"]):
+    unread = any(one["unread"] for one in inventory["projects"])
+    if unread or {"denied", "error"} & {one["status"] for one in billing_accounts}:
         say("Something could not be read. To try again, run the same command.")
         say(cache.advice())
     else:
@@ -2342,17 +3166,31 @@ def main(argv=None):
         type=folder_number,
         help="number of an organization; reads all its projects",
     )
+    parser.add_argument(
+        "--billing-table",
+        action="append",
+        default=[],
+        type=billing_table,
+        help="PROJECT.DATASET.TABLE with Google's export of the bill, if the collector does not "
+        "find it; repeat it for other billing accounts",
+    )
     parser.add_argument("--yes", action="store_true", help="do not ask before starting")
     arguments = parser.parse_args(argv)
+    accounts = [account_of(one) for one in arguments.billing_table]
+    if len(accounts) > len(set(accounts)):
+        parser.error("give only one --billing-table for each billing account")
     now = datetime.now(UTC).replace(microsecond=0)  # the only clock reading for the file
     folder = os.getcwd()
     cache = None
     try:
         google = Google()
-        projects, names = prepare(google, arguments)
+        projects, others, names = prepare(google, arguments)
         cache = Cache(os.path.join(folder, CACHE_FOLDER), google.account(), now)
         path = os.path.join(folder, OUTPUT)
-        collect(google, cache, projects, names, arguments.label, path, now)
+        # A run that goes on has lists of the first one, so the file has its time. The cache ends
+        # with the month, so the bill is always that of the month before.
+        now = cache.started
+        collect(google, cache, projects, others, names, arguments, path, now)
         return 0
     except Stop as stop:
         status, text = 1, str(stop)
