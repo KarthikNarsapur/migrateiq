@@ -44,7 +44,7 @@ service of Google asks it to wait, it waits for all projects. If that would take
 read.
 
 If the run is cut off, or something could not be read, run the same command again. It reads only what is missing. This works for 24 hours; the script shows
-until when, which is never after the end of the month.
+until when, which is never after the end of the month. The file then has the date and time of the first run.
 
 Until everything is read, the answers of Google are kept in `.migrateiq-gcp-collector-cache`, which only you can open. They hold the names and project IDs
 as Google has them, but no token. A run that could read everything deletes what it used. Data that is too old is deleted by the next run in the same
@@ -110,7 +110,8 @@ was not checked permission by permission.
 
 Google does not name projects that you may not see, so nothing marks them as missing. Compare the numbers at the end of the run with what you expect.
 
-A service that is switched off in a project counts as "nothing there". The script never switches one on.
+A service that is switched off in a project counts as "nothing there". Only Cloud Monitoring counts as not read, because the servers and buckets are there
+without their figures. The script never switches a service on.
 
 ## What it reads
 
@@ -133,8 +134,8 @@ use.
 - It does not ask for metadata, startup scripts, labels, tags, descriptions, IP addresses, service accounts or passwords, nor for what is in a bucket or a
   database.
 - The file has no project IDs or numbers, billing account IDs, e-mail addresses or GUIDs: they are replaced by `PROJECT`, `ID` and `EMAIL`, also inside
-  other names. The script knows only the IDs of projects that you can see. The ID of another one, and the number of an organisation or folder, stays if
-  someone used it in a name.
+  other names. The script knows only the IDs of projects that you can see, and the numbers of the folders and organisations that you name and of
+  the folders below them. Another one stays if someone used it in a name.
 - It takes the sign-in from the gcloud CLI (`gcloud auth print-access-token`). The token stays in memory. It is never shown or written.
 
 You can read the file before uploading it: `python3 -m json.tool migrateiq-gcp-inventory.json | less`

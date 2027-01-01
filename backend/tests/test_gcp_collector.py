@@ -852,6 +852,8 @@ class World:
         assert query["aggregation.alignmentPeriod"] == ("900s" if servers else "3600s")
         group = query.get("aggregation.groupByFields")
         assert (group is not None) == (found[1] == collect.SPANNER_STORAGE)
+        reducer = query.get("aggregation.crossSeriesReducer")
+        assert reducer == ("REDUCE_SUM" if group else None)
         rows = self.figures.get(seen.project, {})
         rows = rows.get((found[1], query["aggregation.perSeriesAligner"]), [])
         return self.paged(seen, "timeSeries", rows)
@@ -1291,6 +1293,20 @@ def test_a_list_without_an_end_is_unread(world: World, monkeypatch) -> None:
     assert world.run("--project", PROD) == 0
     assert "disks" in world.about()["unread"]
     assert len(world.sent("LIST_DISKS")) == 2
+
+
+def test_a_list_with_too_many_pages_is_unread(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "MAX_PAGES", 3)
+
+    def rule(seen: Any) -> Any:
+        if seen.kind != "LIST_DISKS":
+            return None
+        return {"nextPageToken": str(len(world.requests))}
+
+    world.rules.append(rule)
+    assert world.run("--project", PROD) == 0
+    assert "disks" in world.about()["unread"]
+    assert len(world.sent("LIST_DISKS")) == 4
 
 
 def test_pages_of_all_lists_are_joined(world: World) -> None:
@@ -1770,12 +1786,18 @@ def test_a_service_that_is_switched_off_means_nothing_there(
     assert "Could not read" not in capsys.readouterr().out
 
 
-def test_without_monitoring_there_are_no_figures_and_nothing_is_missing(world: World) -> None:
-    world.rules.append(failing("READ_PERCENTAGES", switched_off(PROD_NUMBER)))
+def test_monitoring_that_is_switched_off_is_a_gap(world: World, capsys) -> None:
+    """Other services then have nothing. Here, servers and buckets exist without their figures."""
+    for kind in ("READ_PERCENTAGES", "READ_FIGURES"):
+        world.rules.append(failing(kind, switched_off(PROD_NUMBER)))
     assert world.run("--project", PROD) == 0
-    assert world.about()["unread"] == ["sizes"]
+    assert world.about()["unread"] == ["sizes", "storage_used", "usage"]
     assert world.one("servers", "old")["memory"] is None
-    assert world.one("buckets", "PROJECT-backups")["sizes"] == []
+    assert world.one("buckets", "PROJECT-backups")["sizes"] is None
+    assert len(world.sent("READ_PERCENTAGES") + world.sent("READ_FIGURES")) == 1
+    shown = capsys.readouterr().out
+    assert shown.count("Could not read all of usage (Cloud Monitoring is switched off") == 1
+    assert shown.count("Could not read all of storage used (Cloud Monitoring is switched off") == 1
 
 
 @pytest.mark.parametrize(
@@ -1808,6 +1830,9 @@ def test_the_project_can_also_be_named_in_the_message(world: World) -> None:
         ("LIST_DISKS", {"unreachables": ["SECRET"]}),
         ("LIST_DISKS", {"items": {"zones/x": {"warning": {"code": "UNREACHABLE"}}}}),
         ("LIST_DISKS", {"warning": {"code": "LIST_OVERHEAD_QUOTA_EXCEED"}}),
+        ("LIST_KUBERNETES_SERVERS", {"unreachables": ["SECRET"]}),
+        ("LIST_MANAGED_GROUPS", {"unreachables": ["SECRET"]}),
+        ("LIST_COMMITMENTS", {"unreachables": ["SECRET"]}),
         ("LIST_SQL_INSTANCES", {"warnings": [{"code": "REGION_UNREACHABLE"}]}),
         ("LIST_ALLOYDB_CLUSTERS", {"unreachable": ["SECRET"]}),
         ("LIST_SPANNER_INSTANCES", {"unreachable": ["SECRET"]}),
@@ -1838,7 +1863,9 @@ def test_a_list_with_a_gap_is_used_but_marked_and_not_kept(
     world.rules.clear()
     assert world.run("--project", PROD) == 0
     assert world.about()["unread"] == ["sizes"]
-    assert {one.kind for one in world.requests} - {"READ_MACHINE_TYPE"} == {
+    groups = {"LIST_SERVERS_OF_ZONE_GROUP", "LIST_SERVERS_OF_REGION_GROUP"}
+    again = {"READ_MACHINE_TYPE", *(groups if kind == "LIST_MANAGED_GROUPS" else ())}
+    assert {one.kind for one in world.requests} - again == {
         "SEARCH_PROJECTS", "READ_BILLING_INFO", kind,
     }  # fmt: skip
 
@@ -1864,6 +1891,12 @@ def test_a_figure_that_google_does_not_know_is_no_data(world: World) -> None:
     assert "usage" not in world.about()["unread"]
 
 
+def test_a_primary_in_another_project_is_not_named(world: World) -> None:
+    world.change("sql", 1, masterInstanceName=f"{TEST}:orders")
+    assert world.run("--project", PROD) == 0
+    assert world.one("sql_instances", "orders-copy")["primary_id"] is None
+
+
 def test_a_group_that_was_deleted_in_the_meantime(world: World) -> None:
     world.rules.append(failing("LIST_SERVERS_OF_ZONE_GROUP", refusal(404, "notFound")))
     assert world.run("--project", PROD) == 0
@@ -1881,6 +1914,41 @@ def test_many_groups_without_an_answer_are_given_up(world: World) -> None:
     assert len(world.sent("LIST_SERVERS_OF_ZONE_GROUP")) <= collect.MAX_FAILURES + 9
     # Which ones were read depends on chance, so none is used.
     assert {one["managed_group"] for one in world.data["servers"]} == {None}
+
+
+@pytest.mark.parametrize("aligner", ["ALIGN_MEAN", "ALIGN_MAX"])
+@pytest.mark.parametrize("metric", [collect.CPU, collect.AGENT_MEMORY])
+def test_a_gap_in_one_of_two_figures_is_marked(world: World, aligner: str, metric: str) -> None:
+    def rule(seen: Any) -> Any:
+        query = seen.query
+        if metric not in query.get("filter", "") or aligner != query.get(
+            "aggregation.perSeriesAligner"
+        ):
+            return None
+        return {**mask(world.full(seen), query["fields"]), "unreachable": ["SECRET"]}
+
+    world.rules.append(rule)
+    assert world.run("--project", PROD) == 0
+    assert "usage" in world.about()["unread"]
+
+
+def test_a_type_of_alloydb_with_a_gap_is_read_again(world: World) -> None:
+    def rule(seen: Any) -> Any:
+        if seen.kind != "FIND_MACHINE_TYPE":
+            return None
+        return {**mask(world.full(seen), seen.query["fields"]), "unreachables": ["SECRET"]}
+
+    world.rules.append(rule)
+    assert world.run("--project", PROD) == 0
+    assert world.one("alloydb_instances", "main")["memory_gib"] == 32  # what is there is used
+    world.rules.pop()
+    world.requests.clear()
+    assert world.run("--project", PROD) == 0
+    assert len(world.sent("FIND_MACHINE_TYPE")) == 1
+    assert not world.sent("READ_MACHINE_TYPE")[1:]  # only the one that Google does not know
+    world.requests.clear()
+    assert world.run("--project", PROD) == 0
+    assert not world.sent("FIND_MACHINE_TYPE")
 
 
 def test_everything_denied_in_every_project(world: World, capsys) -> None:
@@ -2231,6 +2299,41 @@ def test_folders_and_organisations_are_walked(world: World) -> None:
     assert len(world.data["projects"]) == 2
 
 
+def test_numbers_of_folders_and_organisations_are_replaced(world: World) -> None:
+    organisation, folder, inner = "777000111222", "777000111333", "777000111444"
+    world.tree = {
+        f"organizations/{organisation}": ([], [f"folders/{folder}"]),
+        f"folders/{folder}": ([TEST], [f"folders/{inner}"]),
+        f"folders/{inner}": ([PROD], []),
+    }
+    rows = [vm(f"web-{one}", str(n)) for n, one in enumerate((organisation, folder, inner), 91)]
+    world.estates[PROD] = {"instances": rows}
+    assert world.run("--organization", organisation) == 0
+    names = {one["name"] for one in world.data["servers"] if one["id"].startswith("p1/")}
+    assert names == {"web-PROJECT"}
+    assert "777000111" not in world.output.read_text()
+
+
+def test_a_short_number_of_a_folder_does_not_change_other_names(world: World) -> None:
+    world.tree = {"folders/1": ([PROD], [])}
+    world.change("disks", 2, name="data-1")
+    assert world.run("--folder", "1") == 0
+    assert world.one("disks", "data-1")
+
+
+@pytest.mark.parametrize(
+    ("name", "text"), [("MAX_FOLDERS", "1 folders"), ("MAX_LOOKED_AT", "1 projects")]
+)
+def test_too_much_to_look_at_ends_the_run(
+    world: World, monkeypatch, capsys, name: str, text: str
+) -> None:
+    monkeypatch.setattr(collect, name, 1)
+    world.tree = {"folders/1": ([PROD, TEST], ["folders/2"]), "folders/2": ([], [])}
+    assert world.run("--folder", "1") == 1
+    assert f"There are more than {text}. Nothing was read." in capsys.readouterr().out
+    assert not world.sent("LIST_SERVERS")
+
+
 def test_a_folder_that_cannot_be_read_ends_the_run(world: World, capsys) -> None:
     world.rules.append(failing("LIST_FOLDERS", refusal()))
     world.tree = {"folders/2": ([PROD], [])}
@@ -2462,6 +2565,33 @@ def test_how_long_the_cache_is_used(world: World, hours: float, used: bool) -> N
     world.rules.append(failing("READ_FIGURES", {}))
     assert world.run() == 0
     assert bool(world.sent("LIST_SERVERS")) != used
+
+
+def test_the_data_of_another_version_is_not_used(world: World, monkeypatch) -> None:
+    interrupt(world)
+    monkeypatch.setattr(collect, "VERSION", "1.0.1")
+    assert world.run() == 0
+    assert world.sent("LIST_SERVERS")
+
+
+def test_a_resumed_run_has_the_time_of_the_first(world: World) -> None:
+    """Its lists are from then, and the use of the servers is that of the 14 days before."""
+    interrupt(world)
+    world.now += timedelta(hours=20)
+    assert world.run() == 0
+    assert world.data["collected_at"] == "2026-03-15T10:07:30Z"
+
+
+def test_the_screen_says_that_cloud_shell_closes(world: World, monkeypatch, capsys) -> None:
+    assert world.run() == 0
+    shown = capsys.readouterr().out
+    assert "closes after 40 minutes without a key press" in shown
+    assert "the same command goes on where it stopped" in shown
+    world.person = ""  # nothing is kept
+    assert world.run() == 0
+    shown = capsys.readouterr().out
+    assert "closes after 40 minutes" in shown
+    assert "goes on where" not in shown
 
 
 @pytest.mark.parametrize("content", ["", "[]", "{", '{"steps": 5}', '{"version": "0"}'])

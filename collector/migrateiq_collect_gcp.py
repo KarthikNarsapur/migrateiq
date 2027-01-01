@@ -1400,29 +1400,36 @@ class Reader:
         self.failed = set()  # steps with a gap
         self._count = count
         self._off = set()  # services that are switched off in this project
+        self._said = set()
 
     def note(self, what, why):
         """Marks a part as not read and tells the customer. The run continues."""
         self.unread.add(what)
-        name = f"{self.project.key} {self.project.name}"
-        say(f"  {name}: Could not read all of {what.replace('_', ' ')} ({why})")
+        text = f"Could not read all of {what.replace('_', ' ')} ({why})"
+        if text not in self._said:
+            self._said.add(text)
+            say(f"  {self.project.key} {self.project.name}: {text}")
 
     def part(self, step, unread_as, host, read, *args):
         """Reads one part. If that fails, it is empty and noted."""
         rows, gap = [], None
         if step in self.saved.steps:
             rows = self.saved.steps[step]
-        elif host not in self._off:
+        elif host not in self._off or host == MONITORING_HOST:
             try:
-                rows, gap = read(self.google, *args)
+                if host not in self._off:
+                    rows, gap = read(self.google, *args)
             except Stop:
                 raise
             except Exception as error:
                 here = (self.project.id, self.project.number)
                 if isinstance(error, Problem) and error.off_in and error.off_in in here:
-                    self._off.add(host)  # so there is nothing of this service
+                    self._off.add(host)
                 else:
                     gap = reason(error)
+            # When another service is off, it has nothing. Here, only the figures are missing.
+            if host == MONITORING_HOST and host in self._off:
+                gap = "Cloud Monitoring is switched off in this project"
             if gap:
                 self.failed.add(step)
                 self.note(unread_as, gap)
@@ -1498,19 +1505,19 @@ def read_machine_type(google, project, wanted):
     row = google.call(READ_MACHINE_TYPE, {"project": project, "place": zone, "name": name})
     required(whole(row.get("guestCpus"), 1, MAX_VCPUS))
     required(gib(row.get("memoryMb")))
-    return row
+    return row, None
 
 
 def read_memory_of_type(google, project, name):
-    """{region: MB}. AlloyDB names a type, and not how much memory it has."""
+    """({region: MB}, gap). AlloyDB names a type, and not how much memory it has."""
     query = {"filter": f'name = "{name}"'}
-    rows, _ = read_everywhere(google, FIND_MACHINE_TYPE, project, "machineTypes", query)
+    rows, gap = read_everywhere(google, FIND_MACHINE_TYPE, project, "machineTypes", query)
     found = {}
     for row in sorted(rows, key=lambda one: one["zone"], reverse=True):
         found[region_of(location(row["zone"]))] = row["memoryMb"]
     if not found:
         raise Problem("no such type", NOT_FOUND)
-    return found
+    return found, gap
 
 
 def read_sizes(google, saved, readers):
@@ -1529,7 +1536,7 @@ def read_sizes(google, saved, readers):
             with contextlib.suppress(AttributeError, ValueError):
                 one = code(about(row.get("machineConfig")).get("machineType"))
                 wanted.setdefault((read_memory_of_type, one), {})[reader.project.id] = True
-    failures = []
+    failures, partial = [], {}  # a type with a gap is used, but read again by the next run
 
     def step_of(one):
         return " ".join([one[1]] if isinstance(one[1], str) else one[1])
@@ -1541,7 +1548,8 @@ def read_sizes(google, saved, readers):
         problem = None
         for project in list(wanted[one])[:3]:
             try:
-                saved.steps[step] = one[0](google, project, one[1])
+                found, gap = one[0](google, project, one[1])
+                (partial if gap else saved.steps)[step] = found
                 return
             except Stop:
                 raise
@@ -1557,7 +1565,7 @@ def read_sizes(google, saved, readers):
     if failures:
         say(f"  Could not read all machine types ({reason(failures[0])})")
     # Which ones were tried depends on chance, and the file must not.
-    steps = {} if len(failures) >= MAX_FAILURES else saved.steps
+    steps = {} if len(failures) >= MAX_FAILURES else {**partial, **saved.steps}
     found = {read_machine_type: {}, read_memory_of_type: {}}
     for one in wanted:
         if step_of(one) in steps:
@@ -2727,9 +2735,9 @@ class Cache:
     def __init__(self, folder, account, now):
         self._folder = folder
         self._account = account
-        self._started = now  # of the first run that saved something here
+        self.started = now  # the time of the first run that saved something here
         self._used = set()
-        self._usable = False  # this folder, for this account
+        self.usable = False  # this folder, for this account
         self._full = False  # no more is saved after a failure
         self._lock = threading.Lock()
         try:
@@ -2743,10 +2751,10 @@ class Cache:
                 say(f"The folder {os.path.basename(folder)} {why}, so nothing is kept in")
                 say("between. If the run is cut off, it starts from the beginning.")
                 return
-            self._usable = True
+            self.usable = True
             started = self._read_start(now)
             if started:
-                self._started = started
+                self.started = started
                 return
             shutil.rmtree(folder)  # too old, or of another version
             self._make()
@@ -2794,19 +2802,19 @@ class Cache:
         """The steps that were saved for one project, by this account."""
         name = fingerprint(self._account, what)[:32] + ".json"
         self._used.add(name)
-        return Saved(self, name, self._read(name) if self._usable else {})
+        return Saved(self, name, self._read(name) if self.usable else {})
 
     def save(self, name, value):
         with self._lock:
-            if self._usable and not self._full:
+            if self.usable and not self._full:
                 self._write(name, value)
 
     def advice(self):
-        if not self._usable:
+        if not self.usable:
             return "What was read is not kept. The same command starts from the beginning."
         if self._full:
             return "Not everything that was read is kept. The same command reads the rest again."
-        until = self._expiry(self._started).strftime("%Y-%m-%d %H:%M UTC")
+        until = self._expiry(self.started).strftime("%Y-%m-%d %H:%M UTC")
         return (
             f"What was read is kept until {until}. The same command does not read it again.\n"
             "If you get more rights to see resources, first delete the folder\n"
@@ -2815,7 +2823,7 @@ class Cache:
 
     def remove(self):
         """Deletes what this run used, and the folder if nothing of another run is left."""
-        if not self._usable:
+        if not self.usable:
             return
         with contextlib.suppress(OSError):
             for name in self._used & set(os.listdir(self._folder)):
@@ -2874,10 +2882,11 @@ def billing_table(text):
 
 
 def list_projects(google, folders, organizations):
-    """(all projects that this person can see, those in the folders and organisations).
+    """(all projects that this person can see, those in the folders and organisations, and the
+    numbers of these folders and organisations).
 
-    Both are {ID: row}. The first is also needed with a folder: a name can hold the ID of any
-    project.
+    The first two are {ID: row}. The first is also needed with a folder: a name can hold the ID of
+    any project.
     """
 
     def projects_of(call, query=None):
@@ -2908,7 +2917,7 @@ def list_projects(google, folders, organizations):
             "For --folder and --organization you need the role Browser there.\n"
             "Check your sign-in and your roles, then run the collector again."
         ) from None
-    return {**inside, **seen}, inside
+    return {**inside, **seen}, inside, [last_part(one) for one in done]
 
 
 def choose(seen, chosen, wanted):
@@ -2976,7 +2985,7 @@ def confirm(ask):
 def prepare(google, arguments):
     """([Project] to read, IDs of the other active ones, Names), after the customer agreed."""
     say("Looking for your projects")
-    seen, inside = list_projects(google, arguments.folder, arguments.organization)
+    seen, inside, folders = list_projects(google, arguments.folder, arguments.organization)
     named = arguments.project or arguments.folder or arguments.organization
     rows = choose(seen, inside if named else seen, arguments.project)
     if len(rows) > MAX_LOOKED_AT:
@@ -2995,7 +3004,9 @@ def prepare(google, arguments):
         raise too_many("projects", MAX_PROJECTS)
 
     numbers = {one: last_part(row["name"]) for one, row in seen.items()}
-    names = Names([*seen, *numbers.values(), *(one.split(":")[-1] for one in seen)])
+    # Google's numbers of folders are long. A short one is a mistake, and would change other names.
+    folders = [one for one in folders if len(one) >= 8]
+    names = Names([*seen, *numbers.values(), *(one.split(":")[-1] for one in seen), *folders])
     if names.text(arguments.label) != arguments.label:
         raise Stop("The label has the ID of a project in it. Choose another. Nothing was read.")
     projects = []
@@ -3075,6 +3086,9 @@ def summary(inventory):
 
 
 def collect(google, cache, projects, others, names, arguments, path, now):
+    say("Cloud Shell closes after 40 minutes without a key press. Press Enter now and then.")
+    if cache.usable:
+        say("If the run is cut off, the same command goes on where it stopped.")
     accounts = {}
     for one in projects:
         if one.account:
@@ -3171,6 +3185,9 @@ def main(argv=None):
         projects, others, names = prepare(google, arguments)
         cache = Cache(os.path.join(folder, CACHE_FOLDER), google.account(), now)
         path = os.path.join(folder, OUTPUT)
+        # A run that goes on has lists of the first one, so the file has its time. The cache ends
+        # with the month, so the bill is always that of the month before.
+        now = cache.started
         collect(google, cache, projects, others, names, arguments, path, now)
         return 0
     except Stop as stop:
