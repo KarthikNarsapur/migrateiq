@@ -66,9 +66,9 @@ HIDDEN = (
 )
 
 ESTIMATE_NOTE = (
-    "This is an estimate. The file has no cost, so the Azure side is Microsoft's public list"
-    " prices of {day}, for a month of 730 hours. It is not what you pay. Discounts, reservations,"
-    " savings plans, disk operations, storage requests, backups and network traffic are not in it."
+    "The file has no cost, so the Azure side is Microsoft's public list prices of {day}, for a"
+    " month of 730 hours. It is not what you pay. Discounts, reservations, savings plans, disk"
+    " operations, storage requests, backups and network traffic are not in it."
 )
 
 # The words for a bill, and what an estimate has in their place. Any other words fit both.
@@ -111,6 +111,7 @@ ESTIMATE = {
     "of today's cost": "of the Azure list price",
 }
 
+# As in the file. The tests read it here.
 CSV_COLUMNS = estate_report.CSV_COLUMNS._replace(resources="Azure resources")
 _WORDS = EstateWords(
     code="azure",
@@ -120,11 +121,10 @@ _WORDS = EstateWords(
     list_source=AZURE_RETAIL_SOURCE,
     codes=azure_words,
     data=(
-        ("Disks", "disks_gb", "disks"),
-        ("Databases", "databases_gb", "databases"),
-        ("Blobs", "blobs_gb", "storage_accounts"),
+        ("Disks", "disks_gb", ("disks",)),
+        ("Databases", "databases_gb", ("databases",)),
+        ("Blobs", "blobs_gb", ("storage_accounts",)),
     ),
-    csv_columns=CSV_COLUMNS,
     preview=PREVIEW,
     today=TODAY,
     see_warnings=SEE_WARNINGS,

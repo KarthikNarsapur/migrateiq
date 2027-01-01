@@ -221,6 +221,7 @@ describe("the completed body", () => {
     ["an estimate with a total that is not analysed", azure(estimated({ totals: [{ ...TOTAL, currency: "USD" }] }))],
     ["an estimate with a total in INR", azure(estimated({ totals: [{ ...TOTAL, not_analysed: "0.00" }] }))],
     ["an estimate with an item in INR", azure(estimated({ items: [item()], items_count: 1 }))],
+    ["list prices without their date", azure(estimated({ azure_prices_as_of: null }))],
   ])("is refused with %s", (_label, value) => {
     expect(() => parseState(completed(value))).toThrow(UnexpectedResponseError);
   });
@@ -248,6 +249,10 @@ describe("the results", () => {
     expect(view.textContent).toContain("To Asia Pacific (Mumbai)");
     expect(view.textContent).toContain("AWS prices of 22 December 2026");
     expect(section(view, "subscriptions-heading")).toContain("Azure does not say what the person who ran the script may not see.");
+  });
+
+  it("say what is not in the cost of today", () => {
+    expect(section(results(), "today-heading")).toContain("Without tax, support plans and credits");
   });
 
   it("have the compared share and the low confidence beside each saving", () => {

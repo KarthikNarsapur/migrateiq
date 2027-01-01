@@ -6,22 +6,11 @@ is None and a code says why: today's cost comes from the customer's own bill and
 
 from __future__ import annotations
 
-import json
-from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
-from decimal import ROUND_DOWN, Decimal
+from collections.abc import Callable
 from typing import Any
 
 from migrateiq.core.azure_inventory import AzureInventory, summarise
-from migrateiq.core.azure_move import (
-    AzureMoveItem,
-    AzureMovePlan,
-    Comparison,
-    CurrencyTotal,
-    NotAnalysed,
-    plan_azure_move,
-    without_cost,
-)
+from migrateiq.core.azure_move import plan_azure_move, without_cost
 from migrateiq.core.azure_prices import AzurePrices
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
@@ -38,10 +27,9 @@ from migrateiq.services.aws_advice import (
     UnavailableError,
     attempt,
 )
+from migrateiq.services.estate import MAX_ITEMS, currency_total, not_analysed, plan_fields
 from migrateiq.services.models import ADVICE_SOURCE, ESTIMATE_SOURCE, KIND_AZURE_ESTATE
 
-MAX_ITEMS = 5_000
-MAX_ITEM_RESOURCES = 20
 FAILED_EVENT = "azure_move_failed"
 
 
@@ -110,15 +98,6 @@ def azure_document(
     return document
 
 
-def shorten_items(document: dict[str, Any], excess: int) -> None:
-    """Drop the cheapest items until the stored result is `excess` bytes smaller. Nothing else is
-    ever cut, and `items_count` keeps the full number."""
-    move = document["azure"]["move"]
-    items = move["items"] if move else []
-    while items and excess > 0:
-        excess -= len(json.dumps(items.pop(), separators=(",", ":"))) + 1  # and its comma
-
-
 def _move(
     inventory: AzureInventory,
     target_region: str,
@@ -145,15 +124,9 @@ def _move(
         "azure_prices_as_of": min(
             (one.generated_at.date().isoformat() for one in list_prices.values()), default=None
         ),
-        "totals": [_total(one) for one in plan.totals],
-        "comparison": _comparison(plan.comparison),
-        "aws_on_demand": money(plan.aws_on_demand),
-        "aws_savings_plan": money(plan.aws_savings_plan),
-        "without_aws_price": plan.without_aws_price,
-        "items": [_item(one) for one in sorted(plan.items, key=_order)[:MAX_ITEMS]],
-        "items_count": len(plan.items),
-        "not_compared": _not_compared(plan),
-        "not_analysed": _not_analysed(plan.not_analysed),
+        "totals": [currency_total(one) for one in plan.totals],
+        **plan_fields(plan, MAX_ITEMS),
+        "not_analysed": not_analysed(plan.not_analysed),
         "data": {
             "disks_gb": money(plan.data.disks_gb),
             "databases_gb": money(plan.data.databases_gb),
@@ -161,7 +134,6 @@ def _move(
             "total_gb": money(plan.data.total_gb),
             "unknown_sizes": plan.data.unknown_sizes,
         },
-        "not_priced": list(plan.not_priced),
     }
 
 
@@ -175,85 +147,3 @@ def _list_prices(
     )
     found = {region: load(region) for region in sorted({one.region for one in resources})}
     return {region: prices for region, prices in found.items() if prices is not None}
-
-
-def _total(one: CurrencyTotal) -> dict[str, Any]:
-    share = one.compared_share
-    analysed = one.compared + one.not_compared
-    if share is not None and analysed > 0:
-        # Exact, but too high with a refund. That of the plan is rounded, and right with one.
-        share = min(share, one.compared / analysed)
-    return {
-        "currency": one.currency,
-        "total": money(one.total),
-        "compared": money(one.compared),
-        "not_compared": money(one.not_compared),
-        "not_analysed": money(one.not_analysed),
-        "compared_share": None
-        if share is None
-        else str(share.quantize(Decimal("0.01"), rounding=ROUND_DOWN)),
-    }
-
-
-def _comparison(one: Comparison) -> dict[str, Any]:
-    return {
-        "items": one.items,
-        "today_usd": money(one.today_usd),
-        "low_confidence_usd": money(one.low_confidence_usd),
-        "aws_on_demand": money(one.aws_on_demand),
-        "aws_savings_plan": money(one.aws_savings_plan),
-        "saving_on_demand": money(one.saving_on_demand),
-        "saving_savings_plan": money(one.saving_savings_plan),
-        "no_saving": one.no_saving,
-    }
-
-
-def _order(one: AzureMoveItem) -> tuple[Any, ...]:
-    """Highest cost first and those without one last. Two databases can share an ID."""
-    usd, today = one.today_usd, one.today
-    return (
-        *(usd is None, -(usd or Decimal(0))),
-        *(today is None, -(today or Decimal(0))),
-        *(one.id, one.kind, one.resources),
-    )
-
-
-def _item(one: AzureMoveItem) -> dict[str, Any]:
-    return {
-        "kind": one.kind,
-        "id": one.id,
-        "region": one.region,
-        "resources": list(one.resources[:MAX_ITEM_RESOURCES]),
-        "resources_count": len(one.resources),
-        "target": one.target,
-        "count": one.count,
-        "multi_az": one.multi_az,
-        "currency": one.currency,
-        "today": money(one.today),
-        "today_usd": money(one.today_usd),
-        "aws_on_demand": money(one.aws_on_demand),
-        "aws_savings_plan": money(one.aws_savings_plan),
-        "reasons": list(one.reasons),
-        "notes": list(one.notes),
-        "confidence": one.confidence,
-    }
-
-
-def _not_compared(plan: AzureMovePlan) -> list[dict[str, Any]]:
-    found = Counter((one.kind, reason) for one in plan.items for reason in one.reasons)
-    return [
-        {"kind": kind, "reason": reason, "items": items}
-        for (kind, reason), items in sorted(found.items(), key=lambda row: (-row[1], row[0]))
-    ]
-
-
-def _not_analysed(rows: Iterable[NotAnalysed]) -> list[dict[str, Any]]:
-    """`rows` is sorted by currency, then largest first."""
-    by_currency: dict[str, dict[str, Decimal]] = defaultdict(dict)
-    for row in rows:
-        by_currency[row.currency][row.category] = row.amount
-    return [
-        {"currency": currency, "category": row["name"], "amount": row["amount"]}
-        for currency, categories in by_currency.items()
-        for row in cost_rows(categories)
-    ]

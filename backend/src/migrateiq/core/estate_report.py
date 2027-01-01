@@ -2,7 +2,8 @@
 
 A caller provides one `EstateWords` and calls `build_estate_reports` with the stored document. The
 document has the fields of docs/azure-assessment-api.md, apart from the names that `EstateWords`
-gives. core/azure_report.py is the example.
+gives. core/azure_report.py is the example. A cloud can also have the fields that are new in
+docs/gcp-assessment-api.md, whose words are then in its `codes`.
 
 Names in the document come from the customer's file. Every text goes through the same functions as
 in core/report.py, which make a hostile one harmless (CLAUDE.md rule 6): `_pdf_literal` for the PDF
@@ -53,6 +54,7 @@ from migrateiq.core.report import (
 )
 
 MAX_PDF_NAMES = 5  # of the subscriptions with one warning
+WITH_COST = ("available", "standard_only")  # the values of `cost_status`
 SERVERS_ONLY = "Servers only"  # a Savings Plan price
 HOURS = (
     "Today's cost is for a real month of 28 to 31 days. AWS prices are for a month of 730 hours,"
@@ -86,10 +88,12 @@ class EstateWords:
     cloud: str  # its name for a reader
     place: str  # "subscription". With an s it is the list of them in the document
     cost_source: str  # `pricing_source` of a bill
-    list_source: str  # and of an estimate
+    list_source: (
+        str | None
+    )  # and of an estimate. None: a result with a date of list prices is refused
     codes: ModuleType  # the tables for the codes, with the names of those in core/azure_words.py
-    data: tuple[tuple[str, str, str], ...]  # label, field of `data` and part of the file
-    csv_columns: _Row  # CSV_COLUMNS with the name of the cloud
+    # Label, field of `data`, and what it comes from: names in `counts` and in `unread`.
+    data: tuple[tuple[str, str, tuple[str, ...]], ...]
     preview: str
     today: str
     see_warnings: str
@@ -98,8 +102,42 @@ class EstateWords:
     not_analysed: str
     items: str
     hidden: str
-    estimate_note: str  # before the figures of an estimate, with {day}
-    estimate: Mapping[str, str]  # a text for a bill, and what an estimate has in its place
+    # What follows "This is an estimate.", with {day}. Without a `list_source` it is empty.
+    estimate_note: str
+    # What an estimate has in place of the texts for a bill: _OF_A_BILL and three of those above.
+    estimate: Mapping[str, str]
+    # Who has the bill, when that is not each place: "billing account". With an s, and _ for the
+    # space, it is the list of them in the document.
+    payer: str = ""
+    no_cost: tuple[str, ...] = ("no_data",)  # the values of `cost_status` for a cost of nothing
+    data_notes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """No cloud can leave out what a reader must know."""
+        said = [self.preview]
+        if self.list_source is not None:
+            bill = (*_OF_A_BILL, self.only_compared, self.shares, self.items)
+            said += [self.estimate.get(text, "") for text in bill]
+            said.append(self.estimate_note if "{day}" in self.estimate_note else "")
+        if not all(text.strip() for text in said):
+            raise ValueError("the words lack a warning")
+
+
+_OF_A_BILL = (
+    HOURS,
+    ALL_PRICED,
+    ALL_ANALYSED,
+    "Today (last month, in the currency)",
+    "Today (last month, USD)",
+    "Today",
+    "Today (USD)",
+    "Their cost today",
+    "Part of their cost today with an unsure AWS price",
+    "Part of today's cost with an unsure AWS price",
+    "Parts of today's cost",
+    "Share of the cost that we analysed",
+    "of today's cost",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +156,7 @@ def _say(move: Mapping[str, Any] | None, text: str, words: EstateWords) -> str:
     """The words for a bill, or those for an estimate."""
     if move is None or _list_prices(move, words) is None:
         return text
-    return words.estimate.get(text, text)
+    return words.estimate[text]
 
 
 def _estimate(move: Mapping[str, Any], words: EstateWords) -> list[str]:
@@ -126,7 +164,7 @@ def _estimate(move: Mapping[str, Any], words: EstateWords) -> list[str]:
     day = _list_prices(move, words)
     if day is None:
         return []
-    return [words.estimate_note.format(day=_day(day))]
+    return [f"This is an estimate. {words.estimate_note.format(day=_day(day))}"]
 
 
 def _money(currency: str, amount: str | None) -> str:
@@ -146,17 +184,23 @@ def _when(estate: Mapping[str, Any]) -> str:
     return "" if estate["month"] is None else f", {_month(estate)}"
 
 
+def _payers(estate: Mapping[str, Any], words: EstateWords) -> list[dict[str, Any]]:
+    """Those with a `cost_status` and warnings."""
+    found: list[dict[str, Any]] = estate[f"{words.payer or words.place}s".replace(" ", "_")]
+    return found
+
+
 def _today_notes(estate: Mapping[str, Any], words: EstateWords) -> list[str]:
     """What has to stand beside today's cost."""
-    places = estate[f"{words.place}s"]
-    missing = sum(one["cost_status"] not in ("available", "no_data") for one in places)
+    payers = _payers(estate, words)
+    missing = sum(one["cost_status"] not in (*WITH_COST, *words.no_cost) for one in payers)
     without = ""
     if missing and estate["cost"]:
         without = (
-            f"This is without {missing:,} of {len(places):,} {words.place}s, whose cost is"
-            " not known."
+            f"This is without {missing:,} of {len(payers):,} {words.payer or words.place}s, whose"
+            " cost is not known."
         )
-    warned = any(one["warnings"] for one in places)
+    warned = any(one["warnings"] for one in payers)
     return [
         note
         for note in (
@@ -166,6 +210,14 @@ def _today_notes(estate: Mapping[str, Any], words: EstateWords) -> list[str]:
             "" if estate["complete"] else INCOMPLETE,
         )
         if note
+    ]
+
+
+def _beside(cost: Mapping[str, Any], words: EstateWords) -> list[tuple[str, str | None]]:
+    """What the bill has besides the total."""
+    return [
+        (words.codes.BESIDE.get(one["code"], words.codes.OTHER_BESIDE), one["amount"])
+        for one in cost.get("not_in_total", ())
     ]
 
 
@@ -201,6 +253,63 @@ def _no_saving(compared: Mapping[str, Any], words: EstateWords) -> str:
     if code is None:
         return ""
     return f"We state no saving. {words.codes.NO_SAVING.get(code, words.codes.OTHER_NO_SAVING)}"
+
+
+def _commitment_notes(move: Mapping[str, Any], words: EstateWords) -> list[str]:
+    """What stands beside the saving, because the customer pays it also after a move."""
+    found = move.get("commitments", ())
+    notes = []
+    if found:
+        days = sorted(one["ends_at"] for one in found if one["ends_at"] is not None)
+        ends = ""
+        if len(found) == 1:
+            count = "1 commitment"
+            ends = f"It ends on {_day(days[0])}." if days else ""
+        else:
+            count = f"{len(found):,} commitments"
+            if days and _day(days[0]) == _day(days[-1]):
+                ends = f"The end date is {_day(days[0])}."
+            elif days:
+                ends = f"The first ends on {_day(days[0])}, the last on {_day(days[-1])}."
+        unknown = len(found) - len(days)
+        if unknown:
+            ends = _join(ends, f"The end date of {unknown:,} is not known.")
+        text = words.codes.COMMITMENTS.format(count=count)
+        if move["comparison"]["no_saving"] is None:
+            text = _join(text, words.codes.COMMITMENTS_AND_SAVING)
+        notes.append(_join(text, ends))
+    if move.get("spend_based_commitments"):
+        notes.append(words.codes.SPEND_BASED_COMMITMENTS)
+    return notes
+
+
+def _commitment(one: Mapping[str, Any], words: EstateWords) -> tuple[str, str, str]:
+    """What it is, what it is for, and when it ends."""
+    months = "" if one["months"] is None else f", {one['months']} months"
+    kind = words.codes.COMMITMENT.get(one["category"], words.codes.OTHER_COMMITMENT)
+    parts = (
+        ("vCPU", one["vcpus"]),
+        ("GiB of memory", one["memory_gib"]),
+        ("GPUs", one["gpus"]),
+        ("GB of Local SSD", one["local_ssd_gib"]),
+        ("licences", one["licences"]),
+    )
+    amounts = ", ".join(f"{amount:,g} {unit}" for unit, amount in parts if amount)
+    end = "End not known" if one["ends_at"] is None else _day(one["ends_at"])
+    return (
+        f"{kind}{months}{'' if one['state'] == 'active' else ', not active yet'}",
+        amounts or NOT_KNOWN,
+        f"{end}, and renews itself" if one["auto_renew"] else end,
+    )
+
+
+def _rest(move: Mapping[str, Any], words: EstateWords) -> list[Mapping[str, Any]]:
+    """What belongs to no item: the parts of the bill that have a code, then the services."""
+    others = [
+        one | {"category": words.codes.OTHER_COST.get(one["code"], words.codes.OTHER_OTHER_COST)}
+        for one in move.get("other_costs", ())
+    ]
+    return [*others, *move["not_analysed"]]
 
 
 def _no_move(estate: Mapping[str, Any], words: EstateWords) -> str:
@@ -284,13 +393,18 @@ def _unread(one: Mapping[str, Any], words: EstateWords) -> str:
 
 
 def _place_facts(one: Mapping[str, Any], words: EstateWords) -> list[str]:
-    """The sentences about one subscription or project. None when all is well."""
+    """The sentences about one subscription, project or billing account. None when all is well."""
     facts = []
-    if one["unread"]:
+    if one.get("unread"):
         facts.append(f"Not read, or only in part: {_unread(one, words)}.")
-    if one["cost_status"] != "available":
-        facts.append(words.codes.COST_STATUS.get(one["cost_status"], words.codes.OTHER_COST_STATUS))
-    facts += [words.codes.WARNING.get(code, words.codes.OTHER_WARNING) for code in one["warnings"]]
+    status = one.get("cost_status", "available")
+    if status != "available":
+        facts.append(words.codes.COST_STATUS.get(status, words.codes.OTHER_COST_STATUS))
+    facts += [
+        words.codes.WARNING.get(code, words.codes.OTHER_WARNING) for code in one.get("warnings", ())
+    ]
+    if one.get("other_projects"):
+        facts.append(words.codes.OTHER_PROJECTS)
     return list(dict.fromkeys(facts))
 
 
@@ -299,15 +413,16 @@ def _data_rows(estate: Mapping[str, Any], words: EstateWords) -> list[tuple[str,
     data = estate["move"]["data"]
     unread = {part for one in estate[f"{words.place}s"] for part in one["unread"]}
 
-    def size(field: str, part: str) -> str:
+    def size(field: str, parts: Sequence[str]) -> str:
         # The result does not say which kind the unknown sizes are of. A disk always has one.
-        unsized = data["unknown_sizes"] and part != "disks" and estate["counts"][part]
+        there = any(estate["counts"].get(part) for part in parts)
+        unsized = data["unknown_sizes"] and "disks" not in parts and there
         amount: str | None = data[field]
-        if amount is None or ((part in unread or unsized) and _is_zero(amount)):
+        if amount is None or ((unread.intersection(parts) or unsized) and _is_zero(amount)):
             return NOT_KNOWN
         return amount
 
-    rows = [(label, size(field, part)) for label, field, part in words.data]
+    rows = [(label, size(field, parts)) for label, field, parts in words.data]
     total = data["total_gb"]
     incomplete = any(amount == NOT_KNOWN for _, amount in rows)
     known = total is not None and not (incomplete and _is_zero(total))
@@ -317,13 +432,14 @@ def _data_rows(estate: Mapping[str, Any], words: EstateWords) -> list[tuple[str,
 def _data_notes(estate: Mapping[str, Any], words: EstateWords) -> list[str]:
     unknown = estate["move"]["data"]["unknown_sizes"]
     unread = {part for one in estate[f"{words.place}s"] for part in one["unread"]}
-    missing = ", ".join(words.codes.UNREAD[part] for _, _, part in words.data if part in unread)
+    parts = dict.fromkeys(part for _, _, parts in words.data for part in parts if part in unread)
+    missing = ", ".join(words.codes.UNREAD[part] for part in parts)
     notes = [DATA]
     if unknown:
         notes.append(f"Without {unknown:,} {'item' if unknown == 1 else 'items'} of unknown size.")
     if missing:
         notes.append(f"Without what could not be read of: {missing}.")
-    return notes
+    return [*notes, *words.data_notes]
 
 
 def _not_priced(move: Mapping[str, Any], words: EstateWords) -> list[str]:
@@ -402,9 +518,10 @@ def _csv_rows(
     estate: Mapping[str, Any], assessment_id: str, generated: str, words: EstateWords
 ) -> Iterator[_Row]:
     move = estate["move"]
-    columns = words.csv_columns
-    yield columns._replace(
-        today=_say(move, columns.today, words), today_usd=_say(move, columns.today_usd, words)
+    yield CSV_COLUMNS._replace(
+        today=_say(move, CSV_COLUMNS.today, words),
+        today_usd=_say(move, CSV_COLUMNS.today_usd, words),
+        resources=f"{words.cloud} resources",
     )
     yield _Row("Report", "Preview", notes=words.preview)
     yield _Row("Report", "Assessment", assessment_id)
@@ -422,6 +539,14 @@ def _csv_rows(
             currency=one["currency"],
             today=one["total"] or NOT_KNOWN,
         )
+        for label, amount in _beside(one, words):
+            yield _Row(
+                "Not in today's cost",
+                label,
+                detail=month,
+                currency=one["currency"],
+                today=amount or NOT_KNOWN,
+            )
     if not estate["cost"]:
         yield _Row(section, "Total", today=NOT_KNOWN)
     for note in _today_notes(estate, words):
@@ -475,6 +600,11 @@ def _csv_comparison(estate: Mapping[str, Any], words: EstateWords) -> Iterator[_
         )
     else:
         yield _Row(section, "Compared items", count=0, notes=_no_saving(compared, words))
+    for note in _commitment_notes(move, words):
+        yield _Row(section, "Commitments", notes=note)
+    for one in move.get("commitments", ()):
+        kind, amounts, end = _commitment(one, words)
+        yield _Row("Commitment", kind, one["id"], one["region"], f"Ends: {end}", notes=amounts)
     yield _Row(
         section,
         "All items with an AWS price",
@@ -509,14 +639,12 @@ def _csv_comparison(estate: Mapping[str, Any], words: EstateWords) -> Iterator[_
         )
     yield _Row(section, notes=NOT_COMPARED if move["not_compared"] else ALL_COMPARED)
     section = "Not analysed"
-    for one in move["not_analysed"]:
+    rest = _rest(move, words)
+    for one in rest:
         yield _Row(
             section, one["category"], currency=one["currency"], today=one["amount"] or NOT_KNOWN
         )
-    yield _Row(
-        section,
-        notes=words.not_analysed if move["not_analysed"] else _say(move, ALL_ANALYSED, words),
-    )
+    yield _Row(section, notes=words.not_analysed if rest else _say(move, ALL_ANALYSED, words))
 
 
 def _csv_items(move: Mapping[str, Any], words: EstateWords) -> Iterator[_Row]:
@@ -555,9 +683,18 @@ def _csv_read(estate: Mapping[str, Any], words: EstateWords) -> Iterator[_Row]:
     for one in estate[f"{words.place}s"]:
         facts = _join(*_place_facts(one, words))
         yield _Row(words.place.capitalize(), one["name"], one["key"], notes=facts)
+    if words.payer:
+        for one in _payers(estate, words):
+            facts = _join(*_place_facts(one, words))
+            yield _Row(words.payer.capitalize(), "", one["key"], notes=facts)
     for label, count in _counts(estate, words):
         yield _Row("What the file holds", label, count=count)
     yield _Row("What the file holds", notes=words.hidden)
+    counted = (estate["move"] or {}).get("counted", ())
+    for one in counted:
+        yield _Row("Only in the bill", one["service"], count=one["count"])
+    if counted:
+        yield _Row("Only in the bill", notes=words.codes.COUNTED)
 
 
 def _saving_words(move: Mapping[str, Any], words: EstateWords) -> str:
@@ -599,6 +736,12 @@ _PLACES = (
     _Column("Cost", 60),
     _Column("Not read, or only in part", 190, lines=4),
 )
+_COMMITMENTS = (
+    _Column("Commitment", 185, lines=4),
+    _Column("For", 180, lines=3),
+    _Column("Ends", 150, lines=2),
+)
+_COUNTED = (_Column("Service", 400, lines=2), _Column("Resources", 115, True))
 # A title, the text below it and the first rows of its table stay on one page.
 _START = 160
 
@@ -626,9 +769,13 @@ def _layout(
     _section(pages, "Preview")
     _paragraph(pages, words.preview)
     _section(pages, f"Today's cost{_when(estate)}")
-    costs = [
-        (f"Total in {c['currency']}", _money(c["currency"], c["total"])) for c in estate["cost"]
-    ]
+    costs = []
+    for c in estate["cost"]:
+        costs.append((f"Total in {c['currency']}", _money(c["currency"], c["total"])))
+        costs += [
+            (f"Not in this total: {label}", _money(c["currency"], amount))
+            for label, amount in _beside(c, words)
+        ]
     _pairs(pages, costs or [("Total", NOT_KNOWN)])
     pages.advance(4)
     _bullets(pages, _today_notes(estate, words))
@@ -700,6 +847,7 @@ def _comparison(pages: _Pages, estate: Mapping[str, Any], words: EstateWords) ->
         rows.append((unsure, _unsure(compared)))
         _pairs(pages, rows)
         pages.advance(4)
+    _commitments(pages, move, words)
     if move["totals"]:
         table = [
             (
@@ -730,6 +878,21 @@ def _comparison(pages: _Pages, estate: Mapping[str, Any], words: EstateWords) ->
     _paragraph(pages, _without_price(move, words))
 
 
+def _commitments(pages: _Pages, move: Mapping[str, Any], words: EstateWords) -> None:
+    """Directly below the saving, which does not take them off."""
+    notes = _commitment_notes(move, words)
+    if notes:
+        _bullets(pages, notes)
+    found = move.get("commitments", ())
+    if found:
+        rows = []
+        for one in _cut(pages, found, len(found), "first"):
+            kind, amounts, end = _commitment(one, words)
+            rows.append((((kind, one["id"]), amounts, end), ""))
+        _table(pages, _COMMITMENTS, rows)
+        pages.advance(4)
+
+
 def _left_out(pages: _Pages, move: Mapping[str, Any], words: EstateWords) -> None:
     pages.ensure(_START)
     _section(pages, "What is not compared, and why")
@@ -754,7 +917,7 @@ def _left_out(pages: _Pages, move: Mapping[str, Any], words: EstateWords) -> Non
     pages.ensure(_START)
     _section(pages, "What we did not analyse")
     by_currency: dict[str, list[Mapping[str, Any]]] = {}
-    for one in move["not_analysed"]:
+    for one in _rest(move, words):
         by_currency.setdefault(one["currency"], []).append(one)
     _paragraph(pages, words.not_analysed if by_currency else _say(move, ALL_ANALYSED, words))
     for currency, costs in by_currency.items():
@@ -791,8 +954,10 @@ def _items(pages: _Pages, move: Mapping[str, Any], words: EstateWords) -> None:
     _paragraph(pages, _say(move, words.items, words))
     pages.advance(4)
     shown = _cut(pages, move["items"], move["items_count"], "first")
-    titles = (f"{words.cloud} resource", *(_say(move, one.title, words) for one in _ITEMS[1:]))
-    table = [replace(one, title=title) for one, title in zip(_ITEMS, titles, strict=True)]
+    table = [replace(_ITEMS[0], title=f"{words.cloud} resource")]
+    for one in _ITEMS[1:]:
+        title = _say(move, one.title, words) if one.title in _OF_A_BILL else one.title
+        table.append(replace(one, title=title))
     _table(pages, table, (_item_row(one, words) for one in shown))
 
 
@@ -804,19 +969,25 @@ def _read(pages: _Pages, estate: Mapping[str, Any], words: EstateWords) -> None:
     _paragraph(pages, words.hidden)
     pages.advance(4)
     concerned: dict[str, list[str]] = {}
-    for one in places:
+    payers = _payers(estate, words) if words.payer else []
+    for one in (*places, *payers):
+        name = f"{one['name']} ({one['key']})" if "name" in one else f"{words.payer} {one['key']}"
         for fact in _place_facts(one, words):
-            concerned.setdefault(fact, []).append(f"{one['name']} ({one['key']})")
+            concerned.setdefault(fact, []).append(name)
     _bullets(pages, (f"{fact} {_named(names)}" for fact, names in concerned.items()))
     # Those with something to know come first, because the PDF can leave out the last ones.
     ordered = sorted(places, key=lambda one: not _place_facts(one, words))
+    status = {one["key"]: one["cost_status"] for one in payers}
     pages.ensure(_START / 2)
     rows = [
         (
             (
                 one["name"],
                 one["key"],
-                "Read" if one["cost_status"] == "available" else NOT_KNOWN,
+                "Read"
+                if (status.get(one["billing_account"]) if words.payer else one["cost_status"])
+                in WITH_COST
+                else NOT_KNOWN,
                 _unread(one, words) or "Nothing",
             ),
             "",
@@ -825,6 +996,14 @@ def _read(pages: _Pages, estate: Mapping[str, Any], words: EstateWords) -> None:
     ]
     first = replace(_PLACES[0], title=words.place.capitalize())
     _table(pages, (first, *_PLACES[1:]), rows)
+    counted = (estate["move"] or {}).get("counted", ())
+    if counted:
+        pages.ensure(_START)
+        _section(pages, "Only in the bill")
+        _paragraph(pages, words.codes.COUNTED)
+        pages.advance(4)
+        # At most 50, and the rest as one.
+        _table(pages, _COUNTED, (((one["service"], f"{one['count']:,}"), "") for one in counted))
 
 
 def _named(names: Sequence[str]) -> str:
@@ -839,7 +1018,8 @@ def _named(names: Sequence[str]) -> str:
 
 
 def _require_presentable(document: Mapping[str, Any], words: EstateWords) -> None:
-    """Rule 13, checked before anything else is read."""
+    """Rule 13, checked before anything else is read. An estimate must say that it is one: it has a
+    date and a source, or neither, and without a month of a bill there are no totals of one."""
     if (
         document.get("kind") != f"{words.code}_estate"
         or document.get("customer_presentable") is not True
@@ -850,8 +1030,17 @@ def _require_presentable(document: Mapping[str, Any], words: EstateWords) -> Non
         )
         or (
             move is not None
-            and _list_prices(move, words) is not None
-            and document.get(f"{words.code}_pricing_source") != words.list_source
+            and document.get(f"{words.code}_pricing_source")
+            != (None if _list_prices(move, words) is None else words.list_source)
+        )
+        or (
+            move is not None and words.list_source is None and _list_prices(move, words) is not None
+        )
+        or (
+            move is not None
+            and _list_prices(move, words) is None
+            and document[words.code]["month"] is None
+            and any(one["total"] is not None for one in move["totals"])
         )
     ):
         raise ReportRefusedError("not_customer_presentable")

@@ -789,6 +789,25 @@ def test_dollars_are_only_from_the_rate_of_google() -> None:
     assert unknown.comparison.aws_on_demand == D("146.00")
 
 
+def test_a_fee_without_dollars_in_another_account_leaves_no_saving() -> None:
+    def beside(amount: str, usd: str | None) -> GcpMovePlan:
+        accounts = [
+            account(paid("servers", "web", CORE, "580")),
+            account(fee(amount, FLEXIBLE, project=None, usd=usd), key="b2", currency="EUR"),
+        ]
+        file = inventory_file(accounts, servers=[vm()])
+        return plan_gcp_move(accept(file), PRICES, SIZES, MUMBAI)
+
+    unknown = beside("5000", None).comparison
+    assert (unknown.no_saving, unknown.saving_on_demand) == (NoSaving.NO_USD, None)
+    assert unknown.saving_savings_plan is None and unknown.today_usd == D("580.00")
+    assert beside("5000", "5400").comparison.no_saving is NoSaving.SHARE_TOO_SMALL
+    assert beside("50", "54").comparison.no_saving is None
+    # Nothing is hidden by a refund, nor by no fee at all.
+    for amount in ("0", "-5"):
+        assert beside(amount, None).comparison.no_saving is None
+
+
 def test_a_fee_is_spread_in_dollars_too() -> None:
     credit = {"type": "COMMITTED_USAGE_DISCOUNT", "amount": "-8500", "usd": "-100"}
     server_row = paid("servers", "web", CORE, "8500", usd="100") | {"credits": [credit]}
@@ -1062,6 +1081,11 @@ def test_a_disk_of_several_servers_is_io2() -> None:
     item = only(plan_gcp_move(accept(file), PRICES, SIZES, MUMBAI))
     assert (item.target, item.aws_on_demand) == ("io2", D("228.50"))  # 100 GiB and 3,600 IOPS
     assert Note.SHARED in item.notes and Note.UNATTACHED not in item.notes
+    # The limit of gp3 is not for io2: a small one keeps its 3,030 IOPS.
+    file = inventory_file([account()], disks=[volume(attached_to=two, size_gib=5)])
+    small = only(plan_gcp_move(accept(file), PRICES, SIZES, MUMBAI))
+    assert (small.target, small.aws_on_demand) == ("io2", D("182.43"))
+    assert Note.LOWER_PERFORMANCE not in small.notes
 
 
 # -- Databases --------------------------------------------------------------------------------
@@ -1117,9 +1141,36 @@ def test_what_a_reader_must_know_about_a_database(
     assert (item.confidence is Confidence.LOW) == low
     for version in ("POSTGRES_14", "POSTGRES_16"):
         assert not one_sql(version=version).notes
-    assert not one_sql(iops=3000, throughput_mibps=140).notes  # what Google includes too
     new = one_sql(engine="mysql", version="MYSQL_8_4")
     assert not new.notes
+
+
+@pytest.mark.parametrize(
+    ("changes", "iops", "mibps"),
+    [
+        ({"storage_gib": 399}, 3_000, 125),
+        ({"storage_gib": 400}, 12_000, 500),
+        ({"storage_gib": 400, "engine": "mysql", "version": "MYSQL_8_4"}, 12_000, 500),
+        (
+            {"storage_gib": 400, "engine": "sqlserver", "version": "SQLSERVER_2022_STANDARD"},
+            3_000,
+            125,
+        ),
+    ],
+)
+def test_only_speed_that_rds_does_not_include_is_named(
+    changes: dict[str, Any], iops: int, mibps: int
+) -> None:
+    def named(**speed: int) -> bool:
+        item = one_sql(**changes, **speed)
+        found = Note.PERFORMANCE_NOT_INCLUDED in item.notes
+        assert (item.confidence is Confidence.LOW) == (found or server)
+        return found
+
+    server = changes.get("engine") == "sqlserver"
+    assert not named(iops=iops, throughput_mibps=mibps)
+    assert named(iops=iops + 1, throughput_mibps=mibps)
+    assert named(iops=iops, throughput_mibps=mibps + 1)
 
 
 def test_the_speed_of_a_database_makes_no_saving() -> None:

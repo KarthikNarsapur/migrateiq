@@ -8,16 +8,18 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from migrateiq.common.errors import ValidationError
-from migrateiq.core import aws_inventory, azure_inventory, inventory
+from migrateiq.core import aws_inventory, azure_inventory, gcp_inventory, inventory
 from migrateiq.core.aws_move import MAX_BOTH_SIDES_DAYS
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.core.tco import InvalidCostError, parse_monthly_cost
 from migrateiq.services.models import (
     CSV_TYPE,
+    ESTATE_SOURCES,
     EXTENSIONS,
     JSON_TYPE,
     SOURCE_ATTRIBUTE,
     SOURCE_AZURE,
+    SOURCE_GCP,
 )
 from migrateiq.services.pricing_source import available_regions, service_price_regions
 
@@ -36,7 +38,7 @@ class UploadRequest:
     file_name: str
     size: int
     content_type: str
-    source: str | None = None  # SOURCE_AZURE, or None
+    source: str | None = None  # one of ESTATE_SOURCES, or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +69,9 @@ class MoveRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class AzureMoveRequest:
-    """The Region that an Azure estate moves to (docs/azure-assessment-api.md)."""
+class EstateMoveRequest:
+    """The Region that an estate of another cloud moves to (docs/azure-assessment-api.md,
+    docs/gcp-assessment-api.md)."""
 
     target_region: str
 
@@ -79,8 +82,9 @@ class AzureMoveRequest:
 def size_limit(content_type: str, source: object = None) -> int:
     """Per-type upload limit. Read at call time so the parser's limits stay the single source."""
     if content_type == JSON_TYPE:
-        azure = source == SOURCE_AZURE
-        return azure_inventory.MAX_BYTES if azure else aws_inventory.MAX_BYTES
+        if source == SOURCE_AZURE:
+            return azure_inventory.MAX_BYTES
+        return gcp_inventory.MAX_BYTES if source == SOURCE_GCP else aws_inventory.MAX_BYTES
     return inventory.MAX_CSV_BYTES if content_type == CSV_TYPE else inventory.MAX_XLSX_BYTES
 
 
@@ -113,9 +117,13 @@ def validate_upload_request(body: Mapping[str, object]) -> UploadRequest:
         raise ValidationError("unsupported_content_type")
     source = None
     if SOURCE_ATTRIBUTE in body:
-        if body[SOURCE_ATTRIBUTE] != SOURCE_AZURE or content_type != JSON_TYPE:
+        source = body[SOURCE_ATTRIBUTE]
+        if (
+            not isinstance(source, str)
+            or source not in ESTATE_SOURCES.values()
+            or content_type != JSON_TYPE
+        ):
             raise ValidationError("invalid_source")
-        source = SOURCE_AZURE
     size = body["size"]
     if type(size) is not int or not 1 <= size <= size_limit(content_type, source):
         raise ValidationError("invalid_size")
@@ -150,19 +158,19 @@ def validate_move(value: object) -> MoveRequest:
     return MoveRequest(target, account == "same", days, sources)
 
 
-type AnyStartRequest = StartRequest | MoveRequest | AzureMoveRequest | None
+type AnyStartRequest = StartRequest | MoveRequest | EstateMoveRequest | None
 
 
 def validate_start_request(body: Mapping[str, object]) -> AnyStartRequest:
     """None for exactly `{}`. A `MoveRequest` for `{"move": {...}}`, of an AWS account assessment,
-    and an `AzureMoveRequest` for `{"target_region": ...}`, of an Azure estate. Whether that is the
+    and an `EstateMoveRequest` for `{"target_region": ...}`, of an estate. Whether that is the
     right body depends on the stored item: services/starting.py checks it."""
     if not body:
         return None
     if set(body) == {"move"}:
         return validate_move(body["move"])
     if set(body) == {"target_region"}:
-        return AzureMoveRequest(_move_region(body["target_region"]))
+        return EstateMoveRequest(_move_region(body["target_region"]))
     _require_exact_fields(body, _START_FIELDS)
     cost = body["current_monthly_cost"]
     if not isinstance(cost, str):

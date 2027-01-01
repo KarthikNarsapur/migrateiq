@@ -178,7 +178,7 @@ sentence, never an error.
 - **Refusal (rule 13):** nothing is built unless `kind` is `azure_estate`, `customer_presentable` is exactly `True`, `pricing_source` is
   `azure-cost-management` and, when `move` is not null, `advice_pricing_source` is `aws-price-list`.
 - **Estimate:** a file without any cost can have Azure's list prices instead (`azure_prices_as_of`, and then `azure_pricing_source` must be
-  `azure-retail-prices`). Both files say first that this is an estimate and not what the customer pays, and call the amounts list prices.
+  `azure-retail-prices`). One without the other, or totals with neither a `month` nor the date, are refused. Both files say first that this is an estimate and not what the customer pays, and call the amounts list prices.
 - **Order of the PDF:** the note that this is a preview, today's cost for each currency, the comparison with its limits, what is not compared
   and why, what is not analysed, the items, what was read from Azure, the data to move, what is not priced, and the cost by service.
 - **Amounts:** null reads "Not known" or "Not priced", never zero. Currencies are never added up. A saving below zero reads
@@ -207,3 +207,19 @@ method, integration and the CORS preflight need no bootstrap change.
 - Orphaned report objects from losing attempts expire with the `results/` lifecycle (retention
   plus margin), not sooner.
 - No per-tenant rate limit on download links (plan section 7).
+
+## Google Cloud to AWS assessments
+
+`core/gcp_report.py` builds the PDF and the CSV from the stored document of `docs/gcp-assessment-api.md`, with the layout that Azure uses
+(`core/estate_report.py`). `core/gcp_words.py` has the sentence for each code; `tests/test_gcp_report.py` fails if a code of the mapping or of
+the file has none.
+
+- **Refusal (rule 13):** nothing is built unless `kind` is `gcp_estate`, `customer_presentable` is exactly `True`, `pricing_source` is
+  `gcp-billing-export` and, when `move` is not null, `advice_pricing_source` is `aws-price-list`. Totals without a `month` are refused, and so
+  is every estimate at list prices, because there is no source for one yet.
+- **Today's cost:** the total in the customer's currency is without tax and without one-time credits. Both are shown below it with their
+  amounts. The comparison is in USD.
+- **Beside the saving:** the running commitments with their end dates, because the customer pays them also after a move.
+- **Preview:** the first part says that the figures have not been checked against a real bill.
+- **Only in the bill:** services that the file only counts, such as Cloud Run. They are not compared.
+- **Data to move:** the size, and that Google waives its charge for sending the data out only on request, for a customer who leaves.
