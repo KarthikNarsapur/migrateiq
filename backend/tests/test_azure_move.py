@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import fields
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -188,7 +188,7 @@ def member(name: str, of: str = "pool", on: str = "sql", **changes: Any) -> dict
 
 def flexible(name: str = "pg", **changes: Any) -> dict[str, Any]:
     own = {"id": f"s1/rg/{name}", "name": name, "kind": "postgresql", "memory_gib": 8}
-    return database(**own, licence=None, sku="Standard_D2ds_v5") | changes
+    return database(**own, licence=None, sku="Standard_D2ds_v5", engine_version="16") | changes
 
 
 def managed(name: str = "mi", **changes: Any) -> dict[str, Any]:
@@ -607,7 +607,8 @@ def test_postgresql_gets_the_cheapest_class_that_is_large_enough() -> None:
     # Not db.m6i.large, which is smaller and dearer, nor the cheap old ones.
     assert (item.target, item.multi_az) == ("db.r6g.large", False)
     assert item.aws_on_demand == D("185.70")  # 0.25 x 730 + 32 x 0.1
-    assert item.notes == (Note.TODAY_HAS_BACKUPS,) and item.confidence is Confidence.NORMAL
+    # The bill does not show what else is in the cost of a database.
+    assert item.notes == (Note.TODAY_HAS_BACKUPS,) and item.confidence is Confidence.LOW
     assert not item.reasons and item.aws_savings_plan is None
     # A plan is for servers only: a database costs the same in both totals.
     assert plan.comparison.aws_savings_plan == plan.comparison.aws_on_demand == D("185.70")
@@ -938,6 +939,118 @@ def test_a_cost_that_is_not_only_from_blobs_is_no_saving(sku: str) -> None:
     assert only(plan).reasons == (Reason.COST_NOT_ONLY_BLOBS,)
     assert only(plan).aws_on_demand == D("3.00")
     assert plan.totals[0].not_compared == D("3.76")
+
+
+# What a bill has and the AWS price has not. The file has one amount for each resource.
+
+
+def billed_database(category: str, amount: str, row: dict[str, Any], **more: Any) -> AzureMovePlan:
+    plan = move(paid("databases", row["name"], category, amount), databases=[row], **more)
+    check(plan)
+    assert plan.totals[0].total == D(amount)
+    return plan
+
+
+@pytest.mark.parametrize(
+    ("row", "category", "amount"),
+    [
+        # 230.00 for the server, and 0.057 for each of the 9,400 IOPS above those that are free.
+        (flexible(kind="mysql", storage_gib=100, iops=10_000), MYSQL, "765.80"),
+        (flexible(storage_gib=100, iops=10_000), POSTGRESQL, "765.80"),
+        (managed(storage_gib=1024, iops=6400), INSTANCE, "1077.05"),
+    ],
+)
+def test_paid_speed_of_a_database_is_no_saving(
+    row: dict[str, Any], category: str, amount: str
+) -> None:
+    plan = billed_database(category, amount, row)
+    item = only(plan)
+    assert item.reasons == (Reason.FASTER_THAN_PRICED,)
+    assert Note.PERFORMANCE_NOT_INCLUDED in item.notes and item.aws_on_demand is not None
+    assert plan.totals[0].not_compared == D(amount) and plan.totals[0].compared == 0
+    assert plan.comparison.saving_on_demand is None
+    # The AWS price has 3,000 IOPS, so up to there both sides are for the same.
+    assert only(billed_database(category, amount, row | {"iops": 3000})).reasons == ()
+    assert only(billed_database(category, amount, row | {"iops": None})).reasons == ()
+    # Without a cost it is only a note.
+    assert only(move(databases=[row])).reasons == (Reason.NO_COST,)
+
+
+def test_one_fast_database_stops_the_whole_logical_server() -> None:
+    rows = [db("orders"), db("shop", iops=3001)]
+    costs_of_both = [paid("databases", f"sql/{one['name']}", SQL, "900") for one in rows]
+    assert only(move(*costs_of_both, databases=rows)).reasons == (Reason.FASTER_THAN_PRICED,)
+
+
+@pytest.mark.parametrize(("replicas", "compared"), [(0, True), (1, True), (2, False)])
+def test_paid_replicas_that_have_no_price_are_no_saving(replicas: int, compared: bool) -> None:
+    row = db(replicas=replicas, high_availability=replicas > 0, tier="Hyperscale")
+    item = only(move(paid("databases", "sql/orders", SQL, "3000"), databases=[row]))
+    assert item.reasons == (() if compared else (Reason.UNPRICED_REPLICAS,))
+
+
+@pytest.mark.parametrize(
+    ("kind", "version", "month", "paid_for"),
+    [
+        ("postgresql", "13", "2026-09", True),
+        ("postgresql", "13", "2026-08", False),
+        ("postgresql", "11.22", "2026-11", True),
+        ("postgresql", "14", "2027-01", False),
+        ("postgresql", "14", "2027-02", True),
+        ("postgresql", "16", "2027-02", False),
+        ("mysql", "5.7", "2026-10", True),
+        ("mysql", "5.7.44", "2026-09", False),
+        ("mysql", "8.0.21", "2027-01", False),
+        ("mysql", "8.0.21", "2027-02", True),
+        ("mysql", "8.4", "2027-02", False),
+        ("mysql", None, "2027-02", False),
+        ("sql_managed_instance", "13", "2027-02", False),
+    ],
+)
+def test_extended_support_is_no_saving(
+    kind: str, version: str | None, month: str, paid_for: bool
+) -> None:
+    row = flexible(kind=kind, engine_version=version)
+    if kind == "sql_managed_instance":
+        row = managed("pg", engine_version=version)
+    category = {"mysql": MYSQL, "postgresql": POSTGRESQL}.get(kind, INSTANCE)
+    year, number = map(int, month.split("-"))
+    after = f"{year + number // 12}-{number % 12 + 1:02}-22T10:00:00Z"
+    cost = costs([paid("databases", "pg", category, "900")]) | {"month": month}
+    plan = move(subscriptions=[subscription("s1", cost)], databases=[row], collected_at=after)
+    assert (only(plan).reasons == (Reason.EXTENDED_SUPPORT,)) is paid_for
+    assert paid_for or not only(plan).reasons
+
+
+def test_a_large_premium_disk_can_have_paid_bursting() -> None:
+    def costing(amount: str, **changes: Any) -> AzureMovePlan:
+        speed = {"iops": 5000, "throughput_mibps": 200}
+        row = volume(**({"type": "Premium_LRS", "size_gib": 1024} | speed | changes))
+        plan = move(paid("disks", "data", STORAGE, amount), disks=[row])
+        check(plan)
+        assert plan.totals[0].total == D(amount)
+        return plan
+
+    price = only(costing("130")).aws_on_demand
+    assert price is not None
+    limit = (price / D("0.65")).quantize(D("0.01"), rounding=ROUND_DOWN)
+    usual = costing(str(limit))
+    assert only(usual).reasons == ()
+    assert only(usual).notes == (Note.TODAY_CAN_HAVE_BURSTING,)
+    assert only(usual).confidence is Confidence.LOW
+    assert usual.comparison.low_confidence_usd == usual.comparison.today_usd
+    # The fee for bursting and for its operations.
+    more = costing(str(limit + D("34.41")))
+    assert only(more).reasons == (Reason.COST_NOT_ONLY_DISK,)
+    assert more.comparison.saving_on_demand is None
+    # Azure has paid bursting only for Premium SSD above 512 GiB.
+    for other in ({"size_gib": 512}, {"type": "PremiumV2_LRS"}, {"type": "StandardSSD_LRS"}):
+        item = only(costing("130", **other))
+        assert Note.TODAY_CAN_HAVE_BURSTING not in item.notes and item.reasons == ()
+        assert item.confidence is Confidence.NORMAL
+    assert Note.TODAY_CAN_HAVE_BURSTING in only(costing("130", size_gib=513)).notes
+    without = only(move(disks=[volume(type="Premium_LRS", size_gib=1024)]))
+    assert without.notes == () and without.confidence is Confidence.NORMAL
 
 
 def test_the_limits_are_in_dollars() -> None:

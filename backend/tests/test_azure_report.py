@@ -214,7 +214,12 @@ OF_A_BILL = {
     Reason.COUNT_CAN_DIFFER,
     Reason.PRICE_FAR_BELOW_COST,
     Reason.COST_NOT_ONLY_BLOBS,
+    Reason.COST_NOT_ONLY_DISK,
+    Reason.FASTER_THAN_PRICED,
+    Reason.UNPRICED_REPLICAS,
+    Reason.EXTENDED_SUPPORT,
     Note.TODAY_HAS_BACKUPS,
+    Note.TODAY_CAN_HAVE_BURSTING,
     Note.TODAY_HAS_REQUESTS,
 }
 
@@ -355,11 +360,14 @@ class TestWords:
             (azure_words.NO_SAVING["too_few_azure_prices"], azure_move.MIN_PRICED_SHARE),
             (reason["price_far_below_cost"], azure_move.MIN_REAL_TO_LIST),
             (reason["cost_not_only_blobs"], azure_move.MIN_BLOB_TO_COST),
+            (reason["cost_not_only_disk"], azure_move.MIN_BURST_DISK_TO_COST),
         ):
             assert f" than {number:.0%}".replace("%", " percent") in text
         assert azure_move.MIN_HISTORY_HOURS == 7 * 24 and "one week" in note["short_history"]
         assert azure_move.USAGE_WINDOW.days == 14 and "14 days" in note["ran_part_of_the_time"]
         assert f"{azure_move.GP3_IOPS:,} IOPS" in note["performance_not_included"]
+        assert f"{azure_move.GP3_IOPS:,} IOPS" in reason["faster_than_priced"]
+        assert f"{azure_move.MAX_FREE_BURST_GIB} GiB" in note["today_can_have_bursting"]
         assert f"{azure_move.STANDARD_EDITION_GIB} GiB" in note["above_standard_edition"]
         assert f"{azure_move.MANY_DATABASES} databases" in note["many_databases"]
         assert f"{azure_move.MAX_DATABASE_GIB // 1024} TiB" in note["storage_above_limit"]

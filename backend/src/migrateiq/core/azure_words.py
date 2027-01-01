@@ -68,6 +68,21 @@ REASON = {
         "The S3 price is less than 80 percent of today's cost, so that cost seems to be for more "
         "than blobs."
     ),
+    "cost_not_only_disk": (
+        "The EBS price is less than 65 percent of today's cost, so that cost seems to be for more "
+        "than the disk, such as paid bursting."
+    ),
+    "faster_than_priced": (
+        "It has more than 3,000 IOPS in Azure. Today's cost is also for that speed, and the AWS "
+        "price is not. The file does not show how much of the cost it is."
+    ),
+    "unpriced_replicas": (
+        "Today's cost is for more than one replica, and the AWS price is for at most one standby."
+    ),
+    "extended_support": (
+        "Azure charges extended support for its old engine version. The file does not show how "
+        "much of today's cost it is, and the AWS price does not have it."
+    ),
     "second_region": "It keeps copies in a second region. The AWS price has no second copy.",
     "premium_storage": "It is premium storage. S3 Standard is slower to answer.",
     "zone_copies": (
@@ -144,9 +159,16 @@ NOTE = {
     "replicas_not_included": (
         "It has more than one paid replica. The AWS price has at most one standby."
     ),
-    "today_has_backups": "Today's cost includes its backups. The AWS price does not.",
+    "today_has_backups": (
+        "Today's cost includes its backups, and any other extras such as paid disk operations. "
+        "The AWS price does not, and the file does not show how much they are."
+    ),
     "today_has_requests": (
         "Today's cost includes requests, and any files, queues and tables. The AWS price does not."
+    ),
+    "today_can_have_bursting": (
+        "Azure offers paid bursting for Premium disks above 512 GiB. If it is on, today's cost "
+        "includes it, and the AWS price does not. The file does not show it."
     ),
     "slower_storage": "It has blobs in premium storage. S3 Standard is slower to answer.",
 }
