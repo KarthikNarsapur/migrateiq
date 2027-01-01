@@ -33,6 +33,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 from typing import Any, NoReturn
 
 from botocore.exceptions import ClientError
@@ -497,7 +498,16 @@ def process_assessment(
         else:
             built = _aws_account(data, move, move_refused, assessment_id, deadline, logger)
         outcome = _finish_file(
-            kind, built, tenant, assessment_id, repo, s3, settings, deadline, logger
+            kind,
+            built,
+            CONNECTION_ATTRIBUTE in item,
+            tenant,
+            assessment_id,
+            repo,
+            s3,
+            settings,
+            deadline,
+            logger,
         )
         _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger, correlation_id)
         return outcome
@@ -657,6 +667,7 @@ def _estate(
 def _finish_file(
     kind: str,
     built: _Built | AwsInventoryError | AzureInventoryError | GcpInventoryError,
+    connected: bool,
     tenant: TenantContext,
     assessment_id: str,
     repo: TenantRepository,
@@ -665,7 +676,8 @@ def _finish_file(
     deadline: Deadline,
     logger: Any,
 ) -> Outcome:
-    """Store the result of an inventory file and end the assessment."""
+    """Store the result of an inventory file and end the assessment. `connected` is whether we
+    wrote the file ourselves: only then may the reports say that we read the account."""
     sk = assessment_sk(assessment_id)
     if not isinstance(built, _Built):
         logger.warning("assessment_invalid", error_count=1)
@@ -689,6 +701,7 @@ def _finish_file(
         KIND_AZURE_ESTATE: build_azure_reports,
         KIND_GCP_ESTATE: build_gcp_reports,
     }[kind]
+    build = partial(build, connected=connected)
     report_keys = _file_reports(build, document, stem, s3, settings, deadline, logger)
     outcome = settle(
         repo,

@@ -103,6 +103,6 @@ Phase-0 (pilot) is on-premises to AWS only: RVTools-style CSV or XLSX inventory 
 | P3-3 | Google stage 2: move the common parts out of the Azure code | done, reviewed | - |
 | P3-4 | Google stages 3 to 7: script, list prices, mapping, API and reports, page | open; list prices need the owner's API key | - |
 | P3-5 | Google stage 8: real test. Needs an own Google Cloud account with the detailed billing export | with the owner | - |
-| P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | open, minor | - |
+| P1-8 | CSV reports opened with `;` as separator: a name such as `a;=1+1` can become a formula cell. Both products | fixed, `reports.md` | - |
 
 Phase-1 starts after T5-8, on the gate above, with accuracy shown by T5-10 instead of a real export (T4-7). The plan for AWS to AWS is `docs/phase-1-plan.md` (approved 2026-12-22, stage 1 in progress). Azure and GCP come later and still need an inventory tool chosen.

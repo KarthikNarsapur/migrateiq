@@ -168,6 +168,14 @@ report key. Age decides rather than S3 because, once the lifecycle has removed t
 `HeadObject` answers `AccessDenied` (no `s3:ListBucket`), which must stay a 500. The helpers are
 shared with `assessment_get` (`past_ttl`, `past_retention` in `services/models.py`).
 
+**Separators.** A spreadsheet can also open the file with `;` or a tab between the columns. It then ignores our quotes, and the part of a cell after
+a `;`, a tab or a line break becomes a cell of its own. So a formula sign there gets a `'` in front too: `a;=1+1` becomes `a;'=1+1`. A name without
+such a sign right after a separator stays as it is. Other separators, such as a space or `|`, must be chosen by hand and are not covered.
+
+**Where the figures come from.** A user can change a file before the upload and forward the report. So every report of an uploaded file says beside the
+main figure that MigrateIQ did not check the file, and calls no cost of it real. Only when MigrateIQ read the account through a connection (the
+assessment has a `connection_id`, which no request can set) it says that instead.
+
 ## Azure to AWS assessments
 
 `core/azure_report.py` builds the PDF and the CSV from the stored document of `docs/azure-assessment-api.md`, with the writer and

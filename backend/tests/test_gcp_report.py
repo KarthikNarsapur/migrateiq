@@ -30,7 +30,7 @@ from migrateiq.core.aws_costs import MIN_HISTORY_HOURS
 from migrateiq.core.aws_move import MIN_PRICED_SHARE, MIN_REAL_TO_LIST
 from migrateiq.core.gcp_move import Kind, NoSaving, Note, OtherCost, Reason
 from migrateiq.core.gcp_report import build_gcp_reports
-from migrateiq.core.report import FORMULA_TRIGGERS, ReportRefusedError, Reports
+from migrateiq.core.report import FORMULA_TRIGGERS, ReportRefusedError, Reports, source_note
 from migrateiq.services.gcp_estate import _NOT_IN_TOTAL
 from report_helpers import GENERATED_AT, csv_cells, pdf_objects, pdf_text
 
@@ -316,6 +316,7 @@ class TestContent:
             build(document()),
             gcp_report.PREVIEW,
             gcp_report.TODAY,
+            source_note("Google Cloud", connected=False),
             gcp_report.ONLY_COMPARED,
             gcp_report.SHARES,
             gcp_report.NOT_ANALYSED,
@@ -326,6 +327,18 @@ class TestContent:
             gcp_words.COUNTED,
             "Not read, or only in part: Spanner.",
         )
+
+    def test_the_source_stands_between_the_total_and_the_comparison(self) -> None:
+        reports = build(document())
+        text, note = text_of(reports), source_note("Google Cloud", connected=False)
+        assert "file" in note and "did not check" in note and "real cost" not in text
+        assert text.index("Total in INR") < text.index(note) < text.index("The comparison with")
+        in_both(build(without_move()), note)
+
+    def test_a_reading_by_us_does_not_speak_of_an_uploaded_file(self) -> None:
+        reports = build_gcp_reports(document(), generated_at=GENERATED_AT, connected=True)
+        in_both(reports, source_note("Google Cloud", connected=True))
+        assert "uploaded" not in text_of(reports) + all_cells(reports)
 
     def test_the_total_is_in_the_currency_and_the_comparison_in_dollars(self) -> None:
         reports = build(document())
