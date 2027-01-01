@@ -130,8 +130,9 @@ export function describeError(error: unknown, context: ErrorContext = "default")
     return { text: "The service returned an unexpected answer. Try again later.", correlationId: null };
   }
   if (error instanceof ApiError) {
-    const text =
-      error.status === 400
+    const text = error.limitReached
+      ? "You have reached the limit of 30 uploads a day. Try again in 24 hours."
+      : error.status === 400
         ? "The request was not accepted. Check the file, the monthly cost and the AWS Region, then try again."
         : error.status === 403 || error.status === 404
           ? "This assessment was not found."

@@ -60,6 +60,28 @@ signs the form first and then writes the item, so a signing failure leaves nothi
 - Limits are per type: CSV 5 MiB, xlsx 10 MiB and AWS inventory `.json` 10 MiB and Azure inventory `.json` 20 MiB, the same
   constants the parsers use. What differs for the `.json` files is in `docs/aws-assessment-api.md` and `docs/azure-assessment-api.md`.
 
+**Limit.** A tenant gets 30 forms a day (UTC), then 429 `limit_reached`. Each form takes one
+numbered slot with a create that fails if the slot exists (`services/limits.py`), so parallel
+calls cannot go over it. The function may only create items, so a slot is not given back if the
+write after it fails.
+
+**A form can be used more than once.** Until it expires, S3 takes the same form again and again,
+and keeps, scans and charges for each copy. This is not closed:
+
+- AWS documents `If-None-Match` for `PutObject`, `CompleteMultipartUpload` and `CopyObject`. We
+  found nothing that says it works for the browser form (POST), and it was not tried on a real
+  bucket. A bucket rule that demands it would also stop our own writes and the scanner's.
+- A check in the worker saves nothing: the scan starts when the copy arrives, and the boundary
+  allows no `s3:DeleteObjectVersion`. The result is safe without it, because the worker reads
+  exactly the version whose scan tag it checked.
+- A pre-signed PUT with a signed `If-None-Match: *` and a signed length would probably allow one
+  upload for each link. It changes the site, the CORS rule and the way the size is limited, and
+  must be tried on a real bucket first.
+
+What limits it now: 30 forms a day, 5 minutes each, the size in the form, removal of replaced
+versions after 1 day (the shortest that S3 offers), and the alarm on the number of scans
+(`docs/alarms.md`).
+
 ## Inventory formats
 
 The parser is `core/inventory.py`; the RVTools column aliases are data in
