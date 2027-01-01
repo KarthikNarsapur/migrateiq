@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "MigrateIQ backend: Lambda handlers, core logic and shared building blocks."
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "aws-lambda-powertools==3.42.0",
+    "aws-lambda-powertools==3.42.1",
     # Inventory parsing. defusedxml is not optional: it makes openpyxl reject XML entity
     # expansion (billion laughs) and external entities (XXE) in uploaded workbooks.
     "defusedxml==0.7.1",
@@ -21,7 +21,7 @@ dev = [
     "boto3==1.45.0",
     "moto[dynamodb]==5.2.7",
     "pytest==9.2.0",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 
 [tool.setuptools.packages.find]
