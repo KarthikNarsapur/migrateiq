@@ -66,6 +66,7 @@ from migrateiq.core.estate_move import (
     optional_cents,
     price_servers,
     ran_part_time,
+    rds_speed,
     sum_of,
     too_few_prices,
     totals,
@@ -102,6 +103,20 @@ STANDARD_EDITION_GIB: Final = 128
 MANY_DATABASES: Final = 30  # on one RDS for SQL Server instance. Not checked (docs/azure-move.md)
 # Blobs alone cost about as much on S3. Below this share, much of the cost is from something else.
 MIN_BLOB_TO_COST: Final = Decimal("0.8")
+# Azure has paid bursting only for Premium SSD above this size, and the file does not show it. For a
+# disk without it, gp3 costs 0.67 to 0.94 of Azure's list price (docs/azure-move.md).
+MAX_FREE_BURST_GIB: Final = 512
+MIN_BURST_DISK_TO_COST: Final = Decimal("0.65")
+# The first month in which Azure charges extended support, by the start of the version. The charge
+# is automatic. Read in Microsoft's documentation on 2026-12-28.
+EXTENDED_SUPPORT_FROM: Final[Mapping[tuple[str, str], str]] = {
+    ("postgresql", "11"): "2026-09",
+    ("postgresql", "12"): "2026-09",
+    ("postgresql", "13"): "2026-09",
+    ("postgresql", "14"): "2027-02",
+    ("mysql", "5.7"): "2026-10",
+    ("mysql", "8.0"): "2027-02",
+}
 
 
 class Kind(StrEnum):
@@ -139,6 +154,10 @@ class Reason(StrEnum):
     COUNT_CAN_DIFFER = "count_can_differ"  # a scale set had other numbers of servers last month
     PRICE_FAR_BELOW_COST = "price_far_below_cost"  # more in the cost than the price is for
     COST_NOT_ONLY_BLOBS = "cost_not_only_blobs"
+    COST_NOT_ONLY_DISK = "cost_not_only_disk"
+    FASTER_THAN_PRICED = "faster_than_priced"  # a database, and Azure's cost has that speed
+    UNPRICED_REPLICAS = "unpriced_replicas"
+    EXTENDED_SUPPORT = "extended_support"
     SECOND_REGION = "second_region"
     PREMIUM_STORAGE = "premium_storage"
     ZONE_COPIES = "zone_copies"  # of a disk
@@ -175,6 +194,7 @@ class Note(StrEnum):
     REPLICAS = "replicas_not_included"
     TODAY_HAS_BACKUPS = "today_has_backups"
     TODAY_HAS_REQUESTS = "today_has_requests"  # and files, queues and tables
+    TODAY_CAN_HAVE_BURSTING = "today_can_have_bursting"
     SLOWER_STORAGE = "slower_storage"
 
 
@@ -482,15 +502,14 @@ class _Databases:
                 raw.notes.add(Note.MANY_DATABASES)
         else:
             memory = Decimal(str(first.memory_gib))
-        self._notes(raw, own, storage)
+        engine = _ENGINES.get(first.kind, _SQL_ENGINE)
+        self._notes(raw, own, storage, rds_speed(engine[0], storage)[0])
         burstable = not sql and first.tier.casefold() == "burstable"
-        self._rds.price(
-            raw, _ENGINES.get(first.kind, _SQL_ENGINE), vcores, memory, storage, burstable
-        )
+        self._rds.price(raw, engine, vcores, memory, storage, burstable)
         return raw
 
     @staticmethod
-    def _notes(raw: _Raw, own: Sequence[Database], storage: Decimal) -> None:
+    def _notes(raw: _Raw, own: Sequence[Database], storage: Decimal, iops: int) -> None:
         for note, applies in {
             Note.ONE_SERVER: len(raw.resources) > 1,
             Note.STORAGE_ABOVE_LIMIT: storage > MAX_DATABASE_GIB,
@@ -498,7 +517,7 @@ class _Databases:
             Note.NEW_LICENCE_COST: any(one.licence == "BasePrice" for one in own),
             # Multi-AZ has one copy.
             Note.REPLICAS: any(one.replicas > 1 for one in own),
-            Note.PERFORMANCE_NOT_INCLUDED: any((one.iops or 0) > GP3_IOPS for one in own),
+            Note.PERFORMANCE_NOT_INCLUDED: any((one.iops or 0) > iops for one in own),
         }.items():
             if applies:
                 raw.notes.add(note)
@@ -622,11 +641,55 @@ def _read_bill(inventory: AzureInventory, raw: Sequence[_Raw]) -> Mapping[tuple[
     return rest
 
 
+def _check_database(one: _Raw, month: str | None) -> None:
+    """The bill has one amount for each database, with everything that Azure charges for it. What
+    the file shows to be in it, and is not in the AWS price, leaves no saving. The rest, such as
+    backups, cannot be seen: every cost of a database is unsure."""
+    if one.today is None or one.on_demand is None:
+        return
+    one.low = True
+    if Note.PERFORMANCE_NOT_INCLUDED in one.notes:
+        one.reasons.add(Reason.FASTER_THAN_PRICED)
+    if Note.REPLICAS in one.notes:
+        one.reasons.add(Reason.UNPRICED_REPLICAS)
+    if any(_has_extended_support(database, month) for database in one.databases):
+        one.reasons.add(Reason.EXTENDED_SUPPORT)
+
+
+def _has_extended_support(database: Database, month: str | None) -> bool:
+    parts = (database.engine_version or "").split(".")
+    version = ".".join(parts[: 2 if database.kind == "mysql" else 1])
+    start = EXTENDED_SUPPORT_FROM.get((database.kind, version))
+    return start is not None and month is not None and month >= start
+
+
+def _check_bursting(one: _Raw) -> None:
+    if one.today is None or one.on_demand is None:
+        return
+    one.low = True
+    one.notes.add(Note.TODAY_CAN_HAVE_BURSTING)
+    if one.usd is not None and one.on_demand < one.usd * MIN_BURST_DISK_TO_COST:
+        one.reasons.add(Reason.COST_NOT_ONLY_DISK)
+
+
 def _check_both_sides(inventory: AzureInventory, raw: Iterable[_Raw]) -> None:
     months = {s.key: s.cost.month for s in inventory.subscriptions}
+    can_burst = {
+        disk.id
+        for disk in inventory.disks
+        if disk.type.startswith("Premium_") and disk.size_gib > MAX_FREE_BURST_GIB
+    }
     for one in raw:
-        check_cost(one, months[one.id.split("/", 1)[0]])
-        if one.kind is not Kind.STORAGE or one.on_demand is None or one.usd is None:
+        month = months[one.id.split("/", 1)[0]]
+        check_cost(one, month)
+        if one.kind is Kind.DATABASE:
+            _check_database(one, month)
+        elif one.kind is Kind.DISK and one.id in can_burst:
+            _check_bursting(one)
+        if one.kind is not Kind.STORAGE or one.on_demand is None or one.today is None:
+            continue
+        one.low = True  # requests, files and queues can be in the cost
+        if one.usd is None:
             continue
         other = one.reasons & {Reason.SECOND_REGION, Reason.PREMIUM_STORAGE}
         if not other and one.on_demand < one.usd * MIN_BLOB_TO_COST:

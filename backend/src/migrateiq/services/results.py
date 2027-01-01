@@ -100,7 +100,12 @@ def _azure_estate(document: dict[str, Any]) -> dict[str, Any]:
         raise InternalError("result_corrupt")
     # One stored before this field existed has none, and is not an estimate.
     move = {"azure_prices_as_of": None} | move
-    if move["azure_prices_as_of"] and document.get(ESTIMATE_SOURCE) != AZURE_RETAIL_SOURCE:
+    # An estimate without its date would look like a bill, so it must not have a source, or totals
+    # without the month of a bill.
+    is_bill = move["azure_prices_as_of"] is None
+    if document.get(ESTIMATE_SOURCE) != (None if is_bill else AZURE_RETAIL_SOURCE) or (
+        is_bill and estate.get("month") is None and move.get("totals")
+    ):
         raise ServiceUnavailableError("result_not_customer_presentable")
     return estate | {"move": move | {"items": move["items"][:MAX_ITEMS_SHOWN]}}
 

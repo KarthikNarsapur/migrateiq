@@ -18,7 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Final
 
-from migrateiq.core.aws_costs import GP3_IOPS
+from migrateiq.core.aws_costs import GP3_IOPS, GP3_MIBPS
 from migrateiq.core.aws_move import (
     MIN_PRICED_SHARE,
     MIN_REAL_TO_LIST,
@@ -65,6 +65,13 @@ MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
 USAGE_WINDOW: Final = timedelta(days=14)
 WINDOW_HOURS: Final = 14 * 24
 ALWAYS_ON_SHARE: Final = Decimal("0.95")
+# gp3 of RDS for these engines is striped from this size on, and then includes more speed. From
+# search results of AWS's RDS user guide, 2027-01-01: the page itself could not be read, so it still
+# has to be checked (docs/azure-move.md).
+RDS_STRIPED_ENGINES: Final = frozenset({"postgres", "mysql"})
+RDS_STRIPED_GIB: Final = 400
+RDS_STRIPED_IOPS: Final = 12_000
+RDS_STRIPED_MIBPS: Final = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +288,13 @@ def price_servers(
         report = size_servers([server for _, server in wanted], provider, options)
         for (raw, _), sizing in zip(wanted, report.results, strict=True):
             _price_server(raw, sizing, prices)
+
+
+def rds_speed(engine: str, storage_gib: Decimal) -> tuple[int, int]:
+    """IOPS and MiB/s that the price of `Rds.price` includes."""
+    if engine in RDS_STRIPED_ENGINES and storage_gib >= RDS_STRIPED_GIB:
+        return RDS_STRIPED_IOPS, RDS_STRIPED_MIBPS
+    return GP3_IOPS, GP3_MIBPS
 
 
 class Rds:

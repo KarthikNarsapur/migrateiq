@@ -178,7 +178,7 @@ sentence, never an error.
 - **Refusal (rule 13):** nothing is built unless `kind` is `azure_estate`, `customer_presentable` is exactly `True`, `pricing_source` is
   `azure-cost-management` and, when `move` is not null, `advice_pricing_source` is `aws-price-list`.
 - **Estimate:** a file without any cost can have Azure's list prices instead (`azure_prices_as_of`, and then `azure_pricing_source` must be
-  `azure-retail-prices`). Both files say first that this is an estimate and not what the customer pays, and call the amounts list prices.
+  `azure-retail-prices`). One without the other, or totals with neither a `month` nor the date, are refused. Both files say first that this is an estimate and not what the customer pays, and call the amounts list prices.
 - **Order of the PDF:** the note that this is a preview, today's cost for each currency, the comparison with its limits, what is not compared
   and why, what is not analysed, the items, what was read from Azure, the data to move, what is not priced, and the cost by service.
 - **Amounts:** null reads "Not known" or "Not priced", never zero. Currencies are never added up. A saving below zero reads
