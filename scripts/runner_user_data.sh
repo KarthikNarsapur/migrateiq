@@ -6,7 +6,7 @@ set -euo pipefail
 
 apt-get -o DPkg::Lock::Timeout=300 update
 DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y \
-  curl git jq tar unzip xxd
+  curl gh git jq tar unzip xxd
 snap install aws-cli --classic
 
 # An automatic system update must not restart the runner in the middle of a job.
