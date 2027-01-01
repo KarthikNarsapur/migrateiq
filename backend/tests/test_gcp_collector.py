@@ -2904,13 +2904,23 @@ def test_a_large_standard_export_is_not_cut(world: World) -> None:
     assert len(world.sent("CHECK_QUESTION")) == 1
 
 
-def test_a_query_that_did_not_run_does_not_count(world: World, monkeypatch) -> None:
-    """Else, a large one that is refused would stop a small one after it."""
+@pytest.mark.parametrize(
+    ("gib", "statuses"),
+    [
+        # A large one that is refused does not stop a small one after it.
+        ([101, 101, 9], ["not_asked", "available"]),
+        ([6, 5], ["available", "not_asked"]),
+        ([6, 4], ["available", "available"]),
+    ],
+)
+def test_only_queries_that_ran_count(
+    world: World, monkeypatch, gib: list[int], statuses: list[str]
+) -> None:
     monkeypatch.setattr(collect, "FREE_BYTES", 10 * collect.GIB)
     other = EXPORT.replace("01AB23", "FFFFFF")
     world.exports[PROD, "more"] = {other: [cost(5)]}
     world.size = world.recent_size = 0
-    sizes = iter([101, 101, 9])
+    sizes = iter(gib)
     original = world.full
 
     def full(seen: Any) -> Any:
@@ -2920,7 +2930,7 @@ def test_a_query_that_did_not_run_does_not_count(world: World, monkeypatch) -> N
 
     monkeypatch.setattr(world, "full", full)
     assert world.run("--billing-table", f"{PROD}.more.{other}") == 0
-    assert [one["status"] for one in world.data["billing_accounts"]] == ["not_asked", "available"]
+    assert [one["status"] for one in world.data["billing_accounts"]] == statuses
 
 
 @pytest.mark.parametrize(
@@ -3555,12 +3565,19 @@ def test_small_costs_are_added_up_when_there_are_too_many(
 
 
 def test_each_resource_keeps_its_largest_cost(world: World, monkeypatch) -> None:
-    monkeypatch.setattr(collect, "MAX_LINES", 8)
-    fee = cost(0.001, of_compute("commitments", "one-year", f"regions/{REGION}"),
-               sku=("0008-AAAA-0001", "Commitment v1"))  # fmt: skip
-    bill = bill_of(world, *many_items(items=3), fee)
+    fees = [
+        cost(0.001, of_compute("commitments", "one-year", f"regions/{REGION}"),
+             sku=(f"0008-AAAA-000{one}", "Commitment v1"))
+        for one in (1, 2)
+    ]  # fmt: skip
+    # The largest cost of three servers, the rest of two price items, and the two fees.
+    monkeypatch.setattr(collect, "MAX_LINES", 7)
+    bill = bill_of(world, *many_items(items=3), *fees)
     assert len({one["id"] for one in bill["lines"] if one["list"] == "servers"}) == 3
-    assert [one["kind"] for one in bill["lines"] if one["list"] == "commitments"]
+    assert [one["list"] for one in bill["lines"]].count("commitments") == 2
+    monkeypatch.setattr(collect, "MAX_LINES", 6)
+    shutil.rmtree(world.cache, ignore_errors=True)
+    assert bill_of(world, *many_items(items=3), *fees)["status"] == "error"
 
 
 def test_a_bill_gets_the_room_that_is_left(world: World, monkeypatch) -> None:
