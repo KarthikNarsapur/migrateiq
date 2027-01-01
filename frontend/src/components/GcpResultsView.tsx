@@ -46,6 +46,13 @@ const WORDS: EstateWords = {
   },
 };
 
+/** The states of a commitment that is not over. */
+const STATE: Readonly<Record<string, string>> = {
+  active: "Running",
+  not_yet_active: "Has not started yet",
+  creating: "Is being created",
+};
+
 const upperFirst = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 const unsigned = (amount: string): string => amount.replace("-", "");
 
@@ -113,7 +120,7 @@ function Commitments({ rows, projects }: { readonly rows: readonly GcpCommitment
           term(one.months),
           <>
             {one.endsAt === null ? "Not known" : day(one.endsAt)}
-            {one.state === "not_yet_active" && <span className="cell-detail">Has not started yet</span>}
+            <span className="cell-detail">{say(one.state, STATE, "State not known")}</span>
             {one.autoRenew && <Warning>It is set to renew by itself then.</Warning>}
           </>,
         ];

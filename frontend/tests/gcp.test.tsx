@@ -263,7 +263,7 @@ describe("the results", () => {
     ]) {
       expect(limits).toContain(text);
     }
-    expect(rows(view, COMMITMENTS)).toEqual([["n2-three-yearsWeb shop, asia-south1", "Machines4 vCPUs, 16 GiB of memory", "3 years", "1 March 2028"]]);
+    expect(rows(view, COMMITMENTS)).toEqual([["n2-three-yearsWeb shop, asia-south1", "Machines4 vCPUs, 16 GiB of memory", "3 years", "1 March 2028Running"]]);
   });
 
   it("say of a commitment what is not known, and that it renews by itself", () => {
@@ -277,10 +277,20 @@ describe("the results", () => {
     expect(found[1]?.slice(1)).toEqual([
       "Licences1 vCPU, 7.5 GiB of memory, 2 GPUs or TPUs, 375 GB of Local SSD, 1 licence",
       "1 year",
-      "1 March 2028It is set to renew by itself then.",
+      "1 March 2028RunningIt is set to renew by itself then.",
     ]);
     expect(panel(view, LIMITS)).toContain("You have 2 commitments");
     expect(panel(view, LIMITS)).toContain(words.SPEND_BASED_COMMITMENTS);
+  });
+
+  it.each([
+    ["active", "Running"],
+    ["not_yet_active", "Has not started yet"],
+    ["creating", "Is being created"],
+    [NEW_CODE, "State not known"],
+  ])("have words for the state of a commitment: %s", (state, text) => {
+    const view = results({ move: move({ commitments: [{ ...COMMITMENT, state }] }) });
+    expect(rows(view, COMMITMENTS)[0]?.[3]).toBe(`1 March 2028${text}`);
   });
 
   it("leave out what there is nothing of", () => {
