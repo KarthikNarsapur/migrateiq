@@ -560,7 +560,7 @@ describe("the words", () => {
   });
 
   it("have the numbers of the calculation", () => {
-    const source = read(`${CORE}/azure_move.py`);
+    const source = read(`${CORE}/azure_move.py`) + read(`${CORE}/estate_move.py`);
     for (const line of [
       'ALWAYS_ON_SHARE: Final = Decimal("0.95")',
       "USAGE_WINDOW: Final = timedelta(days=14)",

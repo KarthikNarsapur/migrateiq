@@ -13,11 +13,11 @@ export type AzureCount = (typeof COUNTS)[number];
 
 const MAX_SUBSCRIPTIONS = 100;
 /** 50, and the rest added up as "Other". */
-const MAX_COST_ROWS = 51;
-const MAX_ITEMS = 500;
+export const MAX_COST_ROWS = 51;
+export const MAX_ITEMS = 500;
 /** More than all kinds with all reasons. */
-const MAX_REASON_ROWS = 500;
-const MONTH = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
+export const MAX_REASON_ROWS = 500;
+export const MONTH = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
 const CURRENCY = /^[A-Z]{3}$/;
 const SHARE = /^(0\.[0-9]{2}|1\.00)$/;
 
@@ -128,16 +128,16 @@ export interface AzureEstate {
   readonly moveUnavailable: string | null;
 }
 
-const cost = (value: unknown): Money => orNull(value, money);
+export const cost = (value: unknown): Money => orNull(value, money);
 
-function matching(value: unknown, pattern: RegExp): string {
+export function matching(value: unknown, pattern: RegExp): string {
   check(typeof value === "string" && pattern.test(value));
   return value;
 }
 
-const currency = (value: unknown): string => matching(value, CURRENCY);
+export const currency = (value: unknown): string => matching(value, CURRENCY);
 
-function parseItem(one: Record<string, unknown>): AzureItem {
+export function parseItem(one: Record<string, unknown>): AzureItem {
   const resources = texts(one.resources);
   check(typeof one.multi_az === "boolean");
   // An amount without its currency cannot be shown.
@@ -162,7 +162,7 @@ function parseItem(one: Record<string, unknown>): AzureItem {
   };
 }
 
-function parseComparison(value: unknown): AzureMove["comparison"] {
+export function parseComparison(value: unknown): AzureMove["comparison"] {
   const one = record(value);
   const comparison = {
     items: count(one.items),
@@ -183,6 +183,15 @@ function parseComparison(value: unknown): AzureMove["comparison"] {
   return comparison;
 }
 
+export const parseTotal = (one: Record<string, unknown>): AzureTotal => ({
+  currency: currency(one.currency),
+  total: money(one.total),
+  compared: money(one.compared),
+  notCompared: money(one.not_compared),
+  notAnalysed: money(one.not_analysed),
+  comparedShare: orNull(one.compared_share, (share) => matching(share, SHARE)),
+});
+
 function parseMove(value: unknown): AzureMove {
   const move = record(value);
   const data = record(move.data);
@@ -191,14 +200,7 @@ function parseMove(value: unknown): AzureMove {
     pricesAsOf: date(move.prices_as_of),
     // Results stored before this field existed do not have it.
     azurePricesAsOf: orNull(move.azure_prices_as_of ?? null, date),
-    totals: list(move.totals, MAX_SUBSCRIPTIONS, (one) => ({
-      currency: currency(one.currency),
-      total: money(one.total),
-      compared: money(one.compared),
-      notCompared: money(one.not_compared),
-      notAnalysed: money(one.not_analysed),
-      comparedShare: orNull(one.compared_share, (share) => matching(share, SHARE)),
-    })),
+    totals: list(move.totals, MAX_SUBSCRIPTIONS, parseTotal),
     comparison: parseComparison(move.comparison),
     awsOnDemand: cost(move.aws_on_demand),
     awsSavingsPlan: cost(move.aws_savings_plan),

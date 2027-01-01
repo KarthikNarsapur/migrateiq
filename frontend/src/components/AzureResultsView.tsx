@@ -15,9 +15,9 @@ const WORDS: EstateWords = {
   storageKind: "storage_accounts",
   members: "databases and pools",
   data: [
-    ["Disks", "disksGb", "disks"],
-    ["Databases", "databasesGb", "databases"],
-    ["Blobs", "blobsGb", "storage_accounts"],
+    ["Disks", "disksGb", ["disks"]],
+    ["Databases", "databasesGb", ["databases"]],
+    ["Blobs", "blobsGb", ["storage_accounts"]],
   ],
   preview: PREVIEW,
   without: "Without tax, support plans and credits",

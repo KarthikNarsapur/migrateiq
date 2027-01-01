@@ -13,13 +13,12 @@ import { AwsScreen, EMPTY_AWS_DRAFT, type AwsDraft } from "./components/AwsScree
 import { AzureScreen, EMPTY_AZURE_DRAFT, type AzureDraft } from "./components/AzureScreen";
 import { AzureConnectScreen } from "./components/AzureConnectScreen";
 import { ConnectScreen } from "./components/ConnectScreen";
+import { EMPTY_GCP_DRAFT, GcpScreen, type GcpDraft } from "./components/GcpScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
 import { OverviewScreen } from "./components/OverviewScreen";
-import { PlannedScreen } from "./components/PlannedScreen";
 import { EMPTY_DRAFT, UploadScreen, type UploadDraft } from "./components/UploadScreen";
 import { LandingPage } from "./landing/LandingPage";
 import { AppShell } from "./shell/AppShell";
-import { NAV_OPTIONS } from "./shell/navigation";
 import { AssessmentTracker, knownOption } from "./tracker/tracker";
 
 export function App({
@@ -64,6 +63,7 @@ const LISTS = {
   history: { kind: "servers", start: "upload" },
   "aws-history": { kind: "aws_account", start: "aws-to-aws" },
   "azure-history": { kind: "azure_estate", start: "azure-to-aws" },
+  "gcp-history": { kind: "gcp_estate", start: "gcp-to-aws" },
 } as const;
 
 /** Mounted only while there is a session, so everything it remembers goes away with the session. */
@@ -82,6 +82,7 @@ function SignedInApp({
   const [draft, setDraft] = useState<UploadDraft>(EMPTY_DRAFT);
   const [awsDraft, setAwsDraft] = useState<AwsDraft>(EMPTY_AWS_DRAFT);
   const [azureDraft, setAzureDraft] = useState<AzureDraft>(EMPTY_AZURE_DRAFT);
+  const [gcpDraft, setGcpDraft] = useState<GcpDraft>(EMPTY_GCP_DRAFT);
 
   function open(id: string): void {
     navigate({ name: "assessment", assessmentId: id });
@@ -98,7 +99,9 @@ function SignedInApp({
         ? [{ name: "aws-history" }, { name: "aws-to-aws" }]
         : assessmentOption === "azure-to-aws"
           ? [{ name: "azure-history" }, { name: "azure-to-aws" }]
-          : [{ name: "history" }, { name: "upload" }];
+          : assessmentOption === "gcp-to-aws"
+            ? [{ name: "gcp-history" }, { name: "gcp-to-aws" }]
+            : [{ name: "history" }, { name: "upload" }];
 
   function deleted(id: string): void {
     tracker.forget(id);
@@ -107,8 +110,6 @@ function SignedInApp({
     if (getSession() === null || shown.name !== "assessment" || shown.assessmentId !== id) return;
     navigate(history, true);
   }
-
-  const option = NAV_OPTIONS.find(({ overview }) => overview.name === route.name);
 
   return (
     <AppShell
@@ -131,8 +132,6 @@ function SignedInApp({
           onNew={() => navigate(start)}
           onDeleted={() => deleted(route.assessmentId)}
         />
-      ) : option?.plannedSource !== undefined ? (
-        <PlannedScreen label={option.label} source={option.plannedSource} />
       ) : route.name === "aws-to-aws" ? (
         <AwsScreen
           canConnect={config.accountReaderRoleArn !== null}
@@ -157,6 +156,17 @@ function SignedInApp({
             open(id);
           }}
         />
+      ) : route.name === "gcp-to-aws" ? (
+        <GcpScreen
+          tracker={tracker}
+          assessments={assessments}
+          draft={gcpDraft}
+          onDraft={setGcpDraft}
+          onUploaded={(id) => {
+            setGcpDraft(EMPTY_GCP_DRAFT);
+            open(id);
+          }}
+        />
       ) : route.name === "aws-connect" && config.accountReaderRoleArn !== null ? (
         <ConnectScreen
           config={config}
@@ -171,7 +181,7 @@ function SignedInApp({
           onReading={(id, label, input) => tracker.follow("azure-to-aws", id, label, input)}
           onOpen={open}
         />
-      ) : route.name === "history" || route.name === "aws-history" || route.name === "azure-history" ? (
+      ) : route.name === "history" || route.name === "aws-history" || route.name === "azure-history" || route.name === "gcp-history" ? (
         <HistoryScreen
           key={route.name}
           kind={LISTS[route.name].kind}

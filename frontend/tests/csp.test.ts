@@ -124,12 +124,12 @@ describe("built index.html against the CSP", () => {
     expect(files).toContain("index.html");
     for (const file of files) {
       // Fonts are the self-hosted Roboto files (@fontsource/roboto), served from 'self'.
-      expect(file).toMatch(/^(index\.html|assets\/migrateiq_collect(_azure)?\.py|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
+      expect(file).toMatch(/^(index\.html|assets\/migrateiq_collect(_azure|_gcp)?\.py|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
     }
     expect(files.some((f) => f.endsWith(".map"))).toBe(false);
   });
 
-  it.each(["migrateiq_collect.py", "migrateiq_collect_azure.py"])("serves %s unchanged, at an address and with a checksum that the page shows", (script) => {
+  it.each(["migrateiq_collect.py", "migrateiq_collect_azure.py", "migrateiq_collect_gcp.py"])("serves %s unchanged, at an address and with a checksum that the page shows", (script) => {
     const published = readFileSync(join(outDir, "assets", script));
     expect(published.equals(readFileSync(resolve(FRONTEND, "..", "collector", script)))).toBe(true);
     const hash = createHash("sha256").update(published).digest("hex");
@@ -142,7 +142,7 @@ describe("built index.html against the CSP", () => {
     expect(() => collectorScript(join(outDir, "missing.py"))).toThrow("collector script is missing");
   });
 
-  it.each(["__COLLECTOR_SHA256__", "__AZURE_COLLECTOR_SHA256__"])("does not build when the page does not show the script's checksum (%s)", async (name) => {
+  it.each(["__COLLECTOR_SHA256__", "__AZURE_COLLECTOR_SHA256__", "__GCP_COLLECTOR_SHA256__"])("does not build when the page does not show the script's checksum (%s)", async (name) => {
     const other = mkdtempSync(join(tmpdir(), "migrateiq-hash-"));
     try {
       const wrong = { [name]: JSON.stringify("0".repeat(64)) };

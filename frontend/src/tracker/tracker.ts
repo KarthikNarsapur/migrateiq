@@ -75,11 +75,11 @@ export interface TrackedAssessment {
   readonly state: AssessmentState | null;
   /** The final status, once known. */
   readonly final: Status | null;
-  /** Why the polling stopped (phase `failed`), or why an Azure estate needs a Region (phase `needs_cost`). */
+  /** Why the polling stopped (phase `failed`), or why an estate needs a Region (phase `needs_cost`). */
   readonly error: unknown;
 }
 
-/** `needs_cost`: it was running, and the service put it back. `needs_region`: the same for an Azure estate. */
+/** `needs_cost`: it was running, and the service put it back. `needs_region`: the same for an Azure or Google Cloud estate. */
 type NewsKind = "complete" | "incomplete" | "slow" | "unknown" | "needs_cost" | "needs_region";
 
 export type TrackerNotice =
@@ -135,10 +135,15 @@ const OPTION_OF: Readonly<Record<HistoryRow["kind"], OptionId>> = {
   servers: "on-prem-to-aws",
   aws_account: "aws-to-aws",
   azure_estate: "azure-to-aws",
+  gcp_estate: "gcp-to-aws",
 };
 
+/** Whose estate it is, for the options that move one to a chosen AWS Region: the `source` of the upload. */
+export const estateOf = (option: OptionId | undefined): "azure" | "gcp" | undefined =>
+  option === "azure-to-aws" ? "azure" : option === "gcp-to-aws" ? "gcp" : undefined;
+
 /** To start with what the service has stored. */
-const storedStart = (option: OptionId): StartInput => (option === "azure-to-aws" ? "azure_estate" : "aws_account");
+const storedStart = (option: OptionId): StartInput => (estateOf(option) === undefined ? "aws_account" : "stored_region");
 
 /** An address does not say what its assessment is. The list says it, together with the file name. */
 export const kindKnown = (view: TrackedAssessment): boolean => view.fileName !== null;
@@ -234,7 +239,8 @@ export class AssessmentTracker {
     entry.live = live;
     this.publish();
     onEntry(entry.view.key);
-    const details = { fileName, size: file.size, contentType, ...(option === "azure-to-aws" && { source: "azure" as const }) };
+    const source = estateOf(option);
+    const details = { fileName, size: file.size, contentType, ...(source && { source }) };
     return this.upload(entry, live.signal, details, file, onTicket);
   }
 
@@ -595,7 +601,7 @@ export class AssessmentTracker {
 
   private failed(entry: Entry, error: unknown): void {
     entry.live = null;
-    if (entry.view.option === "azure-to-aws" && entry.input !== null && error instanceof ApiError && error.status === 400) {
+    if (estateOf(entry.view.option) !== undefined && entry.input !== null && error instanceof ApiError && error.status === 400) {
       // The service has no Region for it, or does not offer that one any more.
       entry.input = null;
       this.askUser(entry, "needs_region", error);

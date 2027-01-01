@@ -34,6 +34,11 @@ An Azure assessment has `kind: "azure_estate"` (`docs/azure-assessment-api.md`),
 `docs/azure-assessment-design.md`, section 5, has the limits beside each saving, and never adds currencies up. The label "Preview" stays until a real
 Azure bill has been checked.
 
+A Google Cloud assessment has `kind: "gcp_estate"` (`docs/gcp-assessment-api.md`), checked in `api/gcpEstate.ts`. It is shown by the page of
+Azure (`components/EstateResultsView.tsx`); `components/GcpResultsView.tsx` adds what only Google has, such as commitments and one-time credits. Its
+words are in `components/gcpWords.ts` and must be those of its reports (`core/gcp_words.py`). An answer with neither the month of a bill nor a date of
+Google's list prices is refused if it has any amount for Google Cloud. A date is refused too, until that estimate exists. It has the label "Preview" as well.
+
 Results of a server list are shown only if `tco.customer_presentable === true` and `tco.pricing_source ===
 "aws-price-list"` (CLAUDE.md rule 13, checked again on this side). Errors are shown as fixed,
 generic messages with the correlation ID only (rule 7). The API exposes `X-Correlation-Id` and
@@ -52,7 +57,8 @@ API Gateway error responses). React escapes all text; there is no
 | `/azure-to-aws` | The steps for an Azure estate: the collector script, the AWS Region to move to and the upload of its file. Marked "Preview" |
 | `/azure-to-aws/history` | The same for Azure assessments |
 | `/azure-to-aws/connect` | Connect Azure subscriptions, test and read them; the overview while that is off (see "Connecting Azure") |
-| `/gcp-to-aws` | The option's own page: "Coming soon" |
+| `/gcp-to-aws` | The steps for a Google Cloud estate: the billing export, the collector script, the AWS Region and the upload of its file. Marked "Preview" |
+| `/gcp-to-aws/history` | The same for Google Cloud assessments |
 | `/assessments/<uuid>` | One assessment: status, then results |
 | `/auth/callback` | Sign-in redirect, handled before the app renders |
 
@@ -143,14 +149,9 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 `src/shell/AppShell.tsx` frames every signed-in screen: top bar, sidebar menu and main region.
 
 - The menu (`src/shell/MainNav.tsx`) shows the four options in `src/shell/navigation.tsx`: On-Prem,
-  AWS, Azure and GCP to AWS, each a disclosure with "New assessment" and "History". An entry whose
-  `route` is `null` is plain text marked "Coming soon". To turn one on, add its route to
-  `router.ts`, set it on the entry and add its name to the option's `routes`.
+  AWS, Azure and GCP to AWS, each a disclosure with "New assessment" and "History".
 - Each option's name is a link that opens its page and its list; the chevron beside it only opens
-  and closes the list. GCP to AWS has `components/PlannedScreen.tsx`: the
-  overview's steps and outcomes in planned wording (`planned` beside each text in
-  `OverviewScreen.tsx`), and that the option is not available. The inventory format and export tool
-  are not decided, so it must not name any.
+  and closes the list.
 - "On-Prem to AWS" itself opens the overview (`components/OverviewScreen.tsx`) and its list. Its copy
   must stay true of the backend: tests tie the limits, CSV columns and region to the backend's.
 - What a user leaves behind is kept in memory by `SignedInApp` (`src/App.tsx`), which exists only
@@ -174,7 +175,7 @@ the two in step. The key is optional, so the `frontend_build_env` Terraform outp
 - Amounts and counts get thousands separators from the digits of the API's decimal strings
   (`components/format.ts`), never through a floating-point number.
 - History (`components/HistoryScreen.tsx`) shows `GET /assessments`: the last 7 days, newest first, no
-  costs. There is one for each kind, `servers`, `aws_account` and `azure_estate`: the call returns all and the page filters, so a
+  costs. There is one for each kind, `servers`, `aws_account`, `azure_estate` and `gcp_estate`: the call returns all and the page filters, so a
   list that was cut never leads to "there are none". It loads when opened
   and on Refresh, never by itself, and keeps nothing afterwards; the status of an assessment that the
   tracker follows is live. A
@@ -286,10 +287,10 @@ A missing or invalid configuration shows a configuration error page; the app doe
 
 ## Collector scripts
 
-`collector.plugin.ts` copies `collector/migrateiq_collect.py` and `collector/migrateiq_collect_azure.py`, from the root of the
-repository, to `assets/` in the build and gives the AWS to AWS and Azure to AWS pages their address and SHA-256. The
+`collector.plugin.ts` copies `migrateiq_collect.py`, `migrateiq_collect_azure.py` and `migrateiq_collect_gcp.py` from `collector/`, in the root of the
+repository, to `assets/` in the build and gives the pages of AWS, Azure and GCP to AWS their address and SHA-256. The
 build fails if a script is missing or if its checksum is not the one in the page. Never commit a copy here. What a page says
-about its script must stay true of it; `tests/aws.test.tsx` and `tests/azure.test.tsx` tie the commands, names, limits and permissions.
+about its script must stay true of it; `tests/aws.test.tsx`, `tests/azure.test.tsx` and `tests/gcp.test.tsx` tie the commands, names, limits and permissions.
 
 ## CSP (CLAUDE.md rule 10)
 
