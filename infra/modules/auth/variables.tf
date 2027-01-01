@@ -75,7 +75,7 @@ variable "domain_prefix" {
 }
 
 variable "callback_urls" {
-  description = "Exact redirect URIs the web app may receive the authorization code on. Empty leaves OAuth off (SRP only)."
+  description = "Exact redirect URIs the web app may receive the authorization code on. Empty leaves OAuth off, and then nobody can sign in."
   type        = list(string)
   default     = []
 

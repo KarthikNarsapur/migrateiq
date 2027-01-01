@@ -110,10 +110,10 @@ resource "aws_cognito_user_pool_client" "web" {
 
   generate_secret = false
 
-  explicit_auth_flows = [
-    "ALLOW_USER_SRP_AUTH",
-    "ALLOW_REFRESH_TOKEN_AUTH",
-  ]
+  # People sign in on the managed login pages only, so no flow lets a program
+  # send passwords to the Cognito API. Never leave this list empty: Cognito
+  # then allows direct sign-in (SRP and custom) again.
+  explicit_auth_flows = ["ALLOW_REFRESH_TOKEN_AUTH"]
 
   prevent_user_existence_errors = "ENABLED"
   enable_token_revocation       = true
@@ -129,8 +129,8 @@ resource "aws_cognito_user_pool_client" "web" {
 
   # OAuth 2.0 authorization code flow for the web app's managed login (T1-5).
   # Code flow only (no implicit flow), no client secret, and the app always
-  # sends a PKCE S256 challenge. Off while callback_urls is empty, so the
-  # client stays SRP-only until the stack passes the app's callback URL.
+  # sends a PKCE S256 challenge. Off while callback_urls is empty, so
+  # nobody can sign in until the stack passes the app's callback URL.
   allowed_oauth_flows_user_pool_client = local.oauth_enabled
   allowed_oauth_flows                  = local.oauth_enabled ? ["code"] : null
   allowed_oauth_scopes                 = local.oauth_enabled ? ["openid", "email"] : null
