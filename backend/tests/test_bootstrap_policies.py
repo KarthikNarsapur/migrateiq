@@ -856,6 +856,15 @@ def test_the_account_reader_policy_is_exactly_this() -> None:
             "Effect": "Allow",
             "Action": "sts:AssumeRole",
             "Resource": CUSTOMER_ROLES,
+            # Without "IfExists": a request that names no function is refused.
+            "Condition": {
+                "ArnEquals": {
+                    "lambda:SourceFunctionArn": [
+                        _arn("lambda", f"function:{PREFIX}-dev-account-reader"),
+                        _arn("lambda", f"function:{PREFIX}-dev-connection-test"),
+                    ]
+                }
+            },
         },
         "DenyRolesOfOwnAccount": {
             "Effect": "Deny",
@@ -915,6 +924,11 @@ def test_the_names_the_reader_policy_uses_are_those_of_the_modules() -> None:
         text = "\n".join(p.read_text("utf-8") for p in (INFRA / "modules" / module).glob("*.tf"))
         for name in names:
             assert name in text, f"{module}: {name}"
+    # The functions that may sign in to customers are exactly the two that have the role.
+    reader = (INFRA / "modules" / "api" / "reader.tf").read_text("utf-8")
+    functions = reader[reader.index("account_functions = {") : reader.index("account_queues = {")]
+    assert re.findall(r"^    (\w+) = \{", functions, re.M) == ["account_reader", "connection_test"]
+    assert '"${var.name_prefix}-${replace(key, "_", "-")}"' in functions
 
 
 def _reader_role_block() -> str:

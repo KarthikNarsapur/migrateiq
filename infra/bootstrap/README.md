@@ -53,8 +53,10 @@ Creates the pieces every other Terraform stack depends on:
   here, not by the pipeline, because customers' roles trust exactly this role. **Never delete
   or replace it:** a new role with the same name is not trusted, and every connection stops
   working. Its name does not match `migrateiq-dev-*`, so the apply role cannot modify it; it can
-  only pass it, and only to Lambda. So whoever controls the pipeline can run code with this role
-  and read connected accounts; the controls are main-branch protection and review. Only Lambda in this account can assume it. It can:
+  only pass it, and only to Lambda. Only the two functions `migrateiq-dev-account-reader` and
+  `migrateiq-dev-connection-test` can sign in to customers with it (`lambda:SourceFunctionArn`).
+  Whoever controls the pipeline can still replace the code of these two and read connected
+  accounts; the controls are main-branch protection and review. Only Lambda in this account can assume it. It can:
   - assume `MigrateIQReadOnly` in any account except our own, which is denied;
   - `GetItem` and `UpdateItem` on `TENANT#` keys of the dev table;
   - receive and delete messages and read the attributes of the queues
@@ -378,6 +380,53 @@ read it, and apply it deliberately.
 
 Apply this before merging the change that creates the two functions; otherwise that deploy fails
 on `iam:PassRole`. No connected customer is affected by this change, because there are none yet.
+
+### The sign-in limit (only the two reader functions)
+
+Any dev function that the pipeline gave the account reader role could sign in to connected customer
+accounts. Now only the code of the two reader functions can.
+
+1. Review the pull request. The one change with an effect is the `condition` in
+   `SignInToCustomerRole` (`account_reader_role.tf`). Check that the two names are those of the
+   functions in the Lambda console.
+2. Merge it by hand, update your checkout to that `main`, and run `./apply.sh`.
+3. Before you type `apply`, the script must show exactly this. If it shows anything else, type
+   nothing but Enter:
+
+   ```
+   Plan: 0 to add, 1 to change, 0 to destroy.
+   Resources this plan changes:
+     update   aws_iam_role_policy.account_reader
+   ```
+
+4. Wait a minute. In the app, test a connected AWS account, and then start a reading of it. Each
+   uses a different function, so do both.
+
+**If it is wrong**, the connection test and the reading of AWS accounts fail for every customer, as
+if the customer's role refused. Uploads, other assessments and deployments are not affected, and
+nothing is lost. To go back, revert the commit, merge and run `./apply.sh` again.
+
+### A dev role that trusts an outside account: no limit in this stack
+
+The pipeline may create `migrateiq-dev-*` roles and change who may assume them. We found no IAM
+condition key for the content of a trust policy, so its permissions cannot forbid an outside
+account there. Removing `iam:UpdateAssumeRolePolicy` would not help: the pipeline could still
+create a new role with any trust. The permissions boundary limits what an outsider could do with
+such a role, but that includes reading the dev tables and buckets. Proposed, for the owner to decide:
+
+- **Find it (free, works in any account).** In the IAM console, **Access Analyzer**, create an
+  analyzer for **external access** in `ap-south-1`, with this account as the zone of trust. It
+  reports a role that an outside account can assume, usually within 30 minutes. The two GitHub
+  roles of this stack are expected findings: archive them. Look at the findings after every
+  deployment, or have an EventBridge rule send them by email.
+- **Forbid it (only with AWS Organizations).** A resource control policy can deny `sts:AssumeRole`
+  to callers outside the organization (`aws:PrincipalOrgID`, with an exception for AWS services). It
+  does not cover sign-in with an outside identity provider (`sts:AssumeRoleWithWebIdentity`), which
+  needs its own statement with an exception for GitHub. Check in the AWS documentation that it
+  applies to this account; we believe it does not apply to an organization's management account.
+
+This section and the use of `lambda:SourceFunctionArn` rest on search results of the AWS
+documentation from 2027-01-01, not on the pages themselves.
 
 ## Move bootstrap state into the bucket
 

@@ -125,8 +125,8 @@ useless without our reader's role.
   role is read-only, and the description in the template names MigrateIQ and says: only install it if you
   downloaded it yourself from your own MigrateIQ account. The same trick works with every product of this kind.
 - **Our deployment pipeline.** Whoever controls it can replace the reader's code, and that code can sign in to
-  connected accounts. The limits are main-branch protection, the owner's review, the read-only roles and the
-  one role that can do it. The external IDs are in our table, so they do not stop this.
+  connected accounts. The limits are main-branch protection, the owner's review, the read-only roles, and that
+  only the two reader functions can use the one role for it. The external IDs are in our table, so they do not stop this.
 - **The reader's code is trusted with every tenant.** Its role can read the whole table, as our other functions can,
   because AWS permissions here do not separate tenants. The tenant repository in our code does. A serious bug in the
   reader is therefore the worst case of this design, and it gets the most tests. No other function can sign in to a
