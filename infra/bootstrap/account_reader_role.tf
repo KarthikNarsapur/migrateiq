@@ -32,6 +32,11 @@ locals {
   account_reader_tests_queue_arn = "${local.arn_base}:sqs:${local.region}:${local.account_id}:${local.dev_prefix}-connection-tests"
   account_reader_log_group_arn   = "${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:/aws/lambda/${local.dev_prefix}-account-reader:*"
   account_tester_log_group_arn   = "${local.arn_base}:logs:${local.region}:${local.account_id}:log-group:/aws/lambda/${local.dev_prefix}-connection-test:*"
+
+  account_reader_function_arns = [
+    "${local.arn_base}:lambda:${local.region}:${local.account_id}:function:${local.dev_prefix}-account-reader",
+    "${local.arn_base}:lambda:${local.region}:${local.account_id}:function:${local.dev_prefix}-connection-test",
+  ]
 }
 
 # The same trust as every other function role (infra/modules/api/iam.tf).
@@ -69,11 +74,20 @@ data "aws_iam_policy_document" "account_reader" {
 
   # Any account, one role name. The external ID is checked by the customer's
   # role, and the code refuses a role that works without it.
+  # Only the code of the two reader functions may do it: the pipeline can give this
+  # role to another function, but Lambda puts the ARN of the calling function into
+  # every request, and a request without it is refused. This does not stop a
+  # pipeline that replaces the code of these two functions.
   statement {
     sid       = "SignInToCustomerRole"
     effect    = "Allow"
     actions   = ["sts:AssumeRole"]
     resources = [local.customer_role_arn]
+    condition {
+      test     = "ArnEquals"
+      variable = "lambda:SourceFunctionArn"
+      values   = local.account_reader_function_arns
+    }
   }
 
   # The boundary holds the same deny.
