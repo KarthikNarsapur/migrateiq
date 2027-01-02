@@ -27,6 +27,7 @@ import json
 import math
 import re
 import unicodedata
+import warnings
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -39,9 +40,7 @@ from functools import cache, partial
 from importlib import resources  # noqa: E501  # nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2
 from typing import Any
 
-import openpyxl
-
-from migrateiq.core import _xlsx_safety
+from migrateiq.core import _xlsx_reader, _xlsx_safety
 
 # ---------------------------------------------------------------------------
 # Limits. Tests change these through the module attributes, so code reads them at call time.
@@ -1041,10 +1040,21 @@ def _parse_xlsx(
         return _file_error(problem)
     _tick(on_progress)
 
+    with warnings.catch_warnings():
+        # openpyxl warns about single cells, with their value, and that would reach the logs.
+        warnings.simplefilter("ignore")
+        return _read_workbook(data, columns, on_progress)
+
+
+def _read_workbook(
+    data: bytes, columns: RvToolsColumns, on_progress: Callable[[], None] | None
+) -> ParseResult:
     try:
-        workbook = openpyxl.load_workbook(
-            io.BytesIO(data), read_only=True, data_only=False, keep_links=False
+        workbook = _xlsx_reader.open_workbook(
+            data, (VINFO_SHEET, VCPU_SHEET, VMEMORY_SHEET), partial(_tick, on_progress)
         )
+    except _ParseInterruptedError:
+        raise
     except Exception as error:  # noqa: BLE001 - openpyxl raises many types; classified below
         return _file_error(_xlsx_safety.classify_openpyxl_error(error))
     try:

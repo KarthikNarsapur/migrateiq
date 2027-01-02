@@ -792,7 +792,11 @@ class TestWorker:
         assert item_of(api_env, assessment) == before
         assert stored_document(api_env, assessment) == document
 
-    def test_two_deliveries_at_once_store_one_result(self, api_env: Any) -> None:
+    def test_two_attempts_at_once_store_one_result(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Normally the second would not begin (test_worker_attempts.py).
+        monkeypatch.setattr(processing, "ATTEMPT_SECONDS", 0)
         assessment = queued(api_env)
         nested: list[Any] = []
 

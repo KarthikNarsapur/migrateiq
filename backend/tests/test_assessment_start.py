@@ -221,13 +221,13 @@ class TestQueuesAndReturns:
         self, api_env: Any, provider: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         stuck = seed_queued(api_env, "tenant-a", extra={"queued_at": "2026-01-01T00:00:00Z"})
-        real = TenantRepository.replace_attribute_if
+        real = TenantRepository.transition_status
 
         def another_call_wins_first(self: TenantRepository, sk: str, **kwargs: Any) -> bool:
-            real(self, sk, **{**kwargs, "new": "2026-12-17T00:00:00Z"})
+            assert real(self, sk, **kwargs)
             return real(self, sk, **kwargs)
 
-        monkeypatch.setattr(TenantRepository, "replace_attribute_if", another_call_wins_first)
+        monkeypatch.setattr(TenantRepository, "transition_status", another_call_wins_first)
         start("tenant-a", stuck.assessment_id)
         assert queued_messages(api_env) == []
 

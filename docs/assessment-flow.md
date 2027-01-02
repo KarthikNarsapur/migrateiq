@@ -451,8 +451,8 @@ never see the tag.
   T1-3 the parse no longer runs behind API Gateway: `assessment_worker` does it from the queue with
   a 240-second budget (`WORKER_BUDGET_SECONDS`) inside its `worker_timeout_seconds` timeout (300 by
   default); see "Asynchronous processing" below. The parse stops itself at the budget instead of
-  overrunning it, but a stop leaves the assessment `QUEUED` and each redelivery repeats the same
-  work until the last delivery marks it `FAILED`.
+  overrunning it, but a stop leaves the assessment `QUEUED`. The next delivery repeats the same
+  work, and the third marks the assessment `FAILED`.
 - Environment: `TABLE_NAME`, `UPLOAD_BUCKET`, `REPORTS_BUCKET`, `DATA_KMS_KEY_ARN`,
   `ALLOWED_ORIGIN` (one exact https origin). `backend/requirements-runtime.txt` is hash pinned
   and holds powertools, openpyxl, defusedxml, et-xmlfile and their two transitive dependencies
@@ -527,13 +527,22 @@ otherwise, so nothing that could not be presented is queued), reads the scan tag
 `REJECTED`), moves the item `UPLOAD_PENDING -> QUEUED` with the cost and the Region and sends one message, then
 answers 202 `{"status":"QUEUED","assessment_id":...}`. If the send fails the transition is undone
 and the answer is 503. A repeat call on a `QUEUED` item returns the stored state and re-sends the
-message only if it is older than 5 minutes (the first call died between the update and the send).
+message only if it is older than 5 minutes (the first call died between the update and the send), at
+most 6 times for one assessment. Starts have no limit of their own: each assessment is queued once,
+and the uploads and readings of a day are limited.
 
 `assessment_worker` handles the message: it builds `TENANT#<tenant>` keys from the validated
 tenant, re-reads the item (status `QUEUED`, upload key under that tenant's prefix, stored cost and Region),
 repeats the scan-tag-first, version-pinned read, parses, sizes, stores the result and makes the
 conditional transition `QUEUED -> COMPLETED`. Redelivery is safe: a crash leaves the item
 `QUEUED`, a lost race reports what the winner stored, and results are one object per attempt.
+
+Before it parses a file of any kind the worker stores `attempts` and `attempt_started_at`. After two
+attempts the next delivery marks the item `FAILED` without a parse. This also covers an attempt that
+ended the whole worker (memory, time limit). The limit is below `maxReceiveCount`, so the last
+delivery of the first message does this when nobody polls. While an attempt may still be running
+(less than 300 seconds, the timeout of the worker) another message for the same item is dropped. An
+attempt that raised is over at once, and missing prices do not count as one.
 
 Statuses: `UPLOAD_PENDING`, `QUEUED`, then one of `COMPLETED`, `REJECTED`, `INVALID`, `FAILED`
 (poison message, ended on its last delivery) or `EXPIRED` (waited longer than

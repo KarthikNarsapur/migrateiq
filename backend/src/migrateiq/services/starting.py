@@ -23,6 +23,9 @@ however large the workbook is.
    list, and ends every change of the choices. Whoever loses the race, or calls again with other
    values, gets what is stored. Only the winner sends the message, and if the send fails the
    transition is undone so the client can simply call again.
+
+Starts have no limit of their own. An assessment is queued once, and its number is limited where it
+is created: by the uploads a day (services/uploads.py) or the readings a day (connections.py).
 """
 
 from __future__ import annotations
@@ -52,10 +55,12 @@ from migrateiq.services.models import (
     JSON_TYPE,
     KIND_AWS_ACCOUNT,
     KIND_SERVERS,
+    MAX_REQUEUES,
     MOVE_ATTRIBUTE,
     PRICING_REGION_ATTRIBUTE,
     REJECTED_EVENT,
     REQUEUE_AFTER_SECONDS,
+    REQUEUES_ATTRIBUTE,
     SCAN_CLEAN,
     TERMINAL,
     XLSX_TYPE,
@@ -236,7 +241,8 @@ def _already_queued(
     queue: WorkQueue,
     logger: Any,
 ) -> Outcome:
-    """A repeat call. If the message is overdue it is re-sent, once per window.
+    """A repeat call. If the message is overdue it is re-sent, once per window and at most
+    MAX_REQUEUES times.
 
     The re-send is won with a conditional update of `requeued_at` (old value to now), so of any
     number of concurrent or repeated calls exactly one sends, and the next one waits a window.
@@ -245,27 +251,30 @@ def _already_queued(
     # `requeued_at`, so polling cannot keep an assessment alive past its expiry age.
     old = item.get("requeued_at")
     age = _seconds_since(old)
-    if (age is None or age >= REQUEUE_AFTER_SECONDS) and old is not None:
+    sent = int(item.get(REQUEUES_ATTRIBUTE, 0))
+    due = old is not None and (age is None or age >= REQUEUE_AFTER_SECONDS)
+    if due and sent < MAX_REQUEUES:
         sk = assessment_sk(assessment_id)
         now = datetime.now(UTC).strftime(_TIME)
-        won = now != old and repo.replace_attribute_if(
+        queued = AssessmentStatus.QUEUED.value
+        won = now != old and repo.transition_status(
             sk,
-            status=AssessmentStatus.QUEUED.value,
-            attribute="requeued_at",
-            expected=old,
-            new=now,
+            expected=queued,
+            new=queued,
+            attributes={"requeued_at": now, REQUEUES_ATTRIBUTE: sent + 1},
+            unchanged={"requeued_at": old},
         )
         if won:
             try:
                 queue.send_process(tenant, assessment_id)
                 logger.info("assessment_requeued")
             except Exception as error:
-                repo.replace_attribute_if(
+                repo.transition_status(
                     sk,
-                    status=AssessmentStatus.QUEUED.value,
-                    attribute="requeued_at",
-                    expected=now,
-                    new=old,
+                    expected=queued,
+                    new=queued,
+                    attributes={"requeued_at": old, REQUEUES_ATTRIBUTE: sent},
+                    unchanged={"requeued_at": now},
                 )
                 logger.error("queue_send_failed", error_type=type(error).__name__)
                 raise ServiceUnavailableError("queue_unavailable") from None
