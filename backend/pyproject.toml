@@ -18,7 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 # boto3 is provided by the Lambda runtime, so it is a development dependency only.
 dev = [
-    "boto3==1.45.0",
+    "boto3==1.45.7",
     "moto[dynamodb]==5.2.7",
     "pytest==9.2.0",
     "ruff==0.17.8",
