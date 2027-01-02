@@ -190,7 +190,9 @@ class TestUploadLink:
     def test_exactly_20_mib_is_accepted_and_the_source_is_stored(self, api_env: Any) -> None:
         assert gcp_inventory.MAX_BYTES == 20 * MIB
         assert self.upload()["statusCode"] == 200
-        (item,) = api_env.table.scan()["Items"]
+        # Beside it is the slot of the daily limit.
+        items = api_env.table.scan()["Items"]
+        (item,) = [one for one in items if one["sk"].startswith("ASSESSMENT#")]
         assert item["source"] == "gcp" and kind_of(item) == "gcp_estate"
 
     @pytest.mark.parametrize(
