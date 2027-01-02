@@ -47,6 +47,7 @@ def files() -> dict[str, dict[str, Any]]:
     return {
         "complete": estate(projects=[project]),
         "every_kind": valid(),
+        "large_bill": estate([bill(notes=["late_costs_missing", "small_costs_merged"])]),
         "no_bill": estate([without_cost("no_export", "b1")]),
         "denied": estate([without_cost("denied", "b1")]),
         "standard_export": estate([account(paid(None, None, CORE, "500"), status="standard_only")]),

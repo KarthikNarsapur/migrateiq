@@ -189,6 +189,10 @@ export const WARNING: Words = {
     "The file was made in the first five days of a month. Google can still have changed the costs of the month before.",
   unknown_credit: "The bill has a kind of credit that we do not know. We took it off, so today's cost can be too low.",
   no_usd: "The bill has no rate to USD, so there is no comparison with AWS prices in USD.",
+  late_costs_missing:
+    "The billing export is too large to read in full, so only its newest part was read. A few costs that Google added late can be missing, and today's cost can be too low. Compare the total with the invoice.",
+  small_costs_merged:
+    "The file had no room for each small cost, so some are in the cost of their service and not of their resource. The total is right, but today's cost of some servers and databases can be a little too low.",
 };
 
 /** Whether a billing account has a cost. */
@@ -200,8 +204,8 @@ export const COST_STATUS: Words = {
   no_data: "The billing export has nothing for the last full month.",
   denied: "The person who ran the script may not read the billing export.",
   not_asked:
-    "The bill was not read, because the person who ran the script chose so or because it is above the limit for one request.",
-  error: "The script could not read the bill. Run it again to try once more.",
+    "The bill was not read: its export is too large, or the person who ran the script did not agree to queries of more than 1 TiB.",
+  error: "The script could not read the bill, or the bill does not fit into the file.",
 };
 export const OTHER_COST_STATUS = "There is no cost, for a reason that this page cannot name yet.";
 

@@ -305,6 +305,11 @@ export function GcpScreen({
                   asks you first.
                 </>,
                 <>
+                  <strong>If the export is larger than 100 GiB,</strong> it reads only what Google loaded since one month before
+                  the month of the bill, and a few costs can be missing. If that is still too much, it does not read the bill,
+                  and says so.
+                </>,
+                <>
                   <strong>Run it from day 6 of a month.</strong> The costs are those of the last full month, and Google can still
                   change them in the first days.
                 </>,
@@ -337,7 +342,7 @@ export function GcpScreen({
                 "Which servers belong to Google Kubernetes Engine",
                 "Servers, disks, Cloud SQL, AlloyDB and Spanner instances, buckets, commitments and sole-tenant nodes: names, regions, sizes, states and licences",
                 "CPU and memory use of the last 14 days, and how much databases and buckets store",
-                "Last month's cost from the billing export, by service, price item and resource, with credits and tax",
+                "Last month's cost from the billing export, by service, price item and resource, with credits and tax. In a very large bill, the smallest costs are added up without their resource",
               ]}
             />
             <h3>What it never reads</h3>

@@ -291,7 +291,7 @@ export function AwsResultsView({
       {cost.status !== "available" && (
         <Notice>
           <p>
-            <strong>Your real cost is not available.</strong> {NO_COST[cost.status]}
+            <strong>Your cost is not available.</strong> {NO_COST[cost.status]}
           </p>
           {(savings !== null || move !== null) && (
             <p>Savings then use AWS list prices, and a move has no estimate.</p>

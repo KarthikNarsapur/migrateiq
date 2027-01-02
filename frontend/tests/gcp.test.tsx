@@ -225,6 +225,11 @@ describe("the answers that the API really gives", () => {
     },
   );
 
+  it("says at the total that a large bill was not read in full", () => {
+    const today = section(shown("large_bill"), "today-heading");
+    for (const code of ["late_costs_missing", "small_costs_merged"]) expect(today).toContain(words.WARNING[code]);
+  });
+
   it("says to run the script again when it was run in the first days of a month", () => {
     const view = shown("first_days_of_the_month");
     expect(panel(view, "What else to know")).toContain("Run the script again after the 5th of the month");
@@ -654,6 +659,8 @@ describe("the page", () => {
       "The costs are those of the last full month",
       "The names of your projects, and which of them share a billing account",
       "Last month's cost from the billing export, by service, price item and resource, with credits and tax",
+      "In a very large bill, the smallest costs are added up without their resource",
+      "If the export is larger than 100 GiB, it reads only what Google loaded since one month before the month of the bill, and a few costs can be missing. If that is still too much, it does not read the bill, and says so.",
       "What it never reads",
       "What stays in names",
       "Project IDs and numbers, billing account IDs and e-mail addresses are replaced, also inside other names.",
@@ -720,6 +727,10 @@ describe("the page", () => {
     expect(SCRIPT).toContain("bigquery.googleapis.com");
     expect(SCRIPT).toMatch(/^MAX_BYTES_BILLED = 100 \* GIB/m);
     expect(SCRIPT).toMatch(/^FREE_BYTES = 1024 \* GIB/m);
+    // For a large export and a large bill.
+    expect(SCRIPT).toMatch(/^RECENT_BILL = /m);
+    expect(GUIDE).toContain("it reads only what Google loaded since one month before the month");
+    expect(GUIDE).toContain("the smallest costs of resources are added up for each price item, without their resource");
     for (const text of ["100 GiB", "0.61 USD", "--billing-table PROJECT.DATASET.TABLE", "more than 1 TiB together", "need the role on the dataset"]) expect(GUIDE).toContain(text);
     for (const text of ["BigQuery Job User", "BigQuery Data Viewer"]) expect(GUIDE).toContain(text);
     expect(GUIDE).not.toContain("does not read costs");
