@@ -33,6 +33,7 @@ from migrateiq.common.errors import ServiceUnavailableError
 from migrateiq.common.tenancy import VIOLATION_EVENT, TenantRepository
 from migrateiq.core import aws_inventory
 from migrateiq.core.regions import REGION_NAMES
+from migrateiq.core.report import source_note
 from migrateiq.handlers import (
     assessment_get,
     assessment_list,
@@ -714,6 +715,18 @@ class TestReports:
 
         monkeypatch.setattr(processing, "build_account_reports", slow)
         self.without_reports(api_env, completed(api_env))
+
+    @pytest.mark.parametrize("connected", [False, True])
+    def test_the_report_says_who_read_the_account(self, api_env: Any, connected: bool) -> None:
+        assessment = queued(api_env)
+        if connected:  # as services/starting.py stores it, never from a request
+            update(api_env, assessment, connection_id=str(uuid.uuid4()))
+        assert run_worker("tenant-a", assessment.assessment_id) == OK
+        key = item_of(api_env, assessment)["report_pdf_key"]
+        pdf = api_env.s3.get_object(Bucket=REPORTS_BUCKET, Key=key)["Body"].read()
+        text = " ".join(pdf_text(pdf))
+        assert source_note("AWS", connected=connected) in text
+        assert source_note("AWS", connected=not connected) not in text
 
     @pytest.mark.parametrize("failing", [".pdf", ".csv"])
     def test_a_report_that_cannot_be_stored_costs_only_the_download(

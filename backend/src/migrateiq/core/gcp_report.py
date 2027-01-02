@@ -25,10 +25,10 @@ PREVIEW = (
     " you use them for a decision."
 )
 TODAY = (
-    "This is the real cost of last month in Google Cloud, after all lasting discounts. Tax is not"
-    " in it, and one-time credits are not taken off, because they end. Costs in different"
-    " currencies are never added up. The comparison is in USD, at the rate that Google used in the"
-    " bill."
+    "This is the cost of last month in Google Cloud, from the bill in the file, after all"
+    " lasting discounts. Tax is not in it, and one-time credits are not taken off, because they"
+    " end. Costs in different currencies are never added up. The comparison is in USD, at the"
+    " rate that Google used in the bill."
 )
 SEE_WARNINGS = "Some costs have a warning. The part about what was read from Google Cloud has them."
 ONLY_COMPARED = (
@@ -98,8 +98,13 @@ def build_gcp_reports(
     *,
     generated_at: datetime,
     on_progress: Callable[[], None] = lambda: None,
+    connected: bool = False,
 ) -> Reports:
     """Both files, or ReportRefusedError for a result that may not be shown to a customer."""
     return build_estate_reports(
-        document, _WORDS, generated_at=generated_at, on_progress=on_progress
+        document,
+        _WORDS,
+        generated_at=generated_at,
+        on_progress=on_progress,
+        connected=connected,
     )

@@ -24,7 +24,7 @@ from migrateiq.core import (
 from migrateiq.core.account_report import MAX_PDF_ROWS
 from migrateiq.core.azure_move import AzureMovePlan, Kind, NoSaving, Note, Reason
 from migrateiq.core.azure_report import build_azure_reports
-from migrateiq.core.report import FORMULA_TRIGGERS, ReportRefusedError, Reports
+from migrateiq.core.report import FORMULA_TRIGGERS, ReportRefusedError, Reports, source_note
 from report_helpers import GENERATED_AT, csv_cells, pdf_objects, pdf_text
 from test_azure_move import (
     POSTGRESQL,
@@ -533,6 +533,7 @@ class TestContent:
             build(document()),
             azure_report.PREVIEW,
             azure_report.TODAY,
+            source_note("Azure", connected=False),
             azure_report.HOURS,
             azure_report.HIDDEN,
             azure_report.NOT_ANALYSED,
@@ -709,8 +710,8 @@ class TestEstimate:
             re.IGNORECASE,
         )
         cells = "\n".join(cell for row in csv_cells(reports.csv) for cell in row)
-        # In the CSV the heading is on the total and on its two notes.
-        for shown, headings in ((text_of(reports), 1), (cells, 3)):
+        # In the CSV the heading is on the total and on its three notes.
+        for shown, headings in ((text_of(reports), 1), (cells, 4)):
             assert shown.count("Today's cost") == headings
             for sentence in right:
                 assert sentence in shown
@@ -969,7 +970,7 @@ class TestHostileNames:
         assert len(pdf_objects(reports.pdf)) < len(pdf_objects(plain.pdf)) + 8
         cells = [cell for row in csv_cells(reports.csv) for cell in row]
         assert not [cell for cell in cells if cell[:1] in FORMULA_TRIGGERS]
-        shown = name.replace("\u202e", "?")
+        shown = name.replace("\u202e", "?").replace("\t=", "\t'=").replace("\r=", "\r'=")
         assert sum(cell in (shown, f"'{shown}") for cell in cells) >= 5
 
     def test_letters_that_the_pdf_cannot_draw_are_explained(self) -> None:

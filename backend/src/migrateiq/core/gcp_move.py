@@ -954,6 +954,8 @@ class _Account:
         self.services: dict[str, Decimal] = defaultdict(Decimal)
         self.others: dict[OtherCost, Decimal] = defaultdict(Decimal)
         self.spend_based = False
+        # Projects with a commitment discount that names no resource. None is the whole account.
+        self._without_fee: set[str | None] = set()
         self.open_fees = _Amount()  # those in COMMITMENT_NOT_ASSIGNED: not compared either
 
     def read(self) -> None:
@@ -965,6 +967,11 @@ class _Account:
                 self._fee(line)
             else:
                 self.others[OtherCost(line.kind)] += line.lasting
+        # Once for each project and not for each line: a bill can have 60,000 of these lines.
+        for project in self._without_fee:
+            for one in self._in(project):
+                if one.kind is Kind.SERVER:
+                    one.reasons.add(Reason.COMMITMENT_FEE_MISSING)
         # Before the fees: Google gives no sustained use discount for what a commitment covers.
         for (project, sustained), amount in sorted(
             self._loose.items(), key=lambda one: (one[0][0] or "", one[0][1])
@@ -1006,9 +1013,7 @@ class _Account:
         if loose and (discounts or item is None):
             # A discount on a line of its own.
             if {_COMMITTED, _COMMITTED_MONEY}.intersection(discounts):
-                for one in self._in(line.project):
-                    if one.kind is Kind.SERVER:
-                        one.reasons.add(Reason.COMMITMENT_FEE_MISSING)
+                self._without_fee.add(line.project)
                 self.others[OtherCost.DISCOUNT_NOT_ASSIGNED] += line.lasting
             else:
                 self._loose[line.project, _SUSTAINED in discounts].add(

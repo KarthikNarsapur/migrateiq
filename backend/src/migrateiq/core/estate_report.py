@@ -51,14 +51,15 @@ from migrateiq.core.report import (
     _pairs,
     _paragraph,
     _with_footers,
+    source_note,
 )
 
 MAX_PDF_NAMES = 5  # of the subscriptions with one warning
 WITH_COST = ("available", "standard_only")  # the values of `cost_status`
 SERVERS_ONLY = "Servers only"  # a Savings Plan price
 HOURS = (
-    "Today's cost is for a real month of 28 to 31 days. AWS prices are for a month of 730 hours,"
-    " which is a little more than 30 days."
+    "Today's cost is for a calendar month of 28 to 31 days. AWS prices are for a month of 730"
+    " hours, which is a little more than 30 days."
 )
 NO_COST = "The file has no cost, so there is no cost of today to show."
 NO_PLAN_TOTAL = (
@@ -111,6 +112,7 @@ class EstateWords:
     payer: str = ""
     no_cost: tuple[str, ...] = ("no_data",)  # the values of `cost_status` for a cost of nothing
     data_notes: tuple[str, ...] = ()
+    source: str = ""  # where the figures come from. `build_estate_reports` sets it
 
     def __post_init__(self) -> None:
         """No cloud can leave out what a reader must know."""
@@ -204,6 +206,7 @@ def _today_notes(estate: Mapping[str, Any], words: EstateWords) -> list[str]:
     return [
         note
         for note in (
+            words.source,
             words.today if estate["cost"] else NO_COST,
             without,
             words.see_warnings if warned else "",
@@ -1052,12 +1055,15 @@ def build_estate_reports(
     *,
     generated_at: datetime,
     on_progress: Callable[[], None],
+    connected: bool = False,
 ) -> Reports:
     """Both files, or ReportRefusedError for a result that may not be shown to a customer.
 
+    `connected` is True only when MigrateIQ read the estate itself, and nobody uploaded a file.
     `on_progress` is called between the steps. Whatever it raises is not caught.
     """
     _require_presentable(document, words)
+    words = replace(words, source=source_note(words.cloud, connected=connected))
     estate, assessment_id = document[words.code], document["assessment_id"]
     generated = f"{generated_at.astimezone(UTC):%Y-%m-%d %H:%M UTC}"
     title = f"MigrateIQ {words.cloud} to AWS assessment {assessment_id}"

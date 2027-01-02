@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 import time
 from datetime import datetime
@@ -20,10 +22,12 @@ from migrateiq.core.report import (
     FORMULA_TRIGGERS,
     MAX_REPORT_SERVERS,
     MAX_TEXT_LENGTH,
+    NOT_CHECKED,
     NOTE_TEXT,
     PDF_CONTENT_TYPE,
     ReportDataError,
     ReportRefusedError,
+    _csv_bytes,
     build_csv,
     build_pdf,
     build_reports,
@@ -206,6 +210,60 @@ class TestNeutralise:
         assert neutralise_cell(char + "x") == "'" + char + "x"
 
 
+class TestOtherSeparators:
+    """A spreadsheet that takes `;` or a tab for the separator ignores our quotes, so a part of a
+    cell can become a cell."""
+
+    @pytest.mark.parametrize(
+        ("value", "safe"),
+        [
+            ("a;=1+1", "a;'=1+1"),
+            ("a; =1", "a; '=1"),
+            ("a;;-1;+2", "a;;'-1;'+2"),
+            ('a;"=1+1&', "a;\"'=1+1&"),  # written as `a;""=1+1&`, which is `=1+1&`
+            ("a;\u200b@x", "a;\u200b'@x"),
+            ("a;\uff1d1", "a;'\uff1d1"),
+            ("a\t=1", "a\t'=1"),
+            ("a\n=1", "a\n'=1"),
+            ("a\r\n=1", "a\r\n'=1"),
+            ("=1;=2", "'=1;'=2"),
+            ("\t=1", "'\t'=1"),
+            (";=1", ";'=1"),
+        ],
+    )
+    def test_a_formula_after_a_separator_gets_a_quote(self, value: str, safe: str) -> None:
+        cells = csv_cells(_csv_bytes([(value, value)]))
+        assert cells == [[safe, safe]]
+
+    @pytest.mark.parametrize("separator", [";", "\t"])
+    def test_no_cell_is_a_formula_when_read_with_that_separator(self, separator: str) -> None:
+        names = [f"a{separator}{more}=1+1" for more in ("", " ", '"', '""', "\n", "\r\n")]
+        text = _csv_bytes([(name, "x", name) for name in names]).decode("utf-8-sig")
+        rows = csv.reader(io.StringIO(text, newline=""), delimiter=separator)
+        cells = [cell.strip() for row in rows for cell in row]
+        assert len(cells) > len(names)
+        assert not [cell for cell in cells if cell[:1] in FORMULA_TRIGGERS]
+
+    @pytest.mark.parametrize(
+        "value",
+        ["web-01;db-02", "a; b", "Red Hat; 9.4", "a,=1", "a b=c", "a|b-c", "x;y=1", "-", "a;'=1"],
+    )
+    def test_normal_names_stay_as_they_are(self, value: str) -> None:
+        plain = "'-" if value == "-" else value
+        assert csv_cells(_csv_bytes([(value,)])) == [[plain]]
+
+
+class TestSource:
+    def test_both_reports_say_beside_the_totals_that_nobody_checked_the_figures(self) -> None:
+        reports = build_reports(document(), generated_at=GENERATED_AT)
+        text = " ".join(pdf_text(reports.pdf))
+        assert text.index("Total cost of ownership") < text.index(NOT_CHECKED)
+        assert text.index(NOT_CHECKED) < text.index("Current monthly cost")
+        rows = csv_cells(reports.csv)
+        place = rows.index([NOT_CHECKED])
+        assert rows[place - 1][0] == "Total cost of ownership"
+
+
 def _all_cells_are_safe(cells: list[list[str]]) -> None:
     for row in cells:
         for cell in row:
@@ -221,7 +279,9 @@ class TestCsv:
         cells = csv_cells(build_csv(doc, generated_at=GENERATED_AT))
         header_index = next(i for i, row in enumerate(cells) if row[:1] == ["Server"])
         row = cells[header_index + 1]
-        assert row[0] == "'" + payload.replace("\x0b", "?")
+        # After a tab or a line break there is one more quote, in front of the sign.
+        inside = re.sub(r"([\t\r\n])([=+@-])", r"\1'\2", payload)
+        assert row[0] == "'" + inside.replace("\x0b", "?")
         assert row[1] == row[0]
         _all_cells_are_safe(cells)
 

@@ -1656,6 +1656,27 @@ def largest_mixed_file() -> bytes:
 
 
 @pytest.mark.benchmark
+@pytest.mark.parametrize("project", ["p1", None])
+def test_many_discounts_without_a_resource_take_bounded_time(project: str | None) -> None:
+    """Each is about every server of its project. Going through them for each line took 24 s."""
+    credits = {"COMMITTED_USAGE_DISCOUNT": "-1"}
+    rows = [
+        paid(None, None, None, "0", project=project, credits=credits, region=f"r{n}")
+        for n in range(45_000)
+    ]
+    servers = [vm(f"w{n}") for n in range(5_000)]
+    data = encode(inventory_file([account(*rows)], servers=servers))
+    inventory = parse_gcp_inventory(data)
+    assert isinstance(inventory, GcpInventory), inventory
+    started = time.process_time()
+    plan = plan_gcp_move(inventory, PRICES, SIZES, MUMBAI)
+    seconds = time.process_time() - started
+    print(f"{len(data) / 2**20:.1f} MiB of discounts: {seconds:.2f} s")
+    assert all("commitment_fee_missing" in one.reasons for one in plan.items)
+    assert seconds < 8
+
+
+@pytest.mark.benchmark
 @pytest.mark.parametrize("build", [largest_mixed_file, large_estate])
 def test_the_largest_file_takes_bounded_time(build: Any, committed: dict[str, Any]) -> None:
     data = build()
