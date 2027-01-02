@@ -28,7 +28,7 @@ const STATUSES = ["UNTESTED", "TESTING", "CONNECTED", "REFUSED"] as const;
 /** Why the last test did not end in CONNECTED. */
 const PROBLEMS = ["role_refused", "external_id_not_required", "try_again"] as const;
 export type ConnectionProblem = (typeof PROBLEMS)[number];
-const AZURE_PROBLEMS = ["azure_refused", "no_subscriptions", "try_again"] as const;
+const AZURE_PROBLEMS = ["azure_refused", "no_subscriptions", "account_too_large", "try_again"] as const;
 export type AzureProblem = (typeof AZURE_PROBLEMS)[number];
 
 interface AnyConnection {

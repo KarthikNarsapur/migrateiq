@@ -142,6 +142,20 @@ DISK_TYPES = {
 class Stop(Exception):  # noqa: N818 - not an error in the program
     """Ends the run. The text is shown to the customer, so it is always ours, never from Azure."""
 
+    code = 1  # how the program ends, for programs that start this one
+
+
+class NothingToRead(Stop):
+    code = 3
+
+
+class TooLarge(Stop):
+    code = 4
+
+
+class CostsUsedUp(Stop):
+    code = 5
+
 
 class Problem(Exception):  # noqa: N818
     """Something could not be read. The text is ours. `status` is the number of the HTTP answer."""
@@ -240,7 +254,7 @@ class Pace:
             start = max(now, self._held_until)
             moment = max([start, *free])
             if moment - start > MAX_WAIT:
-                raise Stop(COSTS_USED_UP)  # only cost requests have such a long limit
+                raise CostsUsedUp(COSTS_USED_UP)  # only cost requests have such a long limit
             self._times.append(moment)
             return moment - now
 
@@ -410,7 +424,7 @@ class Azure:
             wait = max(asked_wait(headers), 2**tries)
             waited += wait
             if call == QUERY_COSTS and status == 429 and waited > MAX_WAIT:
-                raise Stop(COSTS_USED_UP)
+                raise CostsUsedUp(COSTS_USED_UP)
             problem = Problem(text, status, code)
             # The limits of these are for all subscriptions together. A metric is only of one.
             # Without a limit, as after HTTP 500, the others need not wait.
@@ -1566,7 +1580,7 @@ def read_subscription(azure, saved, key, name, subscription, now):
 
 def check_limit(what, items, limit):
     if len(items) > limit:
-        raise Stop(
+        raise TooLarge(
             f"There are {len(items)} {what}, more than the {limit} the file can hold. "
             "No file was written. Choose fewer subscriptions with --subscription, "
             "or contact MigrateIQ."
@@ -1619,7 +1633,7 @@ def fitting(inventory):
             if tenths < 10:
                 say(f"The file would be too large with all costs of resources. {FOLDED}")
             return data
-    raise Stop(
+    raise TooLarge(
         "The result is larger than MigrateIQ accepts. No file was written. "
         "Choose fewer subscriptions with --subscription."
     )
@@ -1810,7 +1824,9 @@ def choose(found, wanted):
             say(f"Not read, because they are not enabled: {', '.join(names)}")
             say("They can still have costs. To read one of them, name it with --subscription.")
         if not chosen:
-            raise Stop("There is no enabled subscription that you can see. Nothing was read.")
+            raise NothingToRead(
+                "There is no enabled subscription that you can see. Nothing was read."
+            )
         return chosen
     chosen = set()
     for text in wanted:
@@ -2019,7 +2035,7 @@ def main(argv=None):
         collect(azure, cache, named, arguments.label, os.path.join(folder, OUTPUT), now)
         return 0
     except Stop as stop:
-        code, text = 1, str(stop)
+        code, text = stop.code, str(stop)
     except KeyboardInterrupt:
         code, text = 130, "\nStopped."
     except Exception as error:  # never a traceback: it could show Azure's messages
