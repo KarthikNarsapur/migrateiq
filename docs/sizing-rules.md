@@ -219,9 +219,16 @@ A month is 730 hours.
 | xlsx archive members | 100 |
 | xlsx uncompressed size | 64 MiB |
 | xlsx compression ratio per member | 100:1 |
+| Tags in the styles, and different number formats in use | 600,000 and 5,000 |
+| Tags in the workbook part, and in a list of parts | 200,000 and 2,000 |
+| Tags in the shared strings (about 1.5 million strings) | 6,000,000 |
+| Elements in one tab, and in one row or after the rows | 5,000,000 and 100,000 |
+| One text, attribute or comment | 256 KiB |
 | Errors reported per file | 200 |
 
-The limits are constants at the top of `core/inventory.py` and `core/_xlsx_safety.py`.
+The limits are constants at the top of `core/inventory.py`, `core/_xlsx_safety.py` and
+`core/_xlsx_reader.py`. Only vInfo, vCPU and vMemory are opened. The other tabs, chart sheets,
+themes, properties and defined names are never built.
 
 xlsx notes:
 
