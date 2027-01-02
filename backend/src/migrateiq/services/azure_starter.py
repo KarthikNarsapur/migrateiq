@@ -48,6 +48,7 @@ def main(script: str, what: str, label: str = "") -> int:
         return collector.main(["--yes", f"--label={text}"])
     try:
         found = collector.choose(collector.list_subscriptions(collector.Azure()), [])
+        collector.check_limit("subscriptions", found, collector.MAX_SUBSCRIPTIONS)
     except collector.Stop as stop:
         return stop.code
     Path(COUNT_FILE).write_text(str(len(found)), encoding="ascii")

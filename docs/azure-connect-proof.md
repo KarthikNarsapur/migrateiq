@@ -59,9 +59,11 @@ try:
     answer = json.load(urllib.request.urlopen(url, urllib.parse.urlencode(form).encode(), timeout=30))
     print("ACCEPTED" if answer.get("access_token") else "no token")
 except urllib.error.HTTPError as error:
-    print("REFUSED", json.load(error).get("error_codes"))' "$DIRECTORY" "$APPLICATION"
+    answer = json.load(error)
+    print("REFUSED", error.code, answer.get("error"), answer.get("error_codes"))' "$DIRECTORY" "${2:-$APPLICATION}"
 }
 for A in migrateiq-proof-right migrateiq-proof-wrong api://AzureADTokenExchange; do printf '%s: ' "$A"; try "$A"; done
+printf 'unknown application: '; try migrateiq-proof-right "$(python3 -c 'import uuid; print(uuid.uuid4())')"
 ```
 
 | Line | Must be | Meaning |
@@ -69,9 +71,15 @@ for A in migrateiq-proof-right migrateiq-proof-wrong api://AzureADTokenExchange;
 | `migrateiq-proof-right` | `ACCEPTED` | Azure accepts our own audience, so option (b) works |
 | `migrateiq-proof-wrong` | `REFUSED` | The code of another connection does not get in |
 | `api://AzureADTokenExchange` | `REFUSED` | A note without a code does not get in |
+| `unknown application` | `REFUSED` | An application ID that the directory does not have |
 
-If the first line is `REFUSED`, wait five minutes and paste the last line of the block again. Azure needs time to know a new application. If it
+If the first line is `REFUSED`, wait five minutes and paste the line that begins with `for` again. Azure needs time to know a new application. If it
 stays `REFUSED`, the number behind it says why, and we look at plan B.
+
+**Write down everything behind each `REFUSED`:** the HTTP status, the word (for example `invalid_client`) and the numbers. They are the real codes
+for a wrong trust and for a wrong application ID, which we do not know yet. With them, the set `REFUSING` in
+`backend/src/migrateiq/services/azure_access.py` must be checked before anything is switched on: a code may be in it only if a mistake in our own
+settings (audience or role) can never cause it. The second line is such a mistake, so its word must not be in the set.
 
 ## 4. Clean up, in Azure Cloud Shell
 
@@ -79,4 +87,4 @@ stays `REFUSED`, the number behind it says why, and we look at plan B.
 az ad app delete --id "$(az ad app list --filter "displayName eq 'migrateiq-proof'" --query '[].appId' -o tsv)"
 ```
 
-Send Claude the three result lines, and from step 1 only whether the issuer looks like `https://` with a host name and nothing after it.
+Send Claude the four result lines, and from step 1 only whether the issuer looks like `https://` with a host name and nothing after it.

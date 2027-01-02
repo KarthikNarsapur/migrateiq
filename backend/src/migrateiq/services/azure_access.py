@@ -16,10 +16,10 @@ from __future__ import annotations
 import json
 import re
 import ssl
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,16 +33,27 @@ SIGN_IN_ADDRESS = "https://login.microsoftonline.com/{directory}/oauth2/v2.0/tok
 SCOPE = "https://management.azure.com/.default"
 ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 TIMEOUT = 10.0  # seconds without any data
-SIGN_IN_SECONDS = 20.0  # for the whole answer
+SIGN_IN_SECONDS = 20.0  # for all of it
 MAX_ANSWER_BYTES = 64 * 1024
 MAX_TOKEN_LENGTH = 16 * 1024
 # Longer than a reading can take, because the token cannot be renewed. Microsoft gives 60 minutes
 # or more.
 MIN_TOKEN_SECONDS = 900
-# What Entra says when the IDs or the trust are wrong. Any other answer is unclear: try again.
-REFUSING = frozenset(
-    {"access_denied", "invalid_client", "invalid_grant", "invalid_request", "unauthorized_client"}
-)
+# What Entra says only when the customer's side is wrong: the directory has no such application.
+# A wrong trust is not here: its code, as far as we know `invalid_client`, also comes when our own
+# audience or role is wrong, and then every connection would be refused. Check this set with the
+# codes that step 0 writes down (docs/azure-connect-proof.md).
+REFUSING = frozenset({"unauthorized_client"})
+# The other codes that we may log. Anything else in an answer is not ours to write down.
+LOGGED = REFUSING | {
+    "access_denied",
+    "invalid_client",
+    "invalid_grant",
+    "invalid_request",
+    "invalid_resource",
+    "invalid_scope",
+    "temporarily_unavailable",
+}
 
 STARTER = Path(__file__).with_name("azure_starter.py")
 COLLECTOR = Path(__file__).resolve().parents[2] / "migrateiq_collect_azure.py"  # package_lambda.py
@@ -87,12 +98,12 @@ def get_note(sts: Any, *, audience_prefix: str, external_id: str) -> str:
     return answer["WebIdentityToken"]
 
 
-def _read_answer(answer: Any, until: float) -> dict[str, Any]:
-    """The JSON object, or nothing if it is too large, too slow or something else."""
+def _read_answer(answer: Any) -> dict[str, Any]:
+    """The JSON object, or nothing if it is too large or something else."""
     content = bytearray()
     while piece := answer.read1(MAX_ANSWER_BYTES):
         content += piece
-        if len(content) > MAX_ANSWER_BYTES or time.monotonic() > until:
+        if len(content) > MAX_ANSWER_BYTES:
             return {}
     try:
         found = json.loads(content)
@@ -113,17 +124,19 @@ def _ask_entra(directory_id: str, form: dict[str, str]) -> tuple[int, dict[str, 
         urllib.request.ProxyHandler({}),  # no other way out, whatever the settings say
         urllib.request.HTTPSHandler(context=ssl.create_default_context()),
     )
-    until = time.monotonic() + SIGN_IN_SECONDS
     try:
         with opener.open(request, timeout=TIMEOUT) as answer:
-            return answer.status, _read_answer(answer, until)
+            return answer.status, _read_answer(answer)
     except urllib.error.HTTPError as error:
         with error:
-            return error.code, _read_answer(error, until)
+            return error.code, _read_answer(error)
 
 
 def sign_in(note: str, *, directory_id: str, application_id: str) -> Token:
-    """A token of Azure for the customer's application, or an AccessError."""
+    """A token of Azure for the customer's application, or an AccessError.
+
+    TRY_AGAIN can be a mistake of our own. Its `detail` says what came, for the log.
+    """
     check_ids(directory_id, application_id)
     form = {
         "client_id": application_id,
@@ -132,12 +145,16 @@ def sign_in(note: str, *, directory_id: str, application_id: str) -> Token:
         "client_assertion_type": ASSERTION,
         "client_assertion": note,
     }
+    # In a thread, because TIMEOUT starts again with every byte, those of the headers included.
+    pool = ThreadPoolExecutor(1)
     try:
-        status, answer = _ask_entra(directory_id, form)
+        status, answer = pool.submit(_ask_entra, directory_id, form).result(SIGN_IN_SECONDS)
     except Exception:  # noqa: BLE001 - no connection, or no HTTP. The text could hold the note
-        raise AccessError(AccessProblem.TRY_AGAIN) from None
-    clear = 400 <= status < 500 and status not in (408, 429)
-    if clear and any(answer.get("error") == one for one in REFUSING):
+        raise AccessError(AccessProblem.TRY_AGAIN, detail="no_answer") from None
+    finally:
+        pool.shutdown(wait=False)
+    code = next((one for one in LOGGED if one == answer.get("error")), "other")
+    if 400 <= status < 500 and status not in (408, 429) and code in REFUSING:
         raise AccessError(AccessProblem.AZURE_REFUSED)
     value, seconds = answer.get("access_token"), answer.get("expires_in")
     usable = (
@@ -150,7 +167,7 @@ def sign_in(note: str, *, directory_id: str, application_id: str) -> Token:
         and seconds >= MIN_TOKEN_SECONDS
     )
     if not usable:
-        raise AccessError(AccessProblem.TRY_AGAIN)
+        raise AccessError(AccessProblem.TRY_AGAIN, detail=f"{status}:{code}")
     return Token(value)
 
 
@@ -187,7 +204,8 @@ def _start(
 def count_subscriptions(
     token: Token, *, seconds: float, script: Path = COLLECTOR, starter: Path = STARTER
 ) -> int:
-    """How many subscriptions a reading would read: at least one, or an AccessError."""
+    """How many subscriptions a reading would read: at least one and not too many, or an
+    AccessError."""
     try:
         found = _start(
             token,
@@ -199,7 +217,8 @@ def count_subscriptions(
             starter=starter,
         )
     except AccessError as error:
-        if error.problem == AccessProblem.NO_SUBSCRIPTIONS:
+        # By the code of the script: without one, TOO_LARGE only means that the time was up.
+        if error.exit_code in (3, 4):
             raise
         raise AccessError(AccessProblem.TRY_AGAIN, error.exit_code) from None
     return int(found)

@@ -44,7 +44,7 @@ from migrateiq.common.tenancy import VIOLATION_EVENT
 from migrateiq.core.azure_inventory import AzureInventory, parse_azure_inventory
 from migrateiq.handlers import account_reader, assessment_get, assessment_start, connections
 from migrateiq.services import azure_access, azure_reading
-from migrateiq.services.azure_reading import NOTE_FAILED_EVENT
+from migrateiq.services.azure_reading import NOTE_FAILED_EVENT, SIGN_IN_FAILED_EVENT
 from test_azure_connections import (  # noqa: F401 - azure is a fixture
     APPLICATION,
     DIRECTORY,
@@ -185,9 +185,10 @@ class TestIsolation:
         ask_test(mine, IDS)
         assert world.run_tests() == OK
         row = listed(mine)
-        assert (row["status"], row["problem"]) == ("REFUSED", "azure_refused")
+        assert (row["status"], row["problem"]) == ("UNTESTED", "try_again")
         assert row["subscriptions"] is None
         assert world.notes.audiences[-1] == f"{PREFIX}{code}"
+        assert len(asked_azure(world.folder)) == 1  # only the test of tenant-b
         assert read(mine)["statusCode"] == 409
 
     def test_the_ids_of_another_connection_of_the_same_customer_do_not_work_either(
@@ -197,16 +198,17 @@ class TestIsolation:
         second = create()
         ask_test(second, IDS)
         assert world.run_tests() == OK
-        assert listed(second)["problem"] == "azure_refused"
+        assert listed(second)["status"] == "UNTESTED"
+        assert len(asked_azure(world.folder)) == 1  # only the test of the first
 
-    def test_a_reading_with_another_connections_ids_is_refused(self, world: World) -> None:
+    def test_a_reading_with_another_connections_ids_gets_nothing(self, world: World) -> None:
         """Even if the stored IDs were changed behind the API."""
         mine = world.connect()
         world.connect("tenant-b", NEW_IDS)
         assessment_id = world.start_reading(mine)
         world.change(f"CONNECTION#{mine}", "directory_id", OTHER)
         assert world.run_reads() == OK
-        assert world.assessment(assessment_id)["failed_reason"] == "azure_refused"
+        assert world.assessment(assessment_id)["failed_reason"] == "try_again"
         assert world.files() == {}
 
     def test_a_forged_message_reaches_nothing_of_another_tenant(self, world: World) -> None:
@@ -316,6 +318,16 @@ class TestTheTest:
         assert (row["status"], row["problem"]) == ("REFUSED", "no_subscriptions")
         assert "connection_refused" not in world.logs.text  # nobody was refused
 
+    def test_too_many_subscriptions(self, world: World) -> None:
+        many = [[f"5b000000-0000-4000-8000-{n:012x}", f"S{n}", "Enabled"] for n in range(101)]
+        world.azure_has({token_of(DIRECTORY): many})
+        connection_id = world.set_up()
+        ask_test(connection_id, IDS)
+        assert world.run_tests() == OK
+        row = listed(connection_id)
+        assert (row["status"], row["problem"]) == ("REFUSED", "account_too_large")
+        assert read(connection_id)["statusCode"] == 409  # so no reading is used up
+
     @pytest.mark.parametrize(
         "raw",
         [reply(503, b""), reply(200, good(DIRECTORY, expires_in=60)), TimeoutError()],
@@ -424,7 +436,23 @@ class TestTheReading:
         assert world.deliver(message, message) == OK
         assert len(world.notes.calls) == before + 1 and len(world.files()) == 1
 
-    def test_a_trust_that_was_removed_ends_the_connection_too(self, world: World) -> None:
+    def test_a_mistake_in_our_own_settings_ends_no_connection(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connection_id = world.connect()
+        assessment_id = world.start_reading(connection_id)
+        monkeypatch.setenv("AZURE_AUDIENCE_PREFIX", "migrateiq-wrong-azure-")
+        assert world.run_reads() == OK
+        assert got(assessment_id)["code"] == "try_again"
+        assert listed(connection_id)["status"] == "CONNECTED"
+        assert world.files() == {}
+        assert SIGN_IN_FAILED_EVENT in world.logs.text
+        assert "401:invalid_client" in world.logs.text
+        assert "connection_refused" not in world.logs.text
+        for private in (DIRECTORY, APPLICATION, SECRET):
+            assert private not in world.logs.text
+
+    def test_an_application_that_was_deleted_ends_the_connection_too(self, world: World) -> None:
         connection_id = world.connect()
         assessment_id = world.start_reading(connection_id)
         world.entra.trusts.clear()

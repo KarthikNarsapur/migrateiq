@@ -133,7 +133,8 @@ A connection in an answer: `connection_id`, `kind` (`"azure"`; an AWS connection
 (the number found by the last good test, or null). There is no `account_last4`.
 
 `problem` is null or one of: `azure_refused` (wrong IDs, or the trust is missing or different), `no_subscriptions` (signed in, but no role on
-any subscription), `try_again`. After the first two the status is `REFUSED`, after the last one `UNTESTED`, as for AWS.
+any subscription), `account_too_large` (more than 100 subscriptions), `try_again`. After `try_again` the status is `UNTESTED`, after the others
+`REFUSED`, as for AWS. For now a missing or different trust gives `try_again` (section 5, "Settled in PR 4").
 
 The page makes the commands from `external_id` and two public values in `/config.json`: `azureIssuer` (an `https://` address) and `azureReaderRoleArn`.
 Without both, the page shows no Azure connection. The audience is `migrateiq-<environment>-azure-<external_id>`, and the environment is the end of
@@ -173,6 +174,12 @@ the owner, and nothing may be switched on before it.
 - A token with less than 15 minutes left is not used (`try_again`), because it cannot be renewed.
 - The process of the script gets no setting of ours except `LD_LIBRARY_PATH`, `SSL_CERT_FILE` and `SSL_CERT_DIR`, if Lambda has them, and `HOME`,
   its empty folder.
+- **Only Entra's `unauthorized_client` (no such application in the directory) counts as `azure_refused`.** `invalid_client` and the other codes can
+  also come from a wrong audience or role in our own settings, and would then set every healthy connection to `REFUSED`. They give `try_again`, and
+  `azure_sign_in_failed` is logged as an error with the HTTP status and the code. No access is given either way. The price: a customer who removed
+  the trust sees `try_again`, and the connection stays `CONNECTED`. Before the page is switched on, `REFUSING` in `services/azure_access.py` must
+  be checked against the real codes of step 0.
+- The test counts at most 100 subscriptions, the limit of the script. More give `account_too_large`, so no reading is used up for nothing.
 - `azure_refused` and `no_subscriptions` during a reading also set the connection to `REFUSED`. Only `azure_refused` is logged as
   `connection_refused`. `web_identity_token_failed` is logged when AWS gives no note: that is our fault, and the customer sees `try_again`.
 
@@ -201,7 +208,7 @@ and a longer life are refused.
 | The function `connections` | `AZURE_READS_QUEUE_URL` and `AZURE_TESTS_QUEUE_URL`, both or neither. `sqs:SendMessage` on the two new queues in its own role |
 | Library | `boto3` must have `get_web_identity_token`. Look in the Lambda runtime first. If it is too old, pin `boto3` and `botocore` in `requirements-runtime.txt` |
 | Gateway | The request models of `POST /connections` and `POST /connections/{id}/test` |
-| Alarms | Errors and throttles of both functions, and their log groups in the filters for `connection_refused` and `tenant_isolation_violation`. Add `web_identity_token_failed` |
+| Alarms | Errors and throttles of both functions, and their log groups in the filters for `connection_refused` and `tenant_isolation_violation`. Add `web_identity_token_failed` and `azure_sign_in_failed` |
 | Page | `azureIssuer` and `azureReaderRoleArn` in `/config.json`, last, after a real test |
 
 ## 6. Questions for the owner
@@ -220,5 +227,5 @@ and a longer life are refused.
 - **Only from search results:** the AWS condition `sts:SigningAlgorithm` (the other two are in Microsoft's guide); that all commercial Regions have it; blogs in which Entra accepts the ID of a Cognito pool as audience.
 - **Not verified:** our own audience text with AWS as issuer; an ordinary application with the AWS note; the price of the notes; what CloudTrail records of them; whether the AWS library that Lambda brings along is new enough for the call (if not, we package it); the custom role on a real bill; all times and memory with a real Azure.
 - **Not verified in PR 4 either:** which error codes Entra really sends for wrong IDs, for a missing trust and for a policy of the customer that blocks
-  the sign-in; whether an identity without any role gets an empty list of subscriptions, as we expect; where the Python of Lambda finds its
+  the sign-in (step 0 writes down those of a wrong trust and a wrong application ID); whether an identity without any role gets an empty list of subscriptions, as we expect; where the Python of Lambda finds its
   certificates when the process has almost no settings; the names of the AWS condition keys in the table for PR 5.

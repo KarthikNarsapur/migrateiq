@@ -123,8 +123,11 @@ class TestSignIn:
         }
 
     def test_the_note_of_another_connection_does_not(self, entra: Entra) -> None:
-        """Customer A enters the IDs of customer B: A's note holds A's code, and B trusts B's."""
-        assert problem_of(enter, code=OTHER).problem == AccessProblem.AZURE_REFUSED
+        """Customer A enters the IDs of customer B: A's note holds A's code, and B trusts B's.
+
+        Entra says the same when our own audience or role is wrong, so nobody is blamed."""
+        found = problem_of(enter, code=OTHER)
+        assert (found.problem, found.detail) == (AccessProblem.TRY_AGAIN, "401:invalid_client")
 
     @pytest.mark.parametrize("ids", [{"directory": OTHER}, {"application": OTHER}])
     def test_wrong_ids_do_not(self, entra: Entra, ids: dict[str, str]) -> None:
@@ -159,21 +162,41 @@ class TestSignIn:
         assert problem_of(enter).problem == AccessProblem.TRY_AGAIN
         assert len(entra.asked) == 1
 
-    @pytest.mark.parametrize("error", sorted(azure_access.REFUSING))
-    def test_a_clear_refusal(self, entra: Entra, error: str) -> None:
-        entra.raw = reply(400, {"error": error, "error_description": f"{DIRECTORY} {SECRET}"})
+    def test_only_an_unknown_application_is_clearly_the_customers_side(self, entra: Entra) -> None:
+        error = {"error": "unauthorized_client", "error_description": f"{DIRECTORY} {SECRET}"}
+        entra.raw = reply(400, error)
         assert problem_of(enter).problem == AccessProblem.AZURE_REFUSED
+        assert set(azure_access.REFUSING) == {"unauthorized_client"}
+
+    @pytest.mark.parametrize(
+        ("error", "detail"),
+        [
+            ("invalid_client", "400:invalid_client"),
+            ("invalid_grant", "400:invalid_grant"),
+            ("invalid_request", "400:invalid_request"),
+            ("access_denied", "400:access_denied"),
+            (f"{DIRECTORY} {SECRET}", "400:other"),
+            ([SECRET], "400:other"),
+            (None, "400:other"),
+        ],
+    )
+    def test_what_can_be_our_own_mistake_blames_nobody(
+        self, entra: Entra, error: Any, detail: str
+    ) -> None:
+        entra.raw = reply(400, {"error": error, "error_description": f"{DIRECTORY} {SECRET}"})
+        found = problem_of(enter)
+        assert (found.problem, found.detail) == (AccessProblem.TRY_AGAIN, detail)
 
     @pytest.mark.parametrize(
         "raw",
         [
             reply(400, {"error": "temporarily_unavailable"}),
-            reply(400, {"error": ["invalid_client"]}),
+            reply(400, {"error": ["unauthorized_client"]}),
             reply(400, b"<html>"),
-            reply(429, {"error": "invalid_client"}),
-            reply(500, {"error": "invalid_client"}),
+            reply(429, {"error": "unauthorized_client"}),
+            reply(500, {"error": "unauthorized_client"}),
             reply(503, b""),
-            reply(200, {"error": "invalid_client"}),
+            reply(200, {"error": "unauthorized_client"}),
             reply(200, b""),
             reply(200, b"[" * 50_000),
             reply(200, [good(DIRECTORY)]),
@@ -207,11 +230,20 @@ class TestSignIn:
         entra.raw = reply(200, good(DIRECTORY, expires_in=900))
         assert enter() == TOKEN
 
+    @pytest.mark.parametrize("slow", ["headers", "body"])
     def test_an_answer_that_takes_too_long_is_given_up(
-        self, entra: Entra, monkeypatch: pytest.MonkeyPatch
+        self, entra: Entra, monkeypatch: pytest.MonkeyPatch, slow: str
     ) -> None:
-        monkeypatch.setattr(azure_access, "SIGN_IN_SECONDS", -1)
-        assert problem_of(enter).problem == AccessProblem.TRY_AGAIN
+        """Also if a little data comes all the time, which the time limit of a socket allows."""
+        monkeypatch.setattr(azure_access, "SIGN_IN_SECONDS", 0.3)
+        entra.slow = slow
+        started = time.monotonic()
+        try:
+            found = problem_of(enter)
+            assert time.monotonic() - started < 3
+        finally:
+            entra.go_on.set()
+        assert (found.problem, found.detail) == (AccessProblem.TRY_AGAIN, "no_answer")
         assert len(entra.asked) == 1
 
     def test_a_proxy_in_the_settings_is_not_used(
@@ -297,6 +329,28 @@ class TestTheProcess:
             problem_of(collect, TOKEN, label="x", **options),
         ):
             assert found.problem == AccessProblem.NO_SUBSCRIPTIONS
+
+    @pytest.mark.parametrize("number", [100, 101])
+    def test_more_subscriptions_than_a_reading_takes_fail_the_test_already(
+        self, tmp_path: Path, number: int
+    ) -> None:
+        assert load(str(SCRIPT)).MAX_SUBSCRIPTIONS == 100
+        seen = [[f"5b000000-0000-4000-8000-{n:012x}", f"S{n}", "Enabled"] for n in range(number)]
+        starter = start_with_azure(tmp_path, {TOKEN.value: seen})
+        options: Any = {"seconds": 60, "script": SCRIPT, "starter": starter}
+        if number == 100:
+            assert count_subscriptions(TOKEN, **options) == 100
+        else:
+            found = problem_of(count_subscriptions, TOKEN, **options)
+            assert found.problem == AccessProblem.TOO_LARGE
+
+    def test_python_runs_isolated(self, tmp_path: Path) -> None:
+        text = (
+            "flags = [sys.flags.isolated, sys.flags.ignore_environment, sys.flags.no_user_site]\n"
+            f"open({azure_access.OUTPUT!r}, 'w').write(json.dumps(flags))\n"
+        )
+        content = collect(TOKEN, label="x", seconds=30, starter=stand_in(tmp_path, text))
+        assert json.loads(content) == [1, 1, 1]
 
     def test_a_token_that_azure_refuses_is_not_replaced(self, tmp_path: Path) -> None:
         starter = start_with_azure(tmp_path, {})

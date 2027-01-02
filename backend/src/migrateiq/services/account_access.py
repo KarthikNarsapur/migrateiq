@@ -83,12 +83,16 @@ class AccessProblem(StrEnum):
 
 
 class AccessError(Exception):
-    """`exit_code` is for the log. A script that gave up has 1, one that did not start another."""
+    """`exit_code` and `detail` are for the log. A script that gave up has the exit code 1, one
+    that did not start another. `detail` is only ever one of our own words."""
 
-    def __init__(self, problem: AccessProblem, exit_code: int | None = None) -> None:
+    def __init__(
+        self, problem: AccessProblem, exit_code: int | None = None, detail: str | None = None
+    ) -> None:
         super().__init__(problem.value)
         self.problem = problem
         self.exit_code = exit_code
+        self.detail = detail
 
 
 @dataclass(frozen=True, slots=True)

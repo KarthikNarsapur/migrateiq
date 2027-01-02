@@ -38,6 +38,9 @@ COUNT_SECONDS = 25.0
 STORE_SECONDS = 5.0
 # Logged when AWS gives us no note: our own fault, and then no connection works.
 NOTE_FAILED_EVENT = "web_identity_token_failed"
+# Logged when Entra gives no token and it is not clearly the customer's side. It can be a wrong
+# setting of ours, and then no connection works.
+SIGN_IN_FAILED_EVENT = "azure_sign_in_failed"
 
 
 class AzureReader:
@@ -67,6 +70,8 @@ class AzureReader:
         except AccessError as error:
             if error.problem == AccessProblem.AZURE_REFUSED:
                 self._logger.warning(REFUSED_EVENT, reason=str(error.problem))
+            elif error.detail is not None:
+                self._logger.error(SIGN_IN_FAILED_EVENT, reason=error.detail)
             raise
 
     def test(

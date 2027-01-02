@@ -55,6 +55,10 @@ takes from the sign-in.
 Azure answers only a limited number of cost requests in an hour for a whole tenant. If they are used up, the script stops and
 says so. Run the same command again an hour later: it continues.
 
+If you start the script from a script of your own: it ends with exit code 0 when it has written the file, 3 when there is no subscription
+to read, 4 when there is too much for one file, 5 when the cost requests are used up, 2 for a wrong option, 130 when you stop it, and 1 for
+anything else.
+
 Azure Government, Azure in China and other special clouds are not supported.
 
 ## Permissions

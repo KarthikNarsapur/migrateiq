@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import ssl
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -55,6 +56,8 @@ class Entra:
         self.trusts: dict[tuple[str, str], str] = {}
         self.asked: list[SimpleNamespace] = []
         self.raw: bytes | Exception | None = None  # an answer that has nothing to do with the rest
+        self.slow: str | None = None  # "headers" or "body": these do not come before go_on
+        self.go_on = threading.Event()
 
     def trust(self, directory: str, application: str, external_id: str) -> None:
         self.trusts[directory, application] = f"{PREFIX}{external_id}"
@@ -107,7 +110,12 @@ class Entra:
                     SimpleNamespace(makefile=lambda *_: io.BytesIO(raw)),  # type: ignore[arg-type]
                     method="POST",
                 )
+                if entra.slow == "headers":
+                    entra.go_on.wait(10)
                 answer.begin()
+                if entra.slow == "body":
+                    read = answer.read1
+                    answer.read1 = lambda n: entra.go_on.wait(10) and read(n)  # type: ignore
                 return answer
 
         return Connection

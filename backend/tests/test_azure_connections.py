@@ -432,7 +432,12 @@ class TestTheRace:
 class TestTheResult:
     @pytest.mark.parametrize(
         ("problem", "status"),
-        [("azure_refused", "REFUSED"), ("no_subscriptions", "REFUSED"), ("try_again", "UNTESTED")],
+        [
+            ("azure_refused", "REFUSED"),
+            ("no_subscriptions", "REFUSED"),
+            ("account_too_large", "REFUSED"),
+            ("try_again", "UNTESTED"),
+        ],
     )
     def test_each_problem_is_shown(self, azure: Any, problem: str, status: str) -> None:
         connection_id = create()
