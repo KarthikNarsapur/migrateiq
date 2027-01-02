@@ -504,10 +504,11 @@ class TestResult:
     ) -> None:
         """The bill begins on the third day of the month, and has a credit of a new type."""
         new = paid(None, None, "Other support", "5", "Support", credits={"SECRET_NEW_TYPE": "-1"})
-        found = bill(new, first_usage="2026-11-03T08:00:00Z")
+        notes = ["late_costs_missing", "small_costs_merged"]
+        found = bill(new, first_usage="2026-11-03T08:00:00Z", notes=notes)
         assessment = completed(api_env, encode(estate([found])))
         (payer,) = shown(assessment)["billing_accounts"]
-        assert payer["warnings"] == ["month_incomplete", "unknown_credit"]
+        assert payer["warnings"] == ["month_incomplete", "unknown_credit", *notes]
         pdf, csv = reports_of(api_env, assessment)
         for warning in payer["warnings"]:
             assert gcp_words.WARNING[warning] in pdf and gcp_words.WARNING[warning] in csv

@@ -132,7 +132,7 @@ In Google Cloud a project has a name and resources, and a billing account has th
 - `projects[].billing_account` is the key of its billing account, or null when it could not be read. `unread` has the parts of `gcp-inventory-format.md`.
 - `complete` is false when a project has something in `unread`.
 - `billing_accounts[].cost_status` is the `status` of the file: `available`, `standard_only` (a total, but no cost of single resources), `no_export`, `no_data`, `denied`,
-  `not_asked`, `error`. Only the first two have a cost. `warnings`: `month_incomplete`, `month_not_final`, `unknown_credit`, `no_usd`.
+  `not_asked`, `error`. Only the first two have a cost. `warnings`: `month_incomplete`, `month_not_final`, `unknown_credit`, `no_usd`, `late_costs_missing`, `small_costs_merged`.
 - `other_projects` is true when the bill also has costs of projects that are not in this file. They are in no figure here. Null without a cost.
 - `month` is null when no billing account has a cost.
 - `counts` has every list of the file by its name. An item stands for an AlloyDB cluster with its instances, and a commitment is no item.

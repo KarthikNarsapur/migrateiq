@@ -1671,8 +1671,14 @@ def test_odd_values_never_break_the_format(world: World, odd: Any) -> None:
             found = answered(BILL, "202602", [PROD], True)
             bill = [collect.Row(*(cell["v"] for cell in one["f"])) for one in found]
             projects = [one.project for one in readers]
-            accounts, items = collect.build_bills(
-                {"b1": ("available", bill)}, "202602", projects, resources, names, 60_000, print
+            accounts, items, _ = collect.build_bills(
+                {"b1": ("available", bill, False)},
+                "202602",
+                projects,
+                resources,
+                names,
+                60_000,
+                print,
             )
             assert accounts[0]["status"] == "available"
             file = {
@@ -2881,6 +2887,56 @@ def test_of_a_table_that_is_too_large_only_the_last_part_is_read(world: World, c
     assert "a few can be missing" in shown
     (start,) = world.sent("START_QUESTION")
     assert "_PARTITIONTIME" in start.body["configuration"]["query"]["query"]
+    assert the_bill(world)["notes"] == ["late_costs_missing"]
+    # A run that goes on says the same, on the screen and in the file.
+    expected = world.output.read_bytes()
+    world.requests.clear()
+    assert world.run() == 0
+    assert "a few can be missing" in capsys.readouterr().out
+    assert not world.sent("CHECK_QUESTION")
+    assert world.output.read_bytes() == expected
+
+
+def test_a_table_that_demands_a_limit_gets_one(world: World, capsys) -> None:
+    """Its owner can have set that no question may read all of it."""
+    world.recent_size = 7 * collect.GIB
+
+    def rule(seen: Any) -> Any:
+        whole = seen.kind == "CHECK_QUESTION" and "_PARTITIONTIME" not in str(seen.body)
+        return refusal(400, "invalidQuery") if whole else None
+
+    world.rules.append(rule)
+    assert world.run() == 0
+    bill = the_bill(world)
+    assert (bill["status"], bill["notes"]) == ("available", ["late_costs_missing"])
+    assert "Google did not accept the query for the whole export" in capsys.readouterr().out
+
+
+def test_the_standard_export_gets_no_limit(world: World) -> None:
+    world.exports = {(PROD, "costs"): {STANDARD: BILL}}
+    world.rules.append(failing("CHECK_QUESTION", refusal(400, "invalidQuery")))
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "error"
+    assert len(world.sent("CHECK_QUESTION")) == 1
+
+
+def test_the_project_that_worked_is_asked_first_for_the_next_bill(world: World) -> None:
+    other = EXPORT.replace("01AB23", "FFFFFF")
+    world.exports = {(LAB, "costs"): {EXPORT: BILL}, (LAB, "more"): {other: [cost(5)]}}
+    world.rules.append(failing("CHECK_QUESTION", refusal(), LAB))
+    world.rules.append(failing("CHECK_QUESTION", refusal(), PROD))
+    assert world.run("--billing-table", f"{LAB}.more.{other}") == 0
+    assert {one["status"] for one in world.data["billing_accounts"]} == {"available"}
+    assert [one.project for one in world.sent("CHECK_QUESTION")] == [LAB, PROD, TEST, TEST]
+
+
+def test_only_some_projects_are_tried_for_a_query(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(collect, "MAX_RUNS_IN", 2)
+    world.exports = {(LAB, "costs"): {EXPORT: BILL}}
+    world.rules.append(failing("CHECK_QUESTION", refusal()))
+    assert world.run() == 0
+    assert the_bill(world)["status"] == "denied"
+    assert [one.project for one in world.sent("CHECK_QUESTION")] == [LAB, PROD]
 
 
 def test_a_large_table_without_a_time_of_loading_is_not_read(world: World) -> None:
@@ -3191,18 +3247,48 @@ def test_a_month_that_is_not_complete_is_said(
     assert ("month_incomplete" in found.billing_accounts[0].warnings) != whole
 
 
-def test_lines_that_do_not_add_up_are_not_written(world: World, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize(("place", "what"), [(12, "total"), (13, "total in USD")])
+def test_lines_that_do_not_add_up_are_not_written(
+    world: World, capsys, place: int, what: str
+) -> None:
     def change(seen: Any) -> Any:
         if seen.kind != "READ_ROWS":
             return None
-        place, rows = world.jobs[seen.path.split("/")[6]]
-        rows[0]["f"][12]["v"] = "0.000000001"
+        rows = world.jobs[seen.path.split("/")[6]][1]
+        rows[0]["f"][place]["v"] = "0.000000001"
         return None
 
     world.rules.append(change)
     assert world.run() == 0
     assert the_bill(world)["status"] == "error"
-    assert "do not add up to the total" in capsys.readouterr().out
+    assert f"do not add up to the {what})" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("row", "with_usd"),
+    [
+        (cost(5, currency_conversion_rate=None), False),
+        (cost(0, credits=[credit(-1)], currency_conversion_rate=0), False),
+        (cost(0, currency_conversion_rate=None), True),
+        (cost(5, None, LAB, currency_conversion_rate=None), True),  # not a chosen project
+    ],
+)
+def test_usd_is_missing_only_when_a_cost_of_ours_has_no_rate(
+    world: World, row: Any, with_usd: bool
+) -> None:
+    bill = bill_of(world, cost(10), row)
+    assert (bill["total_usd"] is not None) == with_usd
+    assert all((one["usd"] is not None) == with_usd for one in bill["lines"])
+
+
+def test_an_unclear_answer_about_the_rate_gives_no_usd(world: World) -> None:
+    def change(seen: Any) -> Any:
+        if seen.kind == "READ_ROWS":
+            world.jobs[seen.path.split("/")[6]][1][-1]["f"][14]["v"] = None
+        return None
+
+    world.rules.append(change)
+    assert bill_of(world, cost(10))["total_usd"] is None
 
 
 def test_random_bills_are_accepted_by_the_reader(world: World) -> None:
@@ -3524,11 +3610,19 @@ def test_a_bill_above_a_limit_of_the_file(world: World, monkeypatch, capsys, nam
         *BILL, cost(1, "//x.googleapis.com/a", service=SUPPORT),
     ]  # fmt: skip
     monkeypatch.setattr(collect, name, 1)
-    assert world.run("--billing-table", f"{PROD}.more.{other}") == 0
-    assert "b1: the bill is left out (" in capsys.readouterr().out
+    command = ("--billing-table", f"{PROD}.more.{other}")
+    assert world.run(*command) == 0
+    shown = capsys.readouterr().out
+    assert "b1: the bill is left out (the file has no room for it)" in shown
+    assert "Choose fewer projects" in shown
     assert [one["status"] for one in world.data["billing_accounts"]] == ["error", "available"]
     assert len(world.data["price_items"]) == 1
     assert world.data["servers"]
+    # The same command would give the same, so it does not ask Google again.
+    world.requests.clear()
+    assert world.run(*command) == 0
+    assert not world.sent("CHECK_QUESTION")
+    assert [one["status"] for one in world.data["billing_accounts"]] == ["error", "available"]
 
 
 def many_items(servers: int = 3, items: int = 6) -> list[Any]:
@@ -3556,7 +3650,8 @@ def test_small_costs_are_added_up_when_there_are_too_many(
     shown = capsys.readouterr().out
     # The items 0 to 2 of each server: 0.006, 0.06 and 0.6, less nine credits.
     assert "9 small costs of resources, together" in shown
-    assert "0.6651 INR" in shown
+    assert "0.666 INR before credits" in shown
+    assert (whole["notes"], bill["notes"]) == ([], ["small_costs_merged"])
     # The large ones still have their server, and the small ones their price item.
     assert sum(one["id"] is not None for one in bill["lines"]) == 9
     rest = [one for one in bill["lines"] if one["id"] is None]
@@ -3578,6 +3673,35 @@ def test_each_resource_keeps_its_largest_cost(world: World, monkeypatch) -> None
     monkeypatch.setattr(collect, "MAX_LINES", 6)
     shutil.rmtree(world.cache, ignore_errors=True)
     assert bill_of(world, *many_items(items=3), *fees)["status"] == "error"
+
+
+def test_free_items_need_no_room(world: World, monkeypatch) -> None:
+    """Each server can have many price items that cost nothing."""
+    numbers = ["11", "12", "13"]
+    free = [
+        cost(0, of_compute("instances", one), sku=(f"0001-BBBB-{item:04}", "Free"))
+        for one in numbers
+        for item in range(6)
+    ]
+    monkeypatch.setattr(collect, "MAX_LINES", 9)
+    bill = bill_of(world, *[cost(5, of_compute("instances", one)) for one in numbers], *free)
+    assert (bill["status"], bill["total"]) == ("available", "15")
+    assert bill["notes"] == []  # no cost has lost its server
+    assert sum(one["amount"] == "5" and one["id"] is not None for one in bill["lines"]) == 3
+
+
+def test_a_free_amount_is_not_taken_for_no_cost(world: World, monkeypatch) -> None:
+    """What a free trial pays is a cost. So the size of a cost is the one before credits."""
+    monkeypatch.setattr(collect, "MAX_LINES", 5)
+    server, other = of_compute("instances", "11"), of_compute("instances", "12")
+    bill = bill_of(
+        world,
+        cost(900, server, sku=("0001-AAAA-0001", "x"), credits=[credit(-900, "PROMOTION")]),
+        *(cost(one, server, sku=(f"0001-AAAA-000{one}", "x")) for one in (2, 3, 4)),
+        *(cost(one, other, sku=(f"0001-AAAA-000{one}", "x")) for one in (2, 3, 4, 5)),
+    )
+    kept = {one["price_item"] for one in bill["lines"] if one["id"]}
+    assert kept == {"0001-AAAA-0001", "0001-AAAA-0005"}
 
 
 def test_a_bill_gets_the_room_that_is_left(world: World, monkeypatch) -> None:

@@ -2235,7 +2235,7 @@ class BillReader:
         self._runs_in = []  # the project that worked for the bill before
 
     def read(self, key, tables):
-        """(status, rows) of one billing account."""
+        """(status, rows, whether they are of RECENT_BILL) of one billing account."""
         usable, failed = [], "no_export"
         for table in tables:
             try:
@@ -2249,16 +2249,16 @@ class BillReader:
                 if is_detailed(table) is not detailed:
                     continue
                 try:
-                    status, rows = self._question(key, table, place)
+                    status, rows, recent = self._question(key, table, place)
                 except Problem as error:
-                    status, rows = self._failure(key, error, {}), []
+                    status, rows, recent = self._failure(key, error, {}), [], False
                 if rows:
-                    return status, rows
+                    return status, rows, recent
                 failed = max(failed, status, key=FAILED.index)
             # The standard export takes its place only if there is no detailed one for the month.
             if failed in ("not_asked", "denied", "error"):
                 break
-        return failed, []
+        return failed, [], False
 
     @staticmethod
     def _failure(key, error, more):
@@ -2275,9 +2275,17 @@ class BillReader:
         return whole(found.get("lastModifiedTime"), 0, 10**18) or 0, table, place
 
     def _question(self, key, table, place):
-        """(status, rows) from one table."""
-        question, size = self._check(table, place, False)
-        if size > MAX_BYTES_BILLED and is_detailed(table):
+        """(status, rows, whether they are of RECENT_BILL) from one table."""
+        try:
+            question, size = self._check(table, place, False)
+        except Problem as error:
+            # The owner of a table can have set that no query may read all of it.
+            if error.status != 400 or not is_detailed(table):
+                raise
+            say(f"  {key}: Google did not accept the query for the whole export. Trying only what")
+            say("  Google loaded since the month before.")
+            question, size = self._check(table, place, True)
+        if size > MAX_BYTES_BILLED and is_detailed(table) and not question.recent:
             say(f"  {key}: the whole export has {size / GIB:,.0f} GiB to read, above the limit of")
             say("  100 GiB. Trying only what Google loaded since the month before.")
             with contextlib.suppress(Problem):
@@ -2287,18 +2295,15 @@ class BillReader:
         if size > MAX_BYTES_BILLED:
             say(f"  {key}: the bill is not read, because the export is too large: a query may read")
             say("  at most 100 GiB")
-            return "not_asked", []
+            return "not_asked", [], False
         if self._bytes + size > FREE_BYTES and not self._agreed():
             say(f"  {key}: the bill is not read, because you did not agree to a query above 1 TiB")
-            return "not_asked", []
+            return "not_asked", [], False
         self._bytes += size
-        if question.recent:
-            say("  Google does not say where it puts late costs, so a few can be missing.")
-            say("  Compare the total with your invoice.")
         rows = self._run(question._replace(job=f"migrateiq_{os.urandom(16).hex()}"))
         if all(one.is_total == "1" for one in rows):
-            return "no_data", []
-        return "available" if is_detailed(table) else "standard_only", rows
+            return "no_data", [], False
+        return "available" if is_detailed(table) else "standard_only", rows, question.recent
 
     def _agreed(self):
         say("Together, that is more than the 1 TiB a month that Google does not charge for.")
@@ -2379,7 +2384,7 @@ class BillReader:
 
 
 def read_bills(google, cache, projects, others, accounts, tables, month, ask):
-    """({key of a billing account: (status, rows)}, {key: what is kept of it}).
+    """({key of a billing account: what `BillReader.read` gives}, {key: what is kept of it}).
 
     `accounts` is {ID: key}.
 
@@ -2509,7 +2514,7 @@ def price_items(bills, names):
     If one has several names, the first in the order of the alphabet counts.
     """
     services, items = {}, {}
-    for row in (row for _, rows in bills.values() for row in rows if row.is_total != "1"):
+    for row in (row for _, rows, _ in bills.values() for row in rows if row.is_total != "1"):
         services[row.service_id] = first_of(services.get(row.service_id), row.service)
         if is_price_item(row):
             service, name = items.get(row.sku_id, (None, None))
@@ -2577,6 +2582,7 @@ EMPTY_BILL = {
     "total_usd": None,
     "lines": [],
     "counted": [],
+    "notes": [],
 }
 
 
@@ -2584,11 +2590,12 @@ def add_up_small(lines, most):
     """Makes at most this many lines. Returns (how many costs lost their resource, their sum).
 
     The smallest costs of resources are added to the line of their price item without a resource.
-    So no cost is lost, and each resource keeps its largest. A commitment keeps all.
+    So no cost is lost, and each resource keeps its largest. A commitment keeps all. The size is
+    that before credits, and lines without any cost come first.
     """
 
     def size(key):
-        return sum((amount for amount, _ in lines[key].parts.values()), Decimal(0))
+        return lines[key].parts.get("", (Decimal(0),))[0]
 
     def order(key):
         return size(key), [part or "" for part in key]
@@ -2605,17 +2612,26 @@ def add_up_small(lines, most):
         and key.kind == "usage"
         and largest[key.list, key.id] != key
         and size(key) >= 0
-        and lines[key].parts.get("", (0, 0))[0] > 0
+        # A discount alone would count as one for the whole project.
+        and sum(amount for amount, _ in lines[key].parts.values()) >= 0
     ]
     count, moved = 0, Decimal(0)
     for key in sorted(small, key=order):
         if len(lines) <= most:
             break
-        count, moved = count + 1, moved + size(key)
+        if any(any(part) for part in lines[key].parts.values()):
+            count, moved = count + 1, moved + size(key)
         rest = lines.setdefault(key._replace(list=None, id=None), Sum())
         for credit, (amount, usd) in lines.pop(key).parts.items():
             rest.add(credit, amount, usd)
     return count, moved
+
+
+class NoRoomError(ValueError):
+    """The file cannot hold the bill. To read it again would not help."""
+
+    def __init__(self):
+        super().__init__("the file has no room for it")
 
 
 def bill_entry(rows, month, projects, resources, services, items, most):
@@ -2658,9 +2674,9 @@ def bill_entry(rows, month, projects, resources, services, items, most):
         if key.id or entry["credits"] or entry["amount"] != "0" or entry["usd"] not in (None, "0"):
             entries.append({**key._asdict(), **entry})
     if len(entries) > most:
-        raise ValueError("the file has no room for all of its lines")
+        raise NoRoomError
     if len(counted) > MAX_COUNTED:
-        raise ValueError("too many other services")
+        raise NoRoomError
     for what, place, limit in (("", 0, "amount"), (" in USD", 1, "usd")):
         if place and not with_usd:
             continue
@@ -2685,6 +2701,7 @@ def bill_entry(rows, month, projects, resources, services, items, most):
                 counted.items(), key=lambda one: (one[0][0] or "", one[0][1])
             )
         ],
+        "notes": ["small_costs_merged"] if small[0] else [],
     }
     return bill, (len(found), len(seen), small)
 
@@ -2701,12 +2718,17 @@ def show_bill(key, status, bill, about_it, say):
     if not first or first >= start + timedelta(hours=32) or last < end - timedelta(hours=16):
         say("  Google has no data for the first or the last day of the month, so this is not all.")
         say("  After the export is switched on, it can take five days until the month is there.")
+    if "late_costs_missing" in bill["notes"]:
+        say("  Only what Google loaded since the month before was read. Google does not say where")
+        say("  it puts late costs, so a few can be missing.")
     if status == "standard_only":
         say("  This is the standard export: the total is exact, but no server has its own cost.")
         return
     if count:
         say(f"  The file has no room for all lines. {count} small costs of resources, together")
-        say(f"  {money(moved)} {bill['currency']}, are in it without their resource.")
+        say(
+            f"  {money(moved)} {bill['currency']} before credits, are in it without their resource."
+        )
         say("  The total is exact.")
     use = [one for one in bill["lines"] if one["kind"] == "usage"]
     cost, matched = (
@@ -2721,33 +2743,39 @@ def show_bill(key, status, bill, about_it, say):
 
 
 def build_bills(bills, month, projects, resources, names, most, say):
-    """(billing_accounts, price_items) of the file, from what `read_bills` gave.
+    """(billing_accounts, price_items, keys of odd bills), from what `read_bills` gave.
 
     A bill that does not fit, or has something odd, is left out. The others are not affected.
     """
     services, items = price_items(bills, names)
     keys = {one.id: one.key for one in projects}
-    accounts, used = [], set()
-    for key, (status, rows) in bills.items():
+    accounts, used, odd = [], set(), []
+    for key, (status, rows, recent) in bills.items():
         bill = EMPTY_BILL
         if rows:
             try:
                 bill, about_it = bill_entry(rows, month, keys, resources, services, items, most)
                 more = used | {one["price_item"] for one in bill["lines"]} - {None}
                 if len(more) > MAX_PRICE_ITEMS:
-                    raise ValueError("too many price items")
+                    raise NoRoomError
             except (ArithmeticError, KeyError, TypeError, ValueError) as error:
-                why = error if type(error) is ValueError else type(error).__name__
+                why = error if type(error) in (ValueError, NoRoomError) else type(error).__name__
                 say(f"{key}: the bill is left out ({why})")
+                if isinstance(error, NoRoomError):
+                    say(f"  {FEWER}")
+                else:
+                    odd.append(key)
                 status, bill = "error", EMPTY_BILL
             else:
                 used = more
+                if recent:
+                    bill["notes"].insert(0, "late_costs_missing")
                 if not bill["lines"]:
                     status, bill = "no_data", EMPTY_BILL
                 else:
                     show_bill(key, status, bill, about_it, say)
         accounts.append({"key": key, "status": status, **bill})
-    return accounts, [items[one] for one in sorted(items) if one in used]
+    return accounts, [items[one] for one in sorted(items) if one in used], odd
 
 
 # --- Files ------------------------------------------------------------------------------------
@@ -2945,11 +2973,11 @@ class Saved:
     def save(self):
         self._cache.save(self._name, [encoded({"steps": self.steps})])
 
-    def keep_bill(self, status, rows):
+    def keep_bill(self, status, rows, recent):
         """Keeps a bill in parts, because all in one would need a lot of memory."""
 
         def parts():
-            yield b'{"steps":{"bill":[' + encoded(status)
+            yield b'{"steps":{"bill":[' + encoded(status) + b"," + encoded(recent)
             for start in range(0, len(rows), ROWS_TOGETHER):
                 yield b"," + encoded(encoded(rows[start : start + ROWS_TOGETHER]).decode())
             yield b"]}}"
@@ -2957,16 +2985,16 @@ class Saved:
         self._cache.save(self._name, parts())
 
     def take_bill(self):
-        """(status, rows), or None."""
+        """(status, rows, whether they are of RECENT_BILL), or None."""
         found = self.steps.pop("bill", None)
         if not found:
             return None
         rows, same = [], {}  # each different text once
-        for place, text in enumerate(found[1:], 1):
+        for place, text in enumerate(found[2:], 2):
             found[place] = None
             for one in json.loads(text):
                 rows.append(Row(*(same.setdefault(value, value) for value in one)))
-        return found[0], rows
+        return found[0], rows, found[1]
 
     def forget(self):
         self._cache.forget(self._name)
@@ -3251,7 +3279,7 @@ def collect(google, cache, projects, others, names, arguments, path, now):
     # The lists come first. The bills get the room that is left, and in the end none.
     for most in (MAX_LINES, MAX_LINES // 2, MAX_LINES // 4, 0):
         texts = []
-        billing_accounts, inventory["price_items"] = build_bills(
+        billing_accounts, inventory["price_items"], odd = build_bills(
             bills, month, projects, resources, names, most, texts.append
         )
         inventory["billing_accounts"] = billing_accounts
@@ -3265,9 +3293,8 @@ def collect(google, cache, projects, others, names, arguments, path, now):
     if now.day <= LAST_DAY_OF_CHANGES and any(one["lines"] for one in billing_accounts):
         say("Google can still change the costs of last month in the first days of this one, so")
         say("they may differ from the invoice. Run the collector again later to be sure.")
-    for one in billing_accounts:
-        if one["status"] == "error":  # so that the next run asks for it again
-            kept[one["key"]].forget()
+    for key in odd:  # so that the next run asks for it again
+        kept[key].forget()
     write_private(path, [content])
     summary(inventory)
     unread = any(one["unread"] for one in inventory["projects"])

@@ -107,6 +107,10 @@ WARNING_MONTH_INCOMPLETE = "month_incomplete"
 WARNING_MONTH_NOT_FINAL = "month_not_final"
 WARNING_UNKNOWN_CREDIT = "unknown_credit"
 WARNING_NO_USD = "no_usd"
+# The collector writes these two itself, in `notes`. With both, the cost of today can be too low.
+WARNING_LATE_COSTS = "late_costs_missing"
+WARNING_SMALL_COSTS = "small_costs_merged"
+NOTES = (WARNING_LATE_COSTS, WARNING_SMALL_COSTS)
 # Our own margin: Google makes the invoice "in early February" for January, without a day.
 LAST_DAY_OF_CHANGES = 5
 
@@ -243,6 +247,7 @@ class BillingAccount:
     total_usd: Decimal | None
     lines: tuple[CostLine, ...]
     counted: tuple[Counted, ...]
+    notes: tuple[str, ...]  # what the collector could not do, from NOTES
 
     @property
     def warnings(self) -> tuple[str, ...]:
@@ -263,7 +268,7 @@ class BillingAccount:
             found.append(WARNING_UNKNOWN_CREDIT)
         if self.total_usd is None:
             found.append(WARNING_NO_USD)
-        return tuple(found)
+        return (*found, *self.notes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -679,7 +684,11 @@ def _build_billing_account(**fields: Any) -> BillingAccount:
         or (account.first_usage is None) != (account.last_usage is None)
         or (
             account.status == "standard_only"
-            and (account.counted or any(line.id is not None for line in account.lines))
+            and (
+                account.counted
+                or account.notes
+                or any(line.id is not None for line in account.lines)
+            )
         )
     ):
         raise BadValueError("inconsistent")
@@ -953,6 +962,7 @@ _read_billing_account = object_of(
             ),
             MAX_COUNTED,
         ),
+        "notes": unique(list_of(one_of(*NOTES), len(NOTES))),
     },
 )
 

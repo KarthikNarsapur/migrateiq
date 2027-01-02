@@ -129,6 +129,8 @@ such a line makes the servers of its project not compared.
 
 ## Without a usable bill
 
+A bill with the note `late_costs_missing` or `small_costs_merged` is compared, with a warning: today's cost can then only be too low, so the saving is not too high.
+
 `has_usable_bill` is false without a bill (`no_bill`), without single resources in it (`bill_without_resources`) or without a whole month (`bill_incomplete`). Then there are sizes and AWS prices, and no
 saving. This is where the estimate at Google's list prices comes in (stage 4), as `list_prices` in `azure_move.py`: only for a file for which `has_usable_bill` is false, so it is never mixed with a bill.
 `estimated` is always false until then.

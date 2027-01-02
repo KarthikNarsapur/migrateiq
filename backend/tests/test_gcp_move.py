@@ -850,6 +850,16 @@ def test_a_part_of_a_month_is_not_compared() -> None:
     assert found["web"].reasons == (Reason.BILL_INCOMPLETE,) and not found["b"].reasons
 
 
+@pytest.mark.parametrize("note", ["late_costs_missing", "small_costs_merged"])
+def test_a_bill_that_can_be_too_low_is_compared_with_a_warning(note: str) -> None:
+    """Today then looks too cheap, so the saving is never too high."""
+    plan = move(
+        accounts=[account(paid("servers", "web", CORE, "500"), notes=[note])], servers=[vm()]
+    )
+    assert plan.summary.warnings == {"b1": (note,)}
+    assert plan.comparison.items == 1
+
+
 def test_a_project_that_changed_its_bill_in_the_month_is_not_compared() -> None:
     first = account(paid("servers", "web", CORE, "50"))
     second = account(paid("servers", "web", CORE, "4000", usd="50"), key="b2", currency="INR")

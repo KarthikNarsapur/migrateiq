@@ -299,6 +299,16 @@ WARNING = {
         " too low."
     ),
     "no_usd": "The bill has no rate to USD, so there is no comparison with AWS prices in USD.",
+    "late_costs_missing": (
+        "The billing export is too large to read in full, so only its newest part was read. A few"
+        " costs that Google added late can be missing, and today's cost can be too low. Compare the"
+        " total with the invoice."
+    ),
+    "small_costs_merged": (
+        "The file had no room for each small cost, so some are in the cost of their service and not"
+        " of their resource. The total is right, but today's cost of some servers and databases can"
+        " be a little too low."
+    ),
 }
 OTHER_WARNING = "There is a warning about the costs that this report cannot name."
 

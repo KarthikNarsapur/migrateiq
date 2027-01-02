@@ -280,6 +280,7 @@ def billing_account(**changes: Any) -> dict[str, Any]:
             loose_line(kind="tax", price_item=None, region=None, amount="2465", usd="29"),
         ],
         "counted": [{"project": "p1", "service": "Networking", "count": 3}],
+        "notes": [],
     }
     return with_total(account | changes) | changes
 
@@ -287,7 +288,7 @@ def billing_account(**changes: Any) -> dict[str, Any]:
 def without_cost(status: str = "no_export", key: str = "b2") -> dict[str, Any]:
     empty = ("month", "currency", "first_usage", "last_usage", "other_projects")
     nothing: dict[str, Any] = dict.fromkeys((*empty, "total", "total_usd"))
-    return {"key": key, "status": status, **nothing, "lines": [], "counted": []}
+    return {"key": key, "status": status, **nothing, "lines": [], "counted": [], "notes": []}
 
 
 def price_item(**changes: Any) -> dict[str, Any]:
@@ -1083,7 +1084,7 @@ def test_values_that_contradict_each_other_are_refused(
 @pytest.mark.parametrize("status", ["no_export", "no_data", "denied", "not_asked", "error"])
 def test_only_a_bill_that_was_read_has_content(status: str) -> None:
     accept(changed(*ACCOUNT, to=without_cost(status, "b1")))
-    for name, value in billing_account().items():
+    for name, value in billing_account(notes=["small_costs_merged"]).items():
         if name not in ("key", "status"):
             account = without_cost(status, "b1") | {name: value}
             error = refuse(encode(changed(*ACCOUNT, to=account)))
@@ -1297,6 +1298,33 @@ def test_a_credit_that_we_do_not_know_is_a_warning() -> None:
     found = accept(changed(*ACCOUNT, to=account)).billing_accounts[0]
     assert found.warnings == ("unknown_credit",)
     assert found.lines[0].lasting == found.lines[0].net  # taken off: never a higher saving
+
+
+def test_what_the_collector_could_not_do_is_a_warning() -> None:
+    notes = ["late_costs_missing", "small_costs_merged"]
+    found = accept(changed(*ACCOUNT, to=billing_account(notes=notes)))
+    assert found.billing_accounts[0].warnings == tuple(notes)
+    assert summarise(found).warnings == {"b1": tuple(notes)}
+    assert accept(changed(*ACCOUNT, to=billing_account())).billing_accounts[0].warnings == ()
+
+
+@pytest.mark.parametrize(
+    "account",
+    [
+        billing_account(notes=["something"]),
+        billing_account(notes=["month_incomplete"]),  # the reader finds that by itself
+        billing_account(notes=["late_costs_missing"] * 2),
+        billing_account(notes=None),
+        billing_account(notes="late_costs_missing"),
+        {name: value for name, value in billing_account().items() if name != "notes"},
+        without_cost("error", "b1") | {"notes": ["small_costs_merged"]},
+        billing_account(
+            status="standard_only", lines=[loose_line()], counted=[], notes=["late_costs_missing"]
+        ),
+    ],
+)
+def test_strange_notes_are_refused(account: dict[str, Any]) -> None:
+    refuse(encode(changed(*ACCOUNT, to=account)))
 
 
 @pytest.mark.parametrize(("day", "warns"), [("01", True), ("05", True), ("06", False)])

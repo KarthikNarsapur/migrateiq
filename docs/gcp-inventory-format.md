@@ -351,6 +351,7 @@ calendar month**, the month before `collected_at` in UTC, read from Google's exp
 | `total_usd` | Money in USD, or null |
 | `lines` | List, at most 60,000 |
 | `counted` | List, at most 10,000 |
+| `notes` | List, each value once: what the collector could not do for this bill. See "What the reader refuses and what it only reports" |
 
 ### Status
 
@@ -366,7 +367,7 @@ calendar month**, the month before `collected_at` in UTC, read from Google's exp
 
 The account ID at the end of a table name can have `_` in place of `-`. With both tables, the detailed one is used; the two are never mixed. With `available` and `standard_only`,
 `month`, `currency`, `other_projects` and `total` are present and `lines` is not empty. With the others, all fields but `key` and `status` are null or an empty list.
-With `standard_only`, `counted` is empty and `list` and `id` are null in all lines.
+With `standard_only`, `counted` and `notes` are empty and `list` and `id` are null in all lines.
 
 ### Which rows
 
@@ -374,8 +375,8 @@ Rows with `invoice.month` equal to the month (Google writes `YYYYMM`), so that t
 one of the chosen projects or empty. Not chosen by the time of use: that would mix two invoices.
 
 The collector reads the whole table. Only when that is above the limit, it reads the detailed export from one month before the month on, by the day of loading
-(`_PARTITIONTIME`), and rows that have no such day yet. Whether Google puts every late row within that margin is [N], so such a bill can lack a few costs. The
-screen says so, and the file does not.
+(`_PARTITIONTIME`), and rows that have no such day yet. Whether Google puts every late row within that margin is [N], so such a bill can lack a few costs. It
+has the note `late_costs_missing`. The collector does the same when the owner of the table has set that no query may read all of it.
 
 ### `lines[]`
 
@@ -430,7 +431,8 @@ A number is compared with the `id` that Google gives the resource. A resource th
 a resource: its cost is never lost, and it is in `counted`.
 
 **Too many lines.** When a bill has more lines than the file can hold, the collector adds the smallest `usage` lines of resources to the line with the same project,
-price item, region and kind but without a resource, until it fits. Each resource keeps its largest line, and the total stays exact. These costs are not in `counted`,
+price item, region and kind but without a resource, until it fits. The size of a line is its `amount`, before credits. Lines without any cost come first. Each resource
+keeps its largest line, and the total stays exact. If a line with a cost was added up, the bill has the note `small_costs_merged`. These costs are not in `counted`,
 because their resources are in the file. The screen says how many there are, and their sum. A bill that still does not fit has the status `error`.
 
 **Lines without a project**: support, some taxes, and commitment fees that Google does not attribute to a project [C]. With `other_projects` true, such a line can be for other
@@ -519,6 +521,8 @@ These are warnings of a billing account:
 | `month_not_final` | The file was made on day 1 to 5 of a month. Google makes the invoice early in the next month [C]; the 5 days are our choice |
 | `unknown_credit` | A credit type that is not in the table above |
 | `no_usd` | The bill has no USD |
+| `late_costs_missing` | In `notes`: only the newest part of the export was read, so a few late costs can be missing |
+| `small_costs_merged` | In `notes`: small costs are in the file without their resource, so the cost of a resource can be a little too low. The total is exact |
 
 A first export to a dataset in the multi-region EU or US fills in the month before, within up to five days, oldest data first. With a dataset in a single region it starts on the day of
 switching on [C]. `month_incomplete` shows both cases. It also shows for an account that is new or idle.
