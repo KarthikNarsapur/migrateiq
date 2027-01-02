@@ -50,6 +50,18 @@ CONNECTED_FAILURE = "The assessment could not be completed. Read the account aga
 # A start call for an assessment that is still QUEUED re-sends its message only after this long,
 # so a crash between the status change and the send is healed by the client's next poll.
 REQUEUE_AFTER_SECONDS = 300
+# Re-sends of one assessment. After these, the queue's own redelivery and the expiry check go on.
+MAX_REQUEUES = 6
+REQUEUES_ATTRIBUTE = "requeues"
+# How often the worker may begin with a file. Each attempt is stored before the file is parsed, so
+# an attempt that ended the whole worker counts too. It must be below the queue's maxReceiveCount:
+# the last delivery can then end the assessment without a parse.
+MAX_ATTEMPTS = 2
+ATTEMPTS_ATTRIBUTE = "attempts"
+# When the running attempt began (epoch seconds), or 0 if it ended with an error.
+ATTEMPT_STARTED_ATTRIBUTE = "attempt_started_at"
+# After this long an attempt cannot be running any more. At least the worker's timeout in infra/.
+ATTEMPT_SECONDS = 300
 SECONDS_PER_DAY = 86_400
 MAX_RESULT_BYTES = 4_800_000
 MAX_ERROR_CODES = 50

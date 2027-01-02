@@ -13,6 +13,8 @@ import io
 import re
 import zipfile
 import zlib
+from collections.abc import Iterator
+from typing import IO
 
 import openpyxl
 from defusedxml.common import DefusedXmlException
@@ -23,6 +25,9 @@ MAX_COMPRESSION_RATIO = 100
 RATIO_MIN_BYTES = 1024 * 1024
 CONTENT_TYPES_SCAN_BYTES = 1024 * 1024
 _CHUNK = 64 * 1024
+# The longest run without a "<" in a part that openpyxl parses. Excel allows 32,767 characters in a
+# cell, which is at most 6 bytes each, and the longest attribute is shorter.
+MAX_TAG_GAP = 256 * 1024
 
 # Case-insensitive markers of an XML document type declaration. Entity definitions live inside
 # one, so rejecting it up front removes billion-laughs and XXE input before any parser runs.
@@ -131,6 +136,29 @@ _READ_ERRORS = (
 )
 
 
+class WorkbookLimitError(Exception):
+    """A part holds more than the limits allow. Carries nothing of the file."""
+
+
+def read_chunks(stream: IO[bytes], max_tags: int | None = None) -> Iterator[bytes]:
+    """The bytes of an XML part, read once in chunks. Raises WorkbookLimitError above `max_tags`
+    tags, or for a longer text, attribute or comment than any real one (MAX_TAG_GAP).
+
+    Every element needs its own "<", so the count is never too low, and no tree is built for it.
+    """
+    tags = gap = 0
+    while chunk := stream.read(_CHUNK):
+        first = chunk.find(b"<")
+        if gap + (len(chunk) if first < 0 else first) > MAX_TAG_GAP:
+            raise WorkbookLimitError
+        gap = gap + len(chunk) if first < 0 else len(chunk) - 1 - chunk.rfind(b"<")
+        if max_tags is not None:
+            tags += chunk.count(b"<")
+            if tags > max_tags:
+                raise WorkbookLimitError
+        yield chunk
+
+
 def xml_defence_active() -> bool:
     """True when openpyxl parses workbook XML through defusedxml.
 
@@ -155,6 +183,8 @@ def classify_openpyxl_error(error: BaseException) -> str:
             return "unsafe_xml"
         if isinstance(current, zipfile.BadZipFile):
             return "not_an_xlsx"
+        if isinstance(current, WorkbookLimitError):
+            return "archive_too_large"
         current = current.__cause__ or current.__context__
     return "unreadable_file"
 
@@ -323,10 +353,7 @@ def scan_worksheet_rows(data: bytes, member: str, max_row_number: int) -> str | 
             row_tail = b""
             row_elements = 0
             read = 0
-            while True:
-                chunk = stream.read(_CHUNK)
-                if not chunk:
-                    return None
+            for chunk in read_chunks(stream):
                 read += len(chunk)
                 if read > MAX_UNCOMPRESSED_BYTES:
                     return "archive_too_large"
@@ -342,5 +369,6 @@ def scan_worksheet_rows(data: bytes, member: str, max_row_number: int) -> str | 
                 ):
                     return "too_many_rows"
                 row_tail = buffer[-_ROW_TAIL:]
+            return None
     except (*_READ_ERRORS, KeyError):
         return "not_an_xlsx"
