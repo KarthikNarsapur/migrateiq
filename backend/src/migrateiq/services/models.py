@@ -9,7 +9,12 @@ from typing import Any
 
 from migrateiq.common.errors import InternalError
 from migrateiq.common.tenancy import TTL_ATTRIBUTE
-from migrateiq.core.pricing import AWS_PRICE_LIST_SOURCE, AZURE_COST_SOURCE, COST_EXPLORER_SOURCE
+from migrateiq.core.pricing import (
+    AWS_PRICE_LIST_SOURCE,
+    AZURE_COST_SOURCE,
+    COST_EXPLORER_SOURCE,
+    GCP_COST_SOURCE,
+)
 
 CSV_TYPE = "text/csv"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -19,17 +24,21 @@ EXTENSIONS = {CSV_TYPE: ".csv", XLSX_TYPE: ".xlsx", JSON_TYPE: ".json"}
 KIND_SERVERS = "servers"
 KIND_AWS_ACCOUNT = "aws_account"
 KIND_AZURE_ESTATE = "azure_estate"
+KIND_GCP_ESTATE = "gcp_estate"
 
-# The item attribute and the only value of the field `source` of an upload request. A JSON file
-# without it is an AWS account.
+# The item attribute and the values of the field `source` of an upload request. A JSON file without
+# it is an AWS account. The estate has the name of its source in a result.
 SOURCE_ATTRIBUTE = "source"
 SOURCE_AZURE = "azure"
+SOURCE_GCP = "gcp"
+ESTATE_SOURCES = {KIND_AZURE_ESTATE: SOURCE_AZURE, KIND_GCP_ESTATE: SOURCE_GCP}
 
 # Where the figures of each kind must come from before a customer may see them (rule 13).
 _PRICING_SOURCES = {
     KIND_SERVERS: AWS_PRICE_LIST_SOURCE,
     KIND_AWS_ACCOUNT: COST_EXPLORER_SOURCE,
     KIND_AZURE_ESTATE: AZURE_COST_SOURCE,
+    KIND_GCP_ESTATE: GCP_COST_SOURCE,
 }
 
 # The field of the stored result with the source of the prices for its savings and move.
@@ -76,7 +85,7 @@ REPORT_FORMATS = frozenset(REPORT_KEY_ATTRIBUTES)
 PRICING_REGION_ATTRIBUTE = "pricing_region"
 
 # The move that is compared, as in the start body: of an AWS account assessment (or None), or the
-# Region for an Azure estate.
+# Region for an estate of another cloud.
 MOVE_ATTRIBUTE = "move"
 
 # The connection that an assessment was read through. Not there for an uploaded file.
@@ -124,7 +133,8 @@ def kind_of(item: dict[str, Any]) -> str:
     """Decided by what was stored when the upload link was issued, never by a later request."""
     if item.get("content_type") != JSON_TYPE:
         return KIND_SERVERS
-    return KIND_AZURE_ESTATE if item.get(SOURCE_ATTRIBUTE) == SOURCE_AZURE else KIND_AWS_ACCOUNT
+    source = item.get(SOURCE_ATTRIBUTE)
+    return next((kind for kind, own in ESTATE_SOURCES.items() if own == source), KIND_AWS_ACCOUNT)
 
 
 def presentable(kind: str, stored: dict[str, Any]) -> bool:
@@ -137,11 +147,11 @@ def presentable(kind: str, stored: dict[str, Any]) -> bool:
 
 
 def presentable_item(item: dict[str, Any]) -> bool:
-    """The check of a completed item before its result or a report is touched. That of an Azure
+    """The check of a completed item before its result or a report is touched. That of an
     estate also names the source of the AWS prices, or None without a move."""
     kind = kind_of(item)
     return presentable(kind, item) and (
-        kind != KIND_AZURE_ESTATE or item.get(ADVICE_SOURCE, "") in (None, AWS_PRICE_LIST_SOURCE)
+        kind not in ESTATE_SOURCES or item.get(ADVICE_SOURCE, "") in (None, AWS_PRICE_LIST_SOURCE)
     )
 
 

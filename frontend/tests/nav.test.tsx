@@ -16,7 +16,6 @@ const ID = "0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10";
 const UPLOAD = "/on-prem/new";
 const HISTORY = "/on-prem/history";
 const OPTIONS = ["On-Prem to AWS", "AWS to AWS", "Azure to AWS", "GCP to AWS"];
-const LATER = OPTIONS.slice(3);
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 let fetchMock: ReturnType<typeof vi.spyOn>;
@@ -90,13 +89,14 @@ describe("routes", () => {
     ["/azure-to-aws/history", { name: "azure-history" }],
     ["/azure-to-aws/connect", { name: "azure-connect" }],
     ["/gcp-to-aws", { name: "gcp-to-aws" }],
+    ["/gcp-to-aws/history", { name: "gcp-history" }],
     [`/assessments/${ID}`, { name: "assessment", assessmentId: ID }],
   ])("%s goes both ways", (path, route) => {
     expect(parseRoute(path)).toEqual(route);
     expect(pathFor(route)).toBe(path);
   });
 
-  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/aws-to-aws/history/", "/azure-to-aws/connect/", "/azure-to-aws/new", "/gcp-to-aws/history", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
+  it.each(["/x", "/aws-to-aws/", "/aws-to-aws/new", "/aws-to-aws/history/", "/azure-to-aws/connect/", "/azure-to-aws/new", "/gcp-to-aws/history/", "/gcp-to-aws/connect", "/AWS-to-AWS", "/oracle-to-aws", "/on-prem", "/on-prem/history/x", "/on-prem/new/x", "/assessments", "/assessments/new", `/assessments/${ID}/x`, "//evil.example.com", "/auth/callback", "/__proto__"])(
     "unknown path %s shows the overview and asks for nothing of its own",
     (path) => {
       expect(parseRoute(path)).toEqual({ name: "overview" });
@@ -119,9 +119,7 @@ describe("menu", () => {
     groups(view).forEach((item, index) => {
       expect(get(item, ".app-nav-link").textContent).toBe(OPTIONS[index]);
       const names = [...get(item, "ul").children].map((li) => li.textContent);
-      expect(names).toEqual(
-        index < 3 ? ["New assessment", "History"] : ["New assessment Coming soon", "History Coming soon"],
-      );
+      expect(names).toEqual(["New assessment", "History"]);
     });
   });
 
@@ -154,23 +152,6 @@ describe("menu", () => {
     expect(expanded(view)).toEqual(["On-Prem to AWS"]);
     expect(document.activeElement).toBe(button);
     expect(window.location.pathname).toBe(UPLOAD);
-  });
-
-  it("shows unavailable entries as text that leads nowhere", () => {
-    const view = render(UPLOAD);
-    for (const label of LATER) {
-      act(() => toggle(view, label).click());
-      expect(entries(view, label).querySelector("a, button")).toBeNull();
-    }
-    const soon = [...view.querySelectorAll<HTMLElement>(".app-nav-soon")];
-    expect(soon).toHaveLength(2);
-    for (const entry of soon) {
-      expect(entry.closest("a, button, [tabindex]")).toBeNull();
-      expect(entry.textContent).toContain("Coming soon");
-      act(() => entry.click());
-    }
-    expect(window.location.pathname).toBe(UPLOAD);
-    expect(pageRequests(fetchMock.mock.calls)).toEqual([]);
   });
 
   it("On-Prem to AWS opens the overview and its list", () => {
@@ -226,6 +207,7 @@ describe("menu", () => {
     ["servers", "On-Prem to AWS", HISTORY],
     ["aws_account", "AWS to AWS", "/aws-to-aws/history"],
     ["azure_estate", "Azure to AWS", "/azure-to-aws/history"],
+    ["gcp_estate", "GCP to AWS", "/gcp-to-aws/history"],
   ])("marks the option on an assessment as soon as its kind (%s) is known, and does not guess before", async (kind, label, path) => {
     let answer: (response: Response) => void = () => undefined;
     fetchMock.mockImplementation((url: unknown) =>
@@ -293,6 +275,20 @@ describe("menu and history", () => {
     expect(expanded(view)).toEqual(["On-Prem to AWS"]);
     expect(current(view)).toEqual([["New assessment", "page"]]);
   });
+
+  it("Back and Forward show the right option", async () => {
+    const view = render();
+    act(() => link(view, "/gcp-to-aws").click());
+    act(() => link(view, "/azure-to-aws").click());
+    expect(h1(view)).toBe("Azure to AWS");
+    await go(() => window.history.back());
+    expect(h1(view)).toBe("GCP to AWS");
+    expect(current(view)).toEqual([["New assessment", "page"]]);
+    await go(() => window.history.back());
+    expect(h1(view)).toBe("On-Prem to AWS");
+    await go(() => window.history.forward());
+    expect(current(view)).toEqual([["New assessment", "page"]]);
+  });
 });
 
 describe("menu on small screens", () => {
@@ -308,7 +304,6 @@ describe("menu on small screens", () => {
     const view = open();
     act(() => toggle(view, "GCP to AWS").click());
     expect(expanded(view)).toEqual(["On-Prem to AWS", "GCP to AWS"]);
-    act(() => get(entries(view, "GCP to AWS"), ".app-nav-soon").click());
     expect(isOpen(view)).toBe(true);
   });
 
@@ -317,103 +312,6 @@ describe("menu on small screens", () => {
     act(() => link(view, UPLOAD).click());
     expect(isOpen(view)).toBe(false);
     expect(window.location.pathname).toBe(UPLOAD);
-    expect(document.activeElement).toBe(get(view, "main"));
-  });
-});
-
-describe("the options that are not available yet", () => {
-  const PLANNED = [
-    ["GCP to AWS", "/gcp-to-aws", "existing Google Cloud"],
-  ] as const;
-
-  it.each(PLANNED)("%s: its name opens its own page and list, and only it is current", (label, path, source) => {
-    const view = render();
-    act(() => link(view, path).click());
-    expect(window.location.pathname).toBe(path);
-    expect(h1(view)).toBe(label);
-    const main = get(view, "main");
-    for (const text of ["Coming soon", `will turn an inventory of your ${source} servers into an AWS migration plan`, "No assessment can be started here"]) {
-      expect(main.textContent).toContain(text);
-    }
-    expect(main.querySelector("button, input, form")).toBeNull();
-    expect([...main.querySelectorAll(".app-content a")].map((a) => a.getAttribute("href"))).toEqual(["/"]);
-    expect(current(view)).toEqual([[label, "page"]]);
-    expect(expanded(view)).toContain(label);
-    expect(document.activeElement).toBe(main);
-    expect(pageRequests(fetchMock.mock.calls)).toEqual([]);
-    act(() => get<HTMLAnchorElement>(main, 'a[href="/"]').click());
-    expect(h1(view)).toBe("On-Prem to AWS");
-    expect(current(view)).toEqual([["On-Prem to AWS", "page"]]);
-  });
-
-  it.each(PLANNED)("%s: has the on-prem steps and outcomes, as plans only", (_label, path) => {
-    const overview = render();
-    const titles = (view: HTMLElement) => [...view.querySelectorAll(".overview-steps h3")].map((h) => h.textContent);
-    const outcomes = (view: HTMLElement) =>
-      [...view.querySelectorAll("[aria-labelledby=get-heading] .side-list h3")].map((h) => h.textContent);
-    const onPrem = [titles(overview), outcomes(overview)];
-    expect(onPrem.map((list) => list.length)).toEqual([4, 4]);
-    act(() => link(overview, path).click());
-    const main = get(overview, "main");
-    expect([titles(overview), outcomes(overview)]).toEqual(onPrem);
-    expect([...main.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
-      "Not available yet",
-      "From inventory to plan",
-      "What you will supply",
-      "What you will get",
-    ]);
-    for (const step of main.querySelectorAll(".overview-steps p")) expect(step.textContent).toContain(" will ");
-    expect(main.textContent).toContain("The inventory format, and the tool that exports it, are not decided yet.");
-  });
-
-  it.each(PLANNED)("%s: claims nothing that is only true of on-prem, or not decided", (label, path, source) => {
-    const main = get(render(path), "main");
-    const copy = main.textContent ?? "";
-    expect(copy).not.toMatch(/RVTools|vCenter|VMware|vInfo|\.xlsx|CSV|PDF|MiB|5,000|Mumbai|utilisation|History|20\d\d/i);
-    expect(regionsNamed(main)).toEqual([]);
-    for (const column of CSV_COLUMNS.filter((name) => name.includes("_"))) expect(copy).not.toContain(column);
-    for (const other of OPTIONS.slice(1)) if (other !== label) expect(copy).not.toContain(other);
-    expect(copy).toContain(`your ${source} servers`);
-  });
-
-  it.each(PLANNED)("%s: opened by its address, only its own list is open", (label, path) => {
-    const view = render(path);
-    expect(h1(view)).toBe(label);
-    expect(expanded(view)).toEqual([label]);
-    expect(current(view)).toEqual([[label, "page"]]);
-  });
-
-  it.each(PLANNED)("%s: the name and the chevron are separate, native keyboard stops", (label, path) => {
-    const view = render(UPLOAD);
-    const stops = [...group(view, label).querySelectorAll<HTMLElement>(".app-nav-row > *")];
-    expect(stops.map((stop) => [stop.tagName, stop.getAttribute("href")])).toEqual([["A", path], ["BUTTON", null]]);
-    for (const stop of stops) {
-      stop.focus();
-      expect(document.activeElement).toBe(stop);
-    }
-  });
-
-  it("Back and Forward show the right option", async () => {
-    const view = render();
-    act(() => link(view, "/gcp-to-aws").click());
-    act(() => link(view, "/azure-to-aws").click());
-    expect(h1(view)).toBe("Azure to AWS");
-    await go(() => window.history.back());
-    expect(h1(view)).toBe("GCP to AWS");
-    expect(current(view)).toEqual([["GCP to AWS", "page"]]);
-    await go(() => window.history.back());
-    expect(h1(view)).toBe("On-Prem to AWS");
-    await go(() => window.history.forward());
-    expect(current(view)).toEqual([["GCP to AWS", "page"]]);
-  });
-
-  it.each(PLANNED)("%s: on a small screen the menu closes and the page gets the focus", (label, path) => {
-    small();
-    const view = render();
-    act(() => get<HTMLButtonElement>(view, "button[aria-controls=app-sidebar]").click());
-    act(() => link(view, path).click());
-    expect(get(view, "#app-sidebar").getAttribute("role")).toBeNull();
-    expect(h1(view)).toBe(label);
     expect(document.activeElement).toBe(get(view, "main"));
   });
 });

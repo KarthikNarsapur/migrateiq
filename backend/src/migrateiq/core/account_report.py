@@ -35,6 +35,7 @@ from migrateiq.core.report import (
     _table_row,
     _with_footers,
     _wrap,
+    source_note,
 )
 
 # The longest table in the PDF. The CSV has every row of the result.
@@ -375,7 +376,7 @@ def _warnings(aws: Mapping[str, Any]) -> list[str]:
         found.append(INCOMPLETE)
         found += [f"Not read in {regions}: {parts}." for parts, regions in _unread(aws)]
     if cost["status"] != "available":
-        reason = f"Your real cost is not available. {words.NO_COST[cost['status']]}"
+        reason = f"Your cost is not available. {words.NO_COST[cost['status']]}"
         found.append(_join(reason, NO_BILL if savings or move else ""))
     if savings:
         found += [words.LIMIT[code] for code in savings["limits"]]
@@ -508,13 +509,16 @@ CSV_COLUMNS = _Row(
 )
 
 
-def _csv_rows(aws: Mapping[str, Any], assessment_id: str, generated: str) -> Iterator[_Row]:
+def _csv_rows(
+    aws: Mapping[str, Any], assessment_id: str, generated: str, source: str
+) -> Iterator[_Row]:
     savings, move = aws["savings"], aws["move"]
     yield CSV_COLUMNS
     yield _Row("Report", "Assessment", assessment_id)
     yield _Row("Report", "Generated", detail=generated)
     yield _Row("Report", "AWS account", detail=aws["label"])
     yield _Row("Report", "Read on", detail=aws["collected_at"], notes=ONLY_ADVICE)
+    yield _Row("Summary", notes=source)
     yield from _csv_summary(aws)
     for warning in _warnings(aws):
         yield _Row("What to know", notes=warning)
@@ -893,7 +897,9 @@ def _cut(pages: _Pages, rows: Sequence[Any], count: int, order: str) -> Sequence
     return shown
 
 
-def _layout(aws: Mapping[str, Any], assessment_id: str, generated: str) -> list[list[str]]:
+def _layout(
+    aws: Mapping[str, Any], assessment_id: str, generated: str, source: str
+) -> list[list[str]]:
     pages = _Pages()
     pages.text(MARGIN, b"MigrateIQ AWS account assessment", 16, bold=True)
     pages.advance(24)
@@ -910,7 +916,7 @@ def _layout(aws: Mapping[str, Any], assessment_id: str, generated: str) -> list[
     pages.advance(4)
     _paragraph(pages, ONLY_ADVICE)
     _paragraph(pages, UNREADABLE_LETTERS)
-    _summary(pages, aws)
+    _summary(pages, aws, source)
     if aws["savings"]:
         _savings(pages, aws["savings"])
     if aws["move"]:
@@ -932,10 +938,10 @@ def _layout(aws: Mapping[str, Any], assessment_id: str, generated: str) -> list[
     return _with_footers(pages, assessment_id)
 
 
-def _summary(pages: _Pages, aws: Mapping[str, Any]) -> None:
+def _summary(pages: _Pages, aws: Mapping[str, Any], source: str) -> None:
     cost, savings, move = aws["cost"], aws["savings"], aws["move"]
     _section(pages, "Summary")
-    rows, notes = [], []
+    rows, notes = [], [source]
     if cost["status"] == "available":
         rows.append(
             (
@@ -1191,15 +1197,18 @@ def build_account_reports(
     *,
     generated_at: datetime,
     on_progress: Callable[[], None] = lambda: None,
+    connected: bool = False,
 ) -> Reports:
     """Both files, or ReportRefusedError for a result that may not be shown to a customer.
 
+    `connected` is True only when MigrateIQ read the account itself, and nobody uploaded a file.
     `on_progress` is called between the steps. Whatever it raises is not caught.
     """
     _require_presentable(document)
     aws, assessment_id = document["aws"], document["assessment_id"]
     generated = f"{generated_at.astimezone(UTC):%Y-%m-%d %H:%M UTC}"
     title = f"MigrateIQ AWS account assessment {assessment_id}"
-    pdf = _assemble(_layout(aws, assessment_id, generated), title)
+    source = source_note("AWS", connected=connected)
+    pdf = _assemble(_layout(aws, assessment_id, generated, source), title)
     on_progress()
-    return Reports(pdf=pdf, csv=_csv_bytes(_csv_rows(aws, assessment_id, generated)))
+    return Reports(pdf=pdf, csv=_csv_bytes(_csv_rows(aws, assessment_id, generated, source)))

@@ -28,11 +28,6 @@ interface Item {
   readonly icon: ReactNode;
 }
 
-/** `planned` says the same for the options that are not available yet (PlannedScreen.tsx). */
-export interface PlanItem extends Item {
-  readonly planned: string;
-}
-
 /** The CSV template's header row: the parser's CSV_COLUMNS (backend core/inventory.py). A test keeps them equal. */
 export const CSV_COLUMNS = [
   "name",
@@ -63,61 +58,53 @@ export const CSV_ENVIRONMENTS = [
   "disaster recovery",
 ] as const;
 
-export const STEPS: readonly PlanItem[] = [
+const STEPS: readonly Item[] = [
   {
     title: "Upload your inventory",
     text: "Add the file, enter what these servers cost you per month today, and choose the AWS Region to price for.",
-    planned: "You will add the inventory and enter what these servers cost you per month today.",
     icon: <UploadIcon />,
   },
   {
     title: "Malware scan",
     text: "The file is scanned first. Nothing reads it until the scan is clean. You can use other pages meanwhile, but keep this tab open until the scan is done.",
-    planned: "The inventory will be scanned first. Nothing will read it until the scan is clean.",
     icon: <ScanIcon />,
   },
   {
     title: "Sizing and pricing",
     text: "Each server is matched to a current-generation EC2 instance type that covers its needs, where one fits, then priced with its EBS storage.",
-    planned: "Each server will be matched to an EC2 instance type that covers its needs, where one fits, then priced with its storage.",
     icon: <GaugeIcon />,
   },
   {
     title: "Results and reports",
     text: "Review the plan in the browser, then download it as a PDF and a CSV. History lists your assessments from the last 7 days.",
-    planned: "You will review the plan in the browser and download it.",
     icon: <DownloadIcon />,
   },
 ];
 
-export const RESULTS: readonly PlanItem[] = [
+const RESULTS: readonly Item[] = [
   {
     title: "A target for each server",
     text: "An EC2 instance type where one fits, with a confidence level. Servers that cannot be sized are listed.",
-    planned: "An EC2 instance type where one fits, with a confidence level. Servers that cannot be sized will be listed.",
     icon: <ServerIcon />,
   },
   {
     title: "The monthly cost on AWS",
     text: "On-Demand rates from the AWS Price List for the AWS Region you choose, per server and per AWS service.",
-    planned: "What the servers will cost on AWS each month, per server and per AWS service.",
     icon: <CoinIcon />,
   },
   {
     title: "A comparison with today",
     text: "The monthly and annual difference between AWS and the current cost you enter.",
-    planned: "The monthly and annual difference between AWS and the current cost you will enter.",
     icon: <ScaleIcon />,
   },
   {
     title: "The assumptions behind it",
     text: "What the estimate assumes, the licences that are not in the price, and the powered-off or suspended servers an RVTools export shows, which are left out of the total.",
-    planned: "What the estimate will assume, and what will be left out of the price.",
     icon: <ReportIcon />,
   },
 ];
 
-export function Items({ items }: { readonly items: readonly Item[] }) {
+function Items({ items }: { readonly items: readonly Item[] }) {
   return items.map((item) => (
     <li key={item.title}>
       <span className="lp-icon-tile">{item.icon}</span>
@@ -129,7 +116,7 @@ export function Items({ items }: { readonly items: readonly Item[] }) {
   ));
 }
 
-export function Steps({ items }: { readonly items: readonly Item[] }) {
+function Steps({ items }: { readonly items: readonly Item[] }) {
   return (
     <section className="start-steps overview-steps" aria-labelledby="steps-heading">
       <h2 id="steps-heading">From inventory to plan</h2>

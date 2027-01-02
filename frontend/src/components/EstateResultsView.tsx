@@ -8,12 +8,14 @@
  * AzureResultsView.tsx is the example.
  */
 
+import type { ReactNode } from "react";
 import type { AppConfig } from "../config";
 import type { AzureEstate, AzureItem, AzureMove, AzureSubscription, AzureTotal } from "../api/azureEstate";
 import { regionText } from "../regions";
 import { day, FilteredTable, Sentences, StackTable, Tile, TileNote, usd, Warning } from "./AwsParts";
 import { CostTable, MONTH, TIME } from "./AwsResultsView";
 import { OTHER_NOT_INCLUDED, OTHER_REASON, OTHER_WARNING, say, sayAll } from "./awsWords";
+import { sizeNotes } from "./estateWords";
 import { grouped, isAboveZero } from "./format";
 import { Notice } from "./Notice";
 import { ResultsHead } from "./ResultsHead";
@@ -34,8 +36,18 @@ export interface EstateWords {
   readonly storageKind: string;
   /** What one item can stand for several of. */
   readonly members: string;
-  /** The label, the amount and the part of the file of each row. */
-  readonly data: ReadonlyArray<readonly [string, "disksGb" | "databasesGb" | "blobsGb", string]>;
+  /** The label, the amount and the parts of the file of each row. */
+  readonly data: ReadonlyArray<readonly [string, "disksGb" | "databasesGb" | "blobsGb", readonly string[]]>;
+  /** The part of the file that a list belongs to, where its name is another one. */
+  readonly partOf?: Readonly<Record<string, string>>;
+  /** Kinds whose words begin with a name, such as "Cloud SQL instance". */
+  readonly named?: readonly string[];
+  /** The cost statuses with a cost. Only "available" when left out. */
+  readonly withCost?: readonly string[];
+  /** How the total of the split and the total of today belong together. */
+  readonly split?: string;
+  /** What the compared share is a part of, when that is not only "the cost of all items". */
+  readonly shareOf?: string;
   readonly preview: string;
   /** What is not in the cost of today. */
   readonly without: string;
@@ -59,6 +71,24 @@ export interface EstateWords {
 
 const kindWords = ({ codes: { KIND, OTHER_KIND } }: EstateWords, kind: string): readonly [string, string] =>
   (Object.hasOwn(KIND, kind) ? KIND[kind] : undefined) ?? OTHER_KIND;
+/** The same inside a sentence. */
+function kindText(words: EstateWords, kind: string, count: number): string {
+  const text = kindWords(words, kind)[count === 1 ? 0 : 1];
+  return words.named?.includes(kind) ? text : text.toLowerCase();
+}
+
+/** What only one cloud has, at its place in the page. */
+export interface EstateExtras {
+  /** Warnings about the cost of today that belong to no place. */
+  readonly warnings?: readonly string[];
+  /** After the cost of today. */
+  readonly today?: ReactNode;
+  /** Right after the saving, or what stands in its place. */
+  readonly saving?: ReactNode;
+  /** After what is not analysed. */
+  readonly outside?: ReactNode;
+}
+
 const things = (count: number): string => `${grouped(count)} ${count === 1 ? "item" : "items"}`;
 
 /** Whether a subscription did not give all of `part`: a zero can then be wrong. */
@@ -71,10 +101,19 @@ function sharePercent(share: string, compared: string): string {
   return percent === 0 && isAboveZero(compared) ? "less than 1%" : `${percent}%`;
 }
 
-function Today({ estate: { cost, month, subscriptions }, words }: { readonly estate: Estate; readonly words: EstateWords }) {
+function Today({
+  estate: { cost, month, subscriptions },
+  words,
+  extras,
+}: {
+  readonly estate: Estate;
+  readonly words: EstateWords;
+  readonly extras: EstateExtras;
+}) {
   const name = month === null ? "" : MONTH.format(new Date(`${month}-01T00:00:00Z`));
   // "no_data" is known: there were no costs.
-  const without = subscriptions.filter(({ costStatus }) => costStatus !== "available" && costStatus !== "no_data");
+  const { withCost = ["available"] } = words;
+  const without = subscriptions.filter(({ costStatus }) => !withCost.includes(costStatus) && costStatus !== "no_data");
   const warnings = [
     ...(cost.length > 0 && without.length > 0
       ? [
@@ -82,6 +121,7 @@ function Today({ estate: { cost, month, subscriptions }, words }: { readonly est
         ]
       : []),
     ...sayAll(subscriptions.flatMap((one) => one.warnings), words.codes.WARNING, OTHER_WARNING),
+    ...(extras.warnings ?? []),
   ];
   return (
     <section className="results" aria-labelledby="today-heading">
@@ -117,6 +157,7 @@ function Today({ estate: { cost, month, subscriptions }, words }: { readonly est
               />
             ))}
           </div>
+          {extras.today}
         </>
       )}
     </section>
@@ -124,12 +165,12 @@ function Today({ estate: { cost, month, subscriptions }, words }: { readonly est
 }
 
 /** What `share` is a part of. An item without a list price is not in it. */
-function shareNote({ currency, compared, comparedShare }: AzureTotal, isEstimate: boolean, cloud: string): string {
+function shareNote({ currency, compared, comparedShare }: AzureTotal, isEstimate: boolean, { cloud, shareOf = "the cost of all items" }: EstateWords): string {
   if (comparedShare === null) {
     return isEstimate ? `There was no ${cloud} list price of an item to compare` : `In ${currency}, there was no cost of an item to compare`;
   }
   const share = sharePercent(comparedShare, compared);
-  return isEstimate ? `Compares ${share} of the sum of the ${cloud} list prices that we found` : `Compares ${share} of the cost of all items in ${currency}`;
+  return isEstimate ? `Compares ${share} of the sum of the ${cloud} list prices that we found` : `Compares ${share} of ${shareOf} in ${currency}`;
 }
 
 /** One saving, with what limits it beside it. */
@@ -137,12 +178,12 @@ function SavingTile({
   title,
   saving,
   move,
-  cloud,
+  words,
 }: {
   readonly title: string;
   readonly saving: string;
   readonly move: AzureMove;
-  readonly cloud: string;
+  readonly words: EstateWords;
 }) {
   const { lowConfidenceUsd, todayUsd } = move.comparison;
   const more = saving.startsWith("-");
@@ -154,7 +195,7 @@ function SavingTile({
       main={!more && !none}
     >
       {move.totals.map((total) => (
-        <TileNote key={total.currency}>{shareNote(total, move.azurePricesAsOf !== null, cloud)}</TileNote>
+        <TileNote key={total.currency}>{shareNote(total, move.azurePricesAsOf !== null, words)}</TileNote>
       ))}
       <TileNote>
         {lowConfidenceUsd !== null && isAboveZero(lowConfidenceUsd) ? (
@@ -191,13 +232,13 @@ function Comparison({ move, words }: { readonly move: AzureMove; readonly words:
       ) : (
         <>
           <dl className="tiles">
-            <SavingTile title="on demand" saving={savingOnDemand} move={move} cloud={words.cloud} />
+            <SavingTile title="on demand" saving={savingOnDemand} move={move} words={words} />
             {savingSavingsPlan === null ? (
               <Tile title="With a Savings Plan" value="Not known">
                 <TileNote>There is no Savings Plan price for at least one server</TileNote>
               </Tile>
             ) : (
-              <SavingTile title="with a Savings Plan" saving={savingSavingsPlan} move={move} cloud={words.cloud} />
+              <SavingTile title="with a Savings Plan" saving={savingSavingsPlan} move={move} words={words} />
             )}
           </dl>
           <Panel title="The two sides">
@@ -228,11 +269,22 @@ function Comparison({ move, words }: { readonly move: AzureMove; readonly words:
           </Panel>
         </>
       )}
+      {sizeNotes(move.madeSmaller, savingOnDemand !== null && !isEstimate).map((note) => (
+        <p key={note}>{note}</p>
+      ))}
     </>
   );
 }
 
-function NotCompared({ move, words }: { readonly move: AzureMove; readonly words: EstateWords }) {
+function NotCompared({
+  move,
+  words,
+  children,
+}: {
+  readonly move: AzureMove;
+  readonly words: EstateWords;
+  readonly children: ReactNode;
+}) {
   const { totals, notCompared, notAnalysed } = move;
   const isEstimate = move.azurePricesAsOf !== null;
   const split = isEstimate ? `How the ${words.cloud} list prices are split` : "How your cost is split";
@@ -265,7 +317,7 @@ function NotCompared({ move, words }: { readonly move: AzureMove; readonly words
             <p className="muted">
               {isEstimate
                 ? `This total adds up the ${words.cloud} list prices that we found. An item without one is not in it.`
-                : "This total adds up the cost of each resource. It can differ a little from the total above, which adds up the cost of each service."}{" "}
+                : (words.split ?? "This total adds up the cost of each resource. It can differ a little from the total above, which adds up the cost of each service.")}{" "}
               Each amount is rounded to cents, so a sum can differ by a few cents.
             </p>
           </>
@@ -284,7 +336,7 @@ function NotCompared({ move, words }: { readonly move: AzureMove; readonly words
               label="Not compared, and why"
               columns={[{ title: "Items" }, { title: "Why" }]}
               rows={notCompared.map(({ kind, reason, items }) => [
-                `${grouped(items)} ${(items === 1 ? kindWords(words, kind)[0] : kindWords(words, kind)[1]).toLowerCase()}`,
+                `${grouped(items)} ${kindText(words, kind, items)}`,
                 say(reason, words.codes.REASON, OTHER_REASON),
               ])}
               short
@@ -303,6 +355,7 @@ function NotCompared({ move, words }: { readonly move: AzureMove; readonly words
           />
         </Panel>
       )}
+      {children}
     </section>
   );
 }
@@ -316,7 +369,7 @@ const columns = (isEstimate: boolean, cloud: string) => [
 ];
 
 /** The name of an ID like "s1/shop/web-1", and where it is. */
-function place(id: string, subscriptions: ReadonlyMap<string, string>): readonly [string, string | null] {
+export function place(id: string, subscriptions: ReadonlyMap<string, string>): readonly [string, string | null] {
   const [key = "", group, ...rest] = id.split("/");
   const subscription = subscriptions.get(key);
   return subscription === undefined || rest.length === 0 ? [id, null] : [rest.join("/"), `${subscription}, ${group}`];
@@ -463,7 +516,7 @@ function Places({ estate: { subscriptions, counts }, words }: { readonly estate:
               {Object.entries(counts).map(([kind, count]) => (
                 <tr key={kind}>
                   <th scope="row">{kindWords(words, kind)[1]}</th>
-                  <td>{count === 0 && isUnread(subscriptions, kind) ? "Not known" : grouped(count)}</td>
+                  <td>{count === 0 && isUnread(subscriptions, words.partOf?.[kind] ?? kind) ? "Not known" : grouped(count)}</td>
                 </tr>
               ))}
             </tbody>
@@ -484,8 +537,8 @@ function Rest({
   readonly words: EstateWords;
 }) {
   const sizes: ReadonlyArray<readonly [string, string, readonly string[]]> = [
-    ...words.data.map(([label, field, part]) => [label, data[field], [part]] as const),
-    ["Total", data.totalGb, words.data.map(([, , part]) => part)],
+    ...words.data.map(([label, field, parts]) => [label, data[field], parts] as const),
+    ["Total", data.totalGb, words.data.flatMap(([, , parts]) => parts)],
   ];
   return (
     <section className="results" aria-labelledby="rest-heading">
@@ -518,11 +571,13 @@ export function EstateResultsView({
   assessmentId,
   estate,
   words,
+  extras = {},
 }: {
   readonly config: AppConfig;
   readonly assessmentId: string;
   readonly estate: Estate;
   readonly words: EstateWords;
+  readonly extras?: EstateExtras;
 }) {
   const { label, collectedAt, targetRegion, subscriptions, move, moveUnavailable } = estate;
   return (
@@ -547,7 +602,7 @@ export function EstateResultsView({
         </Notice>
       )}
 
-      <Today estate={estate} words={words} />
+      <Today estate={estate} words={words} extras={extras} />
       <section className="results" aria-labelledby="comparison-heading">
         <h2 id="comparison-heading">Comparison with AWS</h2>
         {move === null ? (
@@ -558,12 +613,17 @@ export function EstateResultsView({
             </p>
           </Notice>
         ) : (
-          <Comparison move={move} words={words} />
+          <>
+            <Comparison move={move} words={words} />
+            {extras.saving}
+          </>
         )}
       </section>
       {move !== null && (
         <>
-          <NotCompared move={move} words={words} />
+          <NotCompared move={move} words={words}>
+            {extras.outside}
+          </NotCompared>
           <Items move={move} subscriptions={subscriptions} words={words} />
         </>
       )}

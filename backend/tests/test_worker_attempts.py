@@ -113,6 +113,7 @@ def test_an_inventory_file_of_an_account_is_given_up_too(
     for source, parser, extra in (
         (None, "parse_aws_inventory", {}),
         ("azure", "parse_azure_inventory", {"move": {"target_region": "ap-south-1"}}),
+        ("gcp", "parse_gcp_inventory", {"move": {"target_region": "ap-south-1"}}),
     ):
         monkeypatch.setattr(processing, parser, killer(calls))
         calls.clear()

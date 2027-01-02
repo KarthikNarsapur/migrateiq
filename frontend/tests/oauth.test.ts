@@ -52,6 +52,7 @@ const PAGES = [
   "/azure-to-aws",
   "/azure-to-aws/connect",
   "/gcp-to-aws",
+  "/gcp-to-aws/history",
   "/assessments/0b9f1c1e-4a6e-4f37-9a43-5d5a2b1c9e10",
 ];
 

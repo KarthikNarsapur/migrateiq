@@ -6,7 +6,7 @@ only checks and signs. What a caller can learn:
 - 404 for an unknown assessment and for another tenant's: the item is read under the caller's
   own TENANT# partition, so the two cases are the same lookup and the same answer. An item past
   its TTL (`expires_at`) is answered the same way, because DynamoDB deletes it only later.
-- 404 for an AWS account assessment or an Azure estate without this report, whatever its status:
+- 404 for an AWS account assessment or an estate without this report, whatever its status:
   not completed, made before these reports existed, or the report could not be made.
 - 409 while the assessment is not COMPLETED (still waiting, or ended without a result), and for
   a completed one that has no report key (logged as report_not_available).

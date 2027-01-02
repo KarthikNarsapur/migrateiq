@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { StartInput } from "../api/assessments";
-import type { AssessmentTracker, OptionId } from "../tracker/tracker";
+import { estateOf, type AssessmentTracker, type OptionId } from "../tracker/tracker";
 import { checkFile, type GuardFailure, type UploadContentType } from "../upload/guard";
 
 type Phase = "idle" | "checking" | "requesting" | "uploading";
@@ -46,7 +46,7 @@ export function useUpload(
     submitting.current = true;
     try {
       setPhase("checking");
-      const checked = await checkFile(file, accepted, option === "azure-to-aws" ? "azure" : "aws");
+      const checked = await checkFile(file, accepted, estateOf(option) ?? "aws");
       if (!checked.ok) {
         if (!shown.current) tracker.uploadFailedAway(null);
         return checked.reason;

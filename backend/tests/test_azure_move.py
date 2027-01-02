@@ -319,6 +319,54 @@ def test_a_server_without_figures_keeps_its_size_and_is_unsure() -> None:
     assert item.notes == (Note.ALLOCATED,) and item.confidence is Confidence.LOW
 
 
+def test_a_smaller_server_is_marked_and_needs_both_figures() -> None:
+    low = usage(average=10, p95=30, maximum=100)
+    small = one_server(cpu=low, memory=low)
+    assert small.notes == (Note.SMALLER,) and small.confidence is Confidence.NORMAL
+    for missing in ("cpu", "memory"):
+        item = one_server(**{"cpu": low, "memory": low} | {missing: None})
+        assert item.target == "m7i.xlarge" and item.notes == (Note.ALLOCATED,)
+        assert item.confidence is Confidence.LOW
+
+
+@pytest.mark.parametrize(
+    ("changes", "node"),
+    [
+        ({"name": "aks-pool1-37663765-vmss_0"}, True),
+        ({"name": "akswin000000"}, True),
+        ({"image": "microsoft-aks/aks/aks-ubuntu-2204"}, True),
+        ({"name": "breaks-1", "image": "Canonical/aks/server"}, False),
+    ],
+)
+def test_a_node_of_kubernetes_keeps_its_size(changes: dict[str, Any], node: bool) -> None:
+    """Containers are placed by what they reserve, not by what they use."""
+    low = usage(average=10, p95=30, maximum=100)
+    item = one_server(**changes, cpu=low, memory=low)
+    assert item.target == ("m7i.xlarge" if node else "m7i.large")
+    assert item.notes == ((Note.KUBERNETES,) if node else (Note.SMALLER,))
+
+
+@pytest.mark.parametrize(
+    ("size", "full"),
+    [
+        ("Standard_F2as_v6", True),
+        ("Standard_F2als_v7", True),
+        ("Standard_F2amds_v7", True),
+        ("Standard_F16-8ams_v6", True),
+        ("Standard_HB120-64rs_v3", True),
+        ("Standard_HC44rs", True),
+        ("Standard_HX176rs", True),
+        ("Standard_F2s_v2", False),
+        ("Standard_D2as_v7", False),
+        ("Standard_D2s_v5", False),
+    ],
+)
+def test_a_vcpu_that_is_a_full_core_counts_twice(size: str, full: bool) -> None:
+    item = one_server(size=size, vcpus=2, memory_gib=8)
+    assert item.target == ("m7i.xlarge" if full else "m7i.large")
+    assert item.notes == ((Note.FULL_CORES,) if full else ())
+
+
 @pytest.mark.parametrize(
     ("cpu", "memory", "part"),
     [

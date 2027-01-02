@@ -206,7 +206,7 @@ describe("the results", () => {
     ["error", "could not read the costs"],
   ])("say why there is no cost (%s), show no amount and keep the inventory", (status, why) => {
     const view = results({ cost: { status, ...NO_COST } });
-    expect(view.querySelector(".notice")?.textContent).toContain("Your real cost is not available.");
+    expect(view.querySelector(".notice")?.textContent).toContain("Your cost is not available.");
     expect(view.querySelector(".notice")?.textContent).toContain(why);
     expect(view.textContent).not.toMatch(/USD|0\.00/);
     expect(tableOf(view, "Servers")).toHaveLength(1);

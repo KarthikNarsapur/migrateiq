@@ -1,10 +1,10 @@
 """What the move of an estate from another cloud to AWS has in common: the item, the totals, the
-comparison, and the choice of an EBS volume and an RDS class. Pure.
+comparison, and the choice of an EC2 size, an EBS volume and an RDS class. Pure.
 
-A caller makes one `RawItem` for each thing it maps, gives it the AWS price (`volume`, `Rds.price`)
-and the cost of today, and passes all of them to `totals` and `compare`, inside
-`localcontext(CONTEXT)` of core/aws_move.py. It has its own enums of codes, for `rounded` and
-`compare`: its Reason needs every code that is added or returned here as text, and its NoSaving
+A caller makes one `RawItem` for each thing it maps, gives it the AWS price (`price_servers`,
+`volume`, `Rds.price`) and the cost of today, and passes all of them to `totals` and `compare`,
+inside `localcontext(CONTEXT)` of core/aws_move.py. It has its own enums of codes, for `rounded` and
+`compare`: its Reason and Note need every code that is added or returned here as text, its NoSaving
 `nothing_compared`, `no_usd` and `share_too_small`. A server has the kind `servers` or `scale_sets`.
 core/azure_move.py is the example.
 """
@@ -12,8 +12,8 @@ core/azure_move.py is the example.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Final
@@ -26,8 +26,26 @@ from migrateiq.core.aws_move import (
     candidates,
     cents,
 )
-from migrateiq.core.service_prices import Deployment, ServicePrices, TieredPrice
-from migrateiq.core.sizing import HOURS_PER_MONTH, Confidence
+from migrateiq.core.inventory import Server
+from migrateiq.core.inventory_checks import Usage
+from migrateiq.core.pricing import (
+    Architecture,
+    InstancePrice,
+    InstanceType,
+    OsFamily,
+    PricingProvider,
+)
+from migrateiq.core.service_prices import Deployment, Payment, Plan, ServicePrices, TieredPrice
+from migrateiq.core.sizing import (
+    HOURS_PER_MONTH,
+    LICENCE_NOT_PRICED_NOTES,
+    OS_UNRECOGNISED_NOTE,
+    Confidence,
+    ServerSizing,
+    SizingOptions,
+    SizingStatus,
+    size_servers,
+)
 
 # One EBS volume. The first four and the largest size are in AWS's price list. How IOPS depend on
 # the size and on the throughput is not (docs/azure-move.md).
@@ -41,6 +59,12 @@ IO2_IOPS_PER_GIB: Final = 1_000
 IOPS_PER_MIBPS: Final = 4
 
 MIN_DATABASE_GIB: Final = 20
+MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
+
+# The window of the usage figures, and the share of it from which a server counts as always on.
+USAGE_WINDOW: Final = timedelta(days=14)
+WINDOW_HOURS: Final = 14 * 24
+ALWAYS_ON_SHARE: Final = Decimal("0.95")
 # gp3 of RDS for these engines is striped from this size on, and then includes more speed. From
 # search results of AWS's RDS user guide, 2027-01-01: the page itself could not be read, so it still
 # has to be checked (docs/azure-move.md).
@@ -167,6 +191,11 @@ def known_sum(amounts: Sequence[Decimal | None]) -> Decimal | None:
     return sum_of(known) if known and len(known) == len(amounts) else None
 
 
+def gp3_iops(size_gib: int) -> int:
+    """The most that one gp3 volume of this size can have."""
+    return max(GP3_IOPS, min(GP3_MAX_IOPS, size_gib * GP3_IOPS_PER_GIB))
+
+
 def volume(
     size_gib: int, iops: int | None, mibps: int | None, shared: bool
 ) -> tuple[str, int, int] | str:
@@ -176,13 +205,110 @@ def volume(
     if iops is None or mibps is None:
         return "performance_unknown"
     iops = max(iops, mibps * IOPS_PER_MIBPS)
-    gp3_iops = max(GP3_IOPS, min(GP3_MAX_IOPS, size_gib * GP3_IOPS_PER_GIB))
     # Only io2 can be attached to several servers.
-    if not shared and iops <= gp3_iops and mibps <= GP3_MAX_MIBPS:
+    if not shared and iops <= gp3_iops(size_gib) and mibps <= GP3_MAX_MIBPS:
         return "gp3", iops, mibps
     if iops <= min(IO2_MAX_IOPS, size_gib * IO2_IOPS_PER_GIB) and mibps <= IO2_MAX_MIBPS:
         return "io2", iops, mibps
     return "too_fast"
+
+
+class ArmOnly:
+    """The Graviton types of a price file."""
+
+    def __init__(self, sizes: PricingProvider) -> None:
+        self._sizes = sizes
+        self.source, self.region = sizes.source, sizes.region
+
+    def instance_types(self) -> Sequence[InstanceType]:
+        types = self._sizes.instance_types()
+        return [one for one in types if one.architecture is Architecture.ARM64]
+
+    def instance_price(self, name: str, os_family: OsFamily) -> InstancePrice | None:
+        return self._sizes.instance_price(name, os_family)
+
+    def storage_gb_month(self) -> Decimal:
+        return self._sizes.storage_gb_month()
+
+
+def ran_part_time(
+    created_at: datetime | None, usage: Iterable[Usage | None], collected_at: datetime
+) -> bool:
+    """Of a running server. A new one had no chance to run all the time."""
+    if created_at is not None and collected_at - created_at < USAGE_WINDOW:
+        return False
+    hours = max((one.hours for one in usage if one), default=WINDOW_HOURS)
+    return hours < ALWAYS_ON_SHARE * WINDOW_HOURS
+
+
+def _to_size(raw: RawItem, server: Server) -> Server:
+    """What `size_servers` gets. The notes of `raw` say what is special about the server."""
+    if "full_core_vcpus" in raw.notes:
+        server = replace(server, vcpu=server.vcpu * 2)
+    # Kubernetes fills a node by what containers reserve, so a low use does not show that a smaller
+    # one is enough. And one figure alone is not enough to make a server smaller.
+    if "kubernetes_node" in raw.notes or None in (
+        server.cpu_utilisation_pct,
+        server.memory_utilisation_pct,
+    ):
+        server = replace(server, cpu_utilisation_pct=None, memory_utilisation_pct=None)
+    return server
+
+
+def _price_server(
+    raw: RawItem, server: Server, sizing: ServerSizing, prices: ServicePrices
+) -> None:
+    if sizing.sized_on_allocated_capacity and "kubernetes_node" not in raw.notes:
+        raw.notes.add("sized_on_allocated")
+    if "os_licence_not_priced" in sizing.notes:
+        raw.notes.add("os_licence_not_priced")
+    elif LICENCE_NOT_PRICED_NOTES.intersection(sizing.notes):
+        raw.notes.add("database_licence_not_priced")
+    if OS_UNRECOGNISED_NOTE in sizing.notes:
+        raw.notes.add("os_unknown")
+    if sizing.status is not SizingStatus.SIZED or sizing.instance_type is None:
+        no_fit = sizing.status is SizingStatus.NO_FIT
+        raw.reasons.add("too_large" if no_fit else "not_priced")
+        return
+    if (sizing.instance_vcpu or 0) < server.vcpu or (
+        sizing.instance_memory_gb or Decimal(0)
+    ) < Decimal(str(server.memory_gb)):
+        raw.notes.add("made_smaller")
+    monthly = sizing.compute_on_demand_monthly
+    server_price(raw, sizing.instance_type, monthly, sizing.os_family, prices)
+
+
+def server_price(
+    raw: RawItem,
+    instance_type: str,
+    monthly: Decimal | None,
+    os_family: OsFamily,
+    prices: ServicePrices,
+) -> None:
+    """Both prices of `raw.count` servers. `monthly` is one of them, on demand."""
+    raw.target = instance_type
+    raw.on_demand = None if monthly is None else monthly * raw.count
+    operation = "RunInstances:0002" if os_family is OsFamily.WINDOWS else "RunInstances"
+    hourly = prices.ec2_savings_plan(instance_type, operation, Plan.COMPUTE, 1, Payment.NO_UPFRONT)
+    if hourly is None:
+        raw.notes.add("no_savings_plan_price")
+    else:
+        raw.savings_plan = hourly * HOURS_PER_MONTH * raw.count
+
+
+def price_servers(
+    x86: Sequence[tuple[RawItem, Server]],
+    arm: Sequence[tuple[RawItem, Server]],
+    prices: ServicePrices,
+    sizes: PricingProvider,
+) -> None:
+    """The size and both prices, or a reason. A server on Arm stays on Graviton."""
+    for wanted, provider, graviton in ((x86, sizes, False), (arm, ArmOnly(sizes), True)):
+        options = SizingOptions(prefer_graviton=graviton)
+        servers = [_to_size(raw, server) for raw, server in wanted]
+        report = size_servers(servers, provider, options)
+        for (raw, _), server, sizing in zip(wanted, servers, report.results, strict=True):
+            _price_server(raw, server, sizing, prices)
 
 
 def rds_speed(engine: str, storage_gib: Decimal) -> tuple[int, int]:
@@ -268,16 +394,22 @@ def not_analysed(rest: Mapping[tuple[str, str], Decimal]) -> tuple[NotAnalysed, 
     )
 
 
-def _share(raw: Iterable[RawItem], amount: Callable[[RawItem], Decimal | None]) -> Decimal | None:
+def _share(
+    raw: Iterable[RawItem], amount: Callable[[RawItem], Decimal | None], beside: Decimal
+) -> Decimal | None:
     """The compared part of the analysed cost. A refund has no part in it."""
     costs = [(max(amount(one) or Decimal(0), Decimal(0)), not one.reasons) for one in raw]
-    whole = sum_of(cost for cost, _ in costs)
+    whole = sum_of(cost for cost, _ in costs) + max(beside, Decimal(0))
     return sum_of(cost for cost, compared in costs if compared) / whole if whole else None
 
 
 def totals(
-    raw: Sequence[RawItem], rest: Mapping[tuple[str, str], Decimal]
+    raw: Sequence[RawItem],
+    rest: Mapping[tuple[str, str], Decimal],
+    beside: Mapping[str, Decimal] | None = None,
 ) -> tuple[CurrencyTotal, ...]:
+    """`beside` is a part of `rest`, by currency, that belongs to the items but not to one of them.
+    The compared share then counts it as not compared."""
     found = []
     currencies = {one.currency for one in raw if one.currency} | {currency for currency, _ in rest}
     for currency in sorted(currencies):
@@ -286,7 +418,7 @@ def totals(
         compared = cents(sum_of(one.today or Decimal(0) for one in items if not one.reasons))
         analysed = cents(whole)
         total = cents(whole + sum_of(cost for (name, _), cost in rest.items() if name == currency))
-        share = _share(items, lambda one: one.today)
+        share = _share(items, lambda one: one.today, (beside or {}).get(currency, Decimal(0)))
         found.append(
             CurrencyTotal(
                 currency=currency,
@@ -316,18 +448,24 @@ def too_few_prices(raw: Iterable[RawItem], free: Set[str]) -> bool:
     return len(known) < MIN_PRICED_SHARE * len(items) or known_aws < MIN_PRICED_SHARE * aws
 
 
-def compare(raw: Sequence[RawItem], gaps: type[StrEnum], too_few: StrEnum | None) -> Comparison:
+def compare(
+    raw: Sequence[RawItem],
+    gaps: type[StrEnum],
+    too_few: StrEnum | None,
+    beside_usd: Decimal | None = Decimal(0),
+) -> Comparison:
     """`gaps` has the codes for no saving. `too_few` is the one of an estimate with
-    `too_few_prices`, and None otherwise."""
+    `too_few_prices`, and None otherwise. `beside_usd` is that of `totals`, together,
+    and None when a part of it has no USD figure: then there is no saving."""
     items = [one for one in raw if not one.reasons]
     today = known_sum([one.usd for one in items])
     on_demand = known_sum([one.on_demand for one in items])
     plan = known_sum([one.with_plan() for one in items])
-    share = _share(raw, lambda one: one.usd)
+    share = _share(raw, lambda one: one.usd, beside_usd or Decimal(0))
     gap = None
     if not items:
         gap = gaps("nothing_compared")
-    elif any(one.today is not None and one.usd is None for one in raw):
+    elif beside_usd is None or any(one.today is not None and one.usd is None for one in raw):
         gap = gaps("no_usd")
     elif too_few:
         gap = too_few

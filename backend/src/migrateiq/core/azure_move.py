@@ -11,10 +11,10 @@ the sum of its items.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from enum import StrEnum
 from typing import Final
@@ -53,6 +53,8 @@ from migrateiq.core.azure_list_cost import (
 )
 from migrateiq.core.azure_prices import AzurePrices
 from migrateiq.core.estate_move import (
+    MAX_DATABASE_GIB,
+    USAGE_WINDOW,  # noqa: F401 - the tests read it here
     Comparison,
     CurrencyTotal,
     NotAnalysed,
@@ -63,6 +65,8 @@ from migrateiq.core.estate_move import (
     known_sum,
     not_analysed,
     optional_cents,
+    price_servers,
+    ran_part_time,
     rds_speed,
     sum_of,
     too_few_prices,
@@ -73,30 +77,14 @@ from migrateiq.core.estate_move import MoveItem as AzureMoveItem
 from migrateiq.core.inventory import Environment, Server
 from migrateiq.core.price_snapshot import SnapshotPricingProvider
 from migrateiq.core.pricing import (
-    Architecture,
-    InstancePrice,
-    InstanceType,
     OsFamily,
     PricingProvider,
 )
-from migrateiq.core.service_prices import Payment, Plan, ServicePrices
+from migrateiq.core.service_prices import ServicePrices
 from migrateiq.core.sizing import (
-    HOURS_PER_MONTH,
-    LICENCE_NOT_PRICED_NOTES,
-    OS_UNRECOGNISED_NOTE,
-    ServerSizing,
-    SizingOptions,
-    SizingStatus,
     classify_os,
-    size_servers,
 )
 
-# The window of the usage figures, and the share of it from which a server counts as always on.
-USAGE_WINDOW: Final = timedelta(days=14)
-WINDOW_HOURS: Final = 14 * 24
-ALWAYS_ON_SHARE: Final = Decimal("0.95")
-
-MAX_DATABASE_GIB: Final = 16_384  # RDS, in AWS's price list
 # Microsoft's own advice for the move from DTU to vCore.
 DTUS_PER_VCORE: Final = 100
 PREMIUM_DTUS_PER_VCORE: Final = 125
@@ -184,7 +172,10 @@ class Note(StrEnum):
     STATE_UNKNOWN = "state_unknown"
     PART_TIME = "ran_part_of_the_time"
     SHORT_HISTORY = "short_history"
+    SMALLER = "made_smaller"  # than it is today, because it uses less
     ALLOCATED = "sized_on_allocated"
+    FULL_CORES = "full_core_vcpus"  # counted twice: two vCPUs of AWS are one core
+    KUBERNETES = "kubernetes_node"
     NO_DISK = "no_disk_in_file"  # what its root disk costs is in no figure
     SPOT = "spot_at_on_demand_price"
     NEW_LICENCE_COST = "new_licence_cost"  # the customer owns a licence, and AWS charges for one
@@ -268,24 +259,6 @@ class _Raw(RawItem):
 # ---------------------------------------------------------------------------
 
 
-class _ArmOnly:
-    """The Graviton types of a price file."""
-
-    def __init__(self, sizes: PricingProvider) -> None:
-        self._sizes = sizes
-        self.source, self.region = sizes.source, sizes.region
-
-    def instance_types(self) -> Sequence[InstanceType]:
-        types = self._sizes.instance_types()
-        return [one for one in types if one.architecture is Architecture.ARM64]
-
-    def instance_price(self, name: str, os_family: OsFamily) -> InstancePrice | None:
-        return self._sizes.instance_price(name, os_family)
-
-    def storage_gb_month(self) -> Decimal:
-        return self._sizes.storage_gb_month()
-
-
 def _os_text(machine: AzureServer | ScaleSet) -> str:
     """What `classify_os` needs to see Windows, Red Hat and SUSE."""
     if machine.os == "unknown" and machine.architecture == "arm64":
@@ -301,6 +274,23 @@ def _pays_for_sql(server: AzureServer) -> bool:
     if server.sql_edition is not None:
         return server.sql_edition.casefold() not in {"developer", "express"}
     return (server.image or "").casefold().startswith("microsoftsqlserver/")
+
+
+# A vCPU is a full core here, and on AWS mostly half of one: AMD sizes of the F family from v6 on,
+# and those for high-performance computing. From the pages of these sizes, see docs/azure-move.md.
+_FULL_CORE_SIZE = re.compile(
+    r"Standard_(?:F\d[\w-]*a\w*_v(?:[6-9]|\d\d)|H[BCX][\w-]*)", re.IGNORECASE
+)
+_NODE_NAME = re.compile(r"aks(?:-|win)", re.IGNORECASE)
+_NODE_IMAGE: Final = "microsoft-aks/"
+
+
+def _is_node(machine: AzureServer | ScaleSet) -> bool:
+    """Of Azure Kubernetes Service, as far as the file shows it."""
+    image = machine.image if isinstance(machine, AzureServer) else None
+    return _NODE_NAME.match(machine.name) is not None or (image or "").casefold().startswith(
+        _NODE_IMAGE
+    )
 
 
 def _machine(machine: AzureServer | ScaleSet) -> tuple[_Raw, Server | None]:
@@ -331,6 +321,10 @@ def _machine(machine: AzureServer | ScaleSet) -> tuple[_Raw, Server | None]:
         reason = Reason.WINDOWS_ON_ARM
     if machine.spot:
         raw.notes.add(Note.SPOT)
+    if _is_node(machine):
+        raw.notes.add(Note.KUBERNETES)
+    if machine.architecture != "arm64" and _FULL_CORE_SIZE.fullmatch(machine.size):
+        raw.notes.add(Note.FULL_CORES)
     if machine.os == "windows" and (machine.licence or "").casefold().startswith("windows"):
         raw.notes.add(Note.NEW_LICENCE_COST)
     if machine.os == "unknown":
@@ -360,40 +354,6 @@ def _machine(machine: AzureServer | ScaleSet) -> tuple[_Raw, Server | None]:
     )
 
 
-def _ran_part_time(server: AzureServer, collected_at: datetime) -> bool:
-    """Not known of a stopped server. A new one had no chance to run all the time."""
-    if server.state != "running" or (
-        server.created_at is not None and collected_at - server.created_at < USAGE_WINDOW
-    ):
-        return False
-    hours = max((one.hours for one in (server.cpu, server.memory) if one), default=WINDOW_HOURS)
-    return hours < ALWAYS_ON_SHARE * WINDOW_HOURS
-
-
-def _price_server(raw: _Raw, sizing: ServerSizing, prices: ServicePrices) -> None:
-    if sizing.sized_on_allocated_capacity:
-        raw.notes.add(Note.ALLOCATED)
-    if "os_licence_not_priced" in sizing.notes:
-        raw.notes.add(Note.OS_LICENCE)
-    elif LICENCE_NOT_PRICED_NOTES.intersection(sizing.notes):
-        raw.notes.add(Note.DATABASE_LICENCE)
-    if OS_UNRECOGNISED_NOTE in sizing.notes:
-        raw.notes.add(Note.OS_UNKNOWN)
-    if sizing.status is not SizingStatus.SIZED or sizing.instance_type is None:
-        no_fit = sizing.status is SizingStatus.NO_FIT
-        raw.reasons.add(Reason.TOO_LARGE if no_fit else Reason.NOT_PRICED)
-        return
-    raw.target = sizing.instance_type
-    monthly = sizing.compute_on_demand_monthly
-    raw.on_demand = None if monthly is None else monthly * raw.count
-    operation = "RunInstances:0002" if sizing.os_family is OsFamily.WINDOWS else "RunInstances"
-    hourly = prices.ec2_savings_plan(raw.target, operation, Plan.COMPUTE, 1, Payment.NO_UPFRONT)
-    if hourly is None:
-        raw.notes.add(Note.NO_SAVINGS_PLAN)
-    else:
-        raw.savings_plan = hourly * HOURS_PER_MONTH * raw.count
-
-
 def _servers(
     inventory: AzureInventory, prices: ServicePrices, sizes: PricingProvider
 ) -> list[_Raw]:
@@ -406,17 +366,17 @@ def _servers(
         raw, server = _machine(machine)
         found.append(raw)
         if isinstance(machine, AzureServer):
-            if _ran_part_time(machine, inventory.collected_at):
+            used = (machine.cpu, machine.memory)
+            # Not known of a stopped server.
+            if machine.state == "running" and ran_part_time(
+                machine.created_at, used, inventory.collected_at
+            ):
                 raw.notes.add(Note.PART_TIME)
             if machine.id not in with_disk:
                 raw.notes.add(Note.NO_DISK)
         if server:
             (arm if machine.architecture == "arm64" else x86).append((raw, server))
-    for wanted, provider, graviton in ((x86, sizes, False), (arm, _ArmOnly(sizes), True)):
-        options = SizingOptions(prefer_graviton=graviton)
-        report = size_servers([server for _, server in wanted], provider, options)
-        for (raw, _), sizing in zip(wanted, report.results, strict=True):
-            _price_server(raw, sizing, prices)
+    price_servers(x86, arm, prices, sizes)
     unsure = {
         Note.PART_TIME,
         Note.NO_DISK,

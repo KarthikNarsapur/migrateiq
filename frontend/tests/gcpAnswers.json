@@ -1,0 +1,2833 @@
+{
+ "complete": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": true,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": []
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "605.01",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "535.00"
+      },
+      {
+       "name": "Support",
+       "amount": "50.01"
+      },
+      {
+       "name": "Cloud Storage",
+       "amount": "20.00"
+      }
+     ],
+     "not_in_total": [
+      {
+       "code": "one_time_credits",
+       "amount": "-100.00"
+      },
+      {
+       "code": "tax",
+       "amount": "90.00"
+      }
+     ]
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "USD",
+      "total": "605.01",
+      "compared": "530.00",
+      "not_compared": "20.00",
+      "not_analysed": "55.01",
+      "compared_share": "0.96"
+     }
+    ],
+    "comparison": {
+     "items": 2,
+     "today_usd": "530.00",
+     "low_confidence_usd": "0.00",
+     "aws_on_demand": "158.72",
+     "aws_savings_plan": "114.92",
+     "saving_on_demand": "371.28",
+     "saving_savings_plan": "415.08",
+     "no_saving": null
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "500.00",
+      "today_usd": "500.00",
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "30.00",
+      "today_usd": "30.00",
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "20.00",
+      "today_usd": "20.00",
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "price_far_below_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "price_far_below_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [
+     {
+      "currency": "USD",
+      "category": "Support",
+      "amount": "50.01"
+     }
+    ],
+    "other_costs": [
+     {
+      "currency": "USD",
+      "code": "commitment_fees_unused",
+      "amount": "5.00"
+     }
+    ],
+    "counted": [
+     {
+      "service": "Cloud Run",
+      "count": 3
+     }
+    ],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "every_kind": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "Shop production",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Production",
+     "billing_account": "b1",
+     "unread": []
+    },
+    {
+     "key": "p2",
+     "name": "Data",
+     "billing_account": "b2",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    },
+    {
+     "key": "b2",
+     "cost_status": "no_export",
+     "warnings": [],
+     "other_projects": null
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 2,
+    "sql_instances": 1,
+    "alloydb_clusters": 1,
+    "alloydb_instances": 1,
+    "spanner_instances": 1,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 1
+   },
+   "cost": [
+    {
+     "currency": "INR",
+     "total": "20485.25",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "20400.25"
+      },
+      {
+       "name": "Support",
+       "amount": "85.00"
+      }
+     ],
+     "not_in_total": [
+      {
+       "code": "tax",
+       "amount": "2465.00"
+      }
+     ]
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "INR",
+      "total": "20485.25",
+      "compared": "11050.12",
+      "not_compared": "8500.13",
+      "not_analysed": "935.00",
+      "compared_share": "0.56"
+     }
+    ],
+    "comparison": {
+     "items": 1,
+     "today_usd": "130.00",
+     "low_confidence_usd": "130.00",
+     "aws_on_demand": "292.00",
+     "aws_savings_plan": "248.20",
+     "saving_on_demand": null,
+     "saving_savings_plan": null,
+     "no_saving": "share_too_small"
+    },
+    "aws_on_demand": "1767.07",
+    "aws_savings_plan": "1723.27",
+    "without_aws_price": 2,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web-1",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web-1"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": "INR",
+      "today": "11050.12",
+      "today_usd": "130.00",
+      "aws_on_demand": "292.00",
+      "aws_savings_plan": "248.20",
+      "reasons": [],
+      "notes": [
+       "sized_on_allocated"
+      ],
+      "confidence": "low"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/web-1",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web-1"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": "INR",
+      "today": "8500.12",
+      "today_usd": "100.00",
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [
+       "price_far_below_cost"
+      ],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "node_groups",
+      "id": "p1/asia-south1-a/licensed",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/licensed"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": null,
+      "aws_savings_plan": null,
+      "reasons": [
+       "sole_tenant",
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost",
+       "zone_copies"
+      ],
+      "notes": [
+       "unattached",
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "sql_instances",
+      "id": "p1/asia-south1/orders",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/orders"
+      ],
+      "resources_count": 1,
+      "target": "db.m6i.large",
+      "count": 1,
+      "multi_az": true,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "458.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "alloydb_clusters",
+      "id": "p2/asia-south1/ledger",
+      "region": "asia-south1",
+      "resources": [
+       "p2/asia-south1/ledger",
+       "p2/asia-south1/ledger/ledger-primary"
+      ],
+      "resources_count": 2,
+      "target": "db.r6g.xlarge",
+      "count": 2,
+      "multi_az": true,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "888.50",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [
+       "check_alloydb_features"
+      ],
+      "confidence": "low"
+     },
+     {
+      "kind": "buckets",
+      "id": "p2/asia-south1/shop-images",
+      "region": "asia-south1",
+      "resources": [
+       "p2/asia-south1/shop-images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "103.13",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "spanner_instances",
+      "id": "p2/regional-asia-south1/stock",
+      "region": "regional-asia-south1",
+      "resources": [
+       "p2/regional-asia-south1/stock"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": null,
+      "aws_savings_plan": null,
+      "reasons": [
+       "application_change",
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 8,
+    "not_compared": [
+     {
+      "kind": "alloydb_clusters",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "price_far_below_cost",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "zone_copies",
+      "items": 1
+     },
+     {
+      "kind": "node_groups",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "node_groups",
+      "reason": "sole_tenant",
+      "items": 1
+     },
+     {
+      "kind": "spanner_instances",
+      "reason": "application_change",
+      "items": 1
+     },
+     {
+      "kind": "spanner_instances",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "sql_instances",
+      "reason": "no_cost",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/one-year",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 12,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [
+     {
+      "currency": "INR",
+      "category": "Support",
+      "amount": "85.00"
+     }
+    ],
+    "other_costs": [
+     {
+      "currency": "INR",
+      "code": "commitment_fees_unused",
+      "amount": "850.00"
+     }
+    ],
+    "counted": [
+     {
+      "service": "Networking",
+      "count": 3
+     }
+    ],
+    "data": {
+     "disks_gb": "200.00",
+     "databases_gb": "151.00",
+     "buckets_gb": "4656.61",
+     "total_gb": "5007.61",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "large_bill": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [
+      "late_costs_missing",
+      "small_costs_merged"
+     ],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "605.01",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "535.00"
+      },
+      {
+       "name": "Support",
+       "amount": "50.01"
+      },
+      {
+       "name": "Cloud Storage",
+       "amount": "20.00"
+      }
+     ],
+     "not_in_total": [
+      {
+       "code": "one_time_credits",
+       "amount": "-100.00"
+      },
+      {
+       "code": "tax",
+       "amount": "90.00"
+      }
+     ]
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "USD",
+      "total": "605.01",
+      "compared": "530.00",
+      "not_compared": "20.00",
+      "not_analysed": "55.01",
+      "compared_share": "0.96"
+     }
+    ],
+    "comparison": {
+     "items": 2,
+     "today_usd": "530.00",
+     "low_confidence_usd": "0.00",
+     "aws_on_demand": "158.72",
+     "aws_savings_plan": "114.92",
+     "saving_on_demand": "371.28",
+     "saving_savings_plan": "415.08",
+     "no_saving": null
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "500.00",
+      "today_usd": "500.00",
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "30.00",
+      "today_usd": "30.00",
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "20.00",
+      "today_usd": "20.00",
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "price_far_below_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "price_far_below_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [
+     {
+      "currency": "USD",
+      "category": "Support",
+      "amount": "50.01"
+     }
+    ],
+    "other_costs": [
+     {
+      "currency": "USD",
+      "code": "commitment_fees_unused",
+      "amount": "5.00"
+     }
+    ],
+    "counted": [
+     {
+      "service": "Cloud Run",
+      "count": 3
+     }
+    ],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "no_bill": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": null,
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "no_export",
+     "warnings": [],
+     "other_projects": null
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [],
+    "comparison": {
+     "items": 0,
+     "today_usd": null,
+     "low_confidence_usd": null,
+     "aws_on_demand": null,
+     "aws_savings_plan": null,
+     "saving_on_demand": null,
+     "saving_savings_plan": null,
+     "no_saving": "no_bill"
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "servers",
+      "reason": "no_cost",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [],
+    "other_costs": [],
+    "counted": [],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "denied": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": null,
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "denied",
+     "warnings": [],
+     "other_projects": null
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [],
+    "comparison": {
+     "items": 0,
+     "today_usd": null,
+     "low_confidence_usd": null,
+     "aws_on_demand": null,
+     "aws_savings_plan": null,
+     "saving_on_demand": null,
+     "saving_savings_plan": null,
+     "no_saving": "no_bill"
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "servers",
+      "reason": "no_cost",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [],
+    "other_costs": [],
+    "counted": [],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "standard_export": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "standard_only",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "500.00",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "500.00"
+      }
+     ],
+     "not_in_total": []
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "USD",
+      "total": "500.00",
+      "compared": "0.00",
+      "not_compared": "0.00",
+      "not_analysed": "500.00",
+      "compared_share": null
+     }
+    ],
+    "comparison": {
+     "items": 0,
+     "today_usd": null,
+     "low_confidence_usd": null,
+     "aws_on_demand": null,
+     "aws_savings_plan": null,
+     "saving_on_demand": null,
+     "saving_savings_plan": null,
+     "no_saving": "bill_without_resources"
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "servers",
+      "reason": "no_cost",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [
+     {
+      "currency": "USD",
+      "category": "Compute Engine",
+      "amount": "500.00"
+     }
+    ],
+    "other_costs": [],
+    "counted": [],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "only_tax": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "0.00",
+     "by_service": [],
+     "not_in_total": [
+      {
+       "code": "tax",
+       "amount": "90.00"
+      }
+     ]
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "USD",
+      "total": "0.00",
+      "compared": "0.00",
+      "not_compared": "0.00",
+      "not_analysed": "0.00",
+      "compared_share": null
+     }
+    ],
+    "comparison": {
+     "items": 0,
+     "today_usd": null,
+     "low_confidence_usd": null,
+     "aws_on_demand": null,
+     "aws_savings_plan": null,
+     "saving_on_demand": null,
+     "saving_savings_plan": null,
+     "no_saving": "nothing_compared"
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "servers",
+      "reason": "no_cost",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [],
+    "other_costs": [],
+    "counted": [],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "first_days_of_the_month": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-03T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [
+      "month_not_final"
+     ],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "550.00",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "550.00"
+      }
+     ],
+     "not_in_total": []
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "USD",
+      "total": "550.00",
+      "compared": "0.00",
+      "not_compared": "550.00",
+      "not_analysed": "0.00",
+      "compared_share": "0.00"
+     }
+    ],
+    "comparison": {
+     "items": 0,
+     "today_usd": null,
+     "low_confidence_usd": null,
+     "aws_on_demand": null,
+     "aws_savings_plan": null,
+     "saving_on_demand": null,
+     "saving_savings_plan": null,
+     "no_saving": "nothing_compared"
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "550.00",
+      "today_usd": "550.00",
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [
+       "discount_not_final"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     },
+     {
+      "kind": "disks",
+      "reason": "no_cost",
+      "items": 1
+     },
+     {
+      "kind": "servers",
+      "reason": "discount_not_final",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [],
+    "other_costs": [],
+    "counted": [],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "two_currencies": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": true,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": []
+    },
+    {
+     "key": "p2",
+     "name": "Shop",
+     "billing_account": "b2",
+     "unread": []
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    },
+    {
+     "key": "b2",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 2,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "INR",
+     "total": "17850.00",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "17850.00"
+      }
+     ],
+     "not_in_total": []
+    },
+    {
+     "currency": "USD",
+     "total": "605.01",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "535.00"
+      },
+      {
+       "name": "Support",
+       "amount": "50.01"
+      },
+      {
+       "name": "Cloud Storage",
+       "amount": "20.00"
+      }
+     ],
+     "not_in_total": [
+      {
+       "code": "one_time_credits",
+       "amount": "-100.00"
+      },
+      {
+       "code": "tax",
+       "amount": "90.00"
+      }
+     ]
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "INR",
+      "total": "17850.00",
+      "compared": "17000.00",
+      "not_compared": "0.00",
+      "not_analysed": "850.00",
+      "compared_share": "0.95"
+     },
+     {
+      "currency": "USD",
+      "total": "605.01",
+      "compared": "530.00",
+      "not_compared": "20.00",
+      "not_analysed": "55.01",
+      "compared_share": "0.96"
+     }
+    ],
+    "comparison": {
+     "items": 3,
+     "today_usd": "730.00",
+     "low_confidence_usd": "200.00",
+     "aws_on_demand": "304.72",
+     "aws_savings_plan": "217.12",
+     "saving_on_demand": "425.28",
+     "saving_savings_plan": "512.88",
+     "no_saving": null
+    },
+    "aws_on_demand": "307.72",
+    "aws_savings_plan": "220.12",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "500.00",
+      "today_usd": "500.00",
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "servers",
+      "id": "p2/asia-south1-a/b",
+      "region": "asia-south1",
+      "resources": [
+       "p2/asia-south1-a/b"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": "INR",
+      "today": "17000.00",
+      "today_usd": "200.00",
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [],
+      "notes": [
+       "no_disk_in_file"
+      ],
+      "confidence": "low"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "30.00",
+      "today_usd": "30.00",
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "20.00",
+      "today_usd": "20.00",
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "price_far_below_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 4,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "price_far_below_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [
+     {
+      "currency": "USD",
+      "category": "Support",
+      "amount": "50.01"
+     }
+    ],
+    "other_costs": [
+     {
+      "currency": "INR",
+      "code": "commitment_fees_not_assigned",
+      "amount": "850.00"
+     },
+     {
+      "currency": "USD",
+      "code": "commitment_fees_unused",
+      "amount": "5.00"
+     }
+    ],
+    "counted": [
+     {
+      "service": "Cloud Run",
+      "count": 3
+     }
+    ],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "account_not_read": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": null,
+     "unread": [
+      "billing_account"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "605.01",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "535.00"
+      },
+      {
+       "name": "Support",
+       "amount": "50.01"
+      },
+      {
+       "name": "Cloud Storage",
+       "amount": "20.00"
+      }
+     ],
+     "not_in_total": [
+      {
+       "code": "one_time_credits",
+       "amount": "-100.00"
+      },
+      {
+       "code": "tax",
+       "amount": "90.00"
+      }
+     ]
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "USD",
+      "total": "605.01",
+      "compared": "530.00",
+      "not_compared": "20.00",
+      "not_analysed": "55.01",
+      "compared_share": "0.96"
+     }
+    ],
+    "comparison": {
+     "items": 2,
+     "today_usd": "530.00",
+     "low_confidence_usd": "0.00",
+     "aws_on_demand": "158.72",
+     "aws_savings_plan": "114.92",
+     "saving_on_demand": "371.28",
+     "saving_savings_plan": "415.08",
+     "no_saving": null
+    },
+    "aws_on_demand": "161.72",
+    "aws_savings_plan": "117.92",
+    "without_aws_price": 0,
+    "made_smaller": 0,
+    "items": [
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.xlarge",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "500.00",
+      "today_usd": "500.00",
+      "aws_on_demand": "146.00",
+      "aws_savings_plan": "102.20",
+      "reasons": [],
+      "notes": [],
+      "confidence": "normal"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "30.00",
+      "today_usd": "30.00",
+      "aws_on_demand": "12.72",
+      "aws_savings_plan": null,
+      "reasons": [],
+      "notes": [
+       "speed_from_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "20.00",
+      "today_usd": "20.00",
+      "aws_on_demand": "3.00",
+      "aws_savings_plan": null,
+      "reasons": [
+       "price_far_below_cost",
+       "second_region"
+      ],
+      "notes": [],
+      "confidence": "normal"
+     }
+    ],
+    "items_count": 3,
+    "not_compared": [
+     {
+      "kind": "buckets",
+      "reason": "price_far_below_cost",
+      "items": 1
+     },
+     {
+      "kind": "buckets",
+      "reason": "second_region",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [
+     {
+      "currency": "USD",
+      "category": "Support",
+      "amount": "50.01"
+     }
+    ],
+    "other_costs": [
+     {
+      "currency": "USD",
+      "code": "commitment_fees_unused",
+      "amount": "5.00"
+     }
+    ],
+    "counted": [
+     {
+      "service": "Cloud Run",
+      "count": 3
+     }
+    ],
+    "data": {
+     "disks_gb": "100.00",
+     "databases_gb": "0.00",
+     "buckets_gb": "100.00",
+     "total_gb": "200.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "nothing_to_move": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 0,
+    "disks": 0,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 0,
+    "commitments": 0,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "1.00",
+     "by_service": [
+      {
+       "name": "Support",
+       "amount": "1.00"
+      }
+     ],
+     "not_in_total": []
+    }
+   ],
+   "move": null,
+   "move_unavailable": "no_resources"
+  }
+ },
+ "notes": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 1,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "350.00",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "330.00"
+      },
+      {
+       "name": "Cloud Storage",
+       "amount": "20.00"
+      }
+     ],
+     "not_in_total": []
+    }
+   ],
+   "move": {
+    "gcp_prices_as_of": null,
+    "prices_as_of": "2026-12-22",
+    "totals": [
+     {
+      "currency": "USD",
+      "total": "350.00",
+      "compared": "350.00",
+      "not_compared": "0.00",
+      "not_analysed": "0.00",
+      "compared_share": "1.00"
+     }
+    ],
+    "comparison": {
+     "items": 3,
+     "today_usd": "350.00",
+     "low_confidence_usd": "300.00",
+     "aws_on_demand": "98.60",
+     "aws_savings_plan": "76.70",
+     "saving_on_demand": "251.40",
+     "saving_savings_plan": "273.30",
+     "no_saving": null
+    },
+    "aws_on_demand": "291.10",
+    "aws_savings_plan": "269.20",
+    "without_aws_price": 0,
+    "made_smaller": 1,
+    "items": [
+     {
+      "kind": "servers",
+      "id": "p1/asia-south1-a/web",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/web"
+      ],
+      "resources_count": 1,
+      "target": "m7i.large",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "300.00",
+      "today_usd": "300.00",
+      "aws_on_demand": "73.00",
+      "aws_savings_plan": "51.10",
+      "reasons": [],
+      "notes": [
+       "made_smaller",
+       "no_disk_in_file"
+      ],
+      "confidence": "low"
+     },
+     {
+      "kind": "disks",
+      "id": "p1/asia-south1-a/data",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1-a/data"
+      ],
+      "resources_count": 1,
+      "target": "gp3",
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "30.00",
+      "today_usd": "30.00",
+      "aws_on_demand": "15.60",
+      "aws_savings_plan": null,
+      "reasons": [],
+      "notes": [
+       "unattached",
+       "speed_from_size",
+       "lower_performance"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "buckets",
+      "id": "p1/asia-south1/images",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/images"
+      ],
+      "resources_count": 1,
+      "target": null,
+      "count": 1,
+      "multi_az": false,
+      "currency": "USD",
+      "today": "20.00",
+      "today_usd": "20.00",
+      "aws_on_demand": "10.00",
+      "aws_savings_plan": null,
+      "reasons": [],
+      "notes": [
+       "minimum_object_size"
+      ],
+      "confidence": "normal"
+     },
+     {
+      "kind": "sql_instances",
+      "id": "p1/asia-south1/orders",
+      "region": "asia-south1",
+      "resources": [
+       "p1/asia-south1/orders"
+      ],
+      "resources_count": 1,
+      "target": "db.r6g.large",
+      "count": 1,
+      "multi_az": false,
+      "currency": null,
+      "today": null,
+      "today_usd": null,
+      "aws_on_demand": "192.50",
+      "aws_savings_plan": null,
+      "reasons": [
+       "no_cost"
+      ],
+      "notes": [
+       "performance_not_included"
+      ],
+      "confidence": "low"
+     }
+    ],
+    "items_count": 4,
+    "not_compared": [
+     {
+      "kind": "sql_instances",
+      "reason": "no_cost",
+      "items": 1
+     }
+    ],
+    "not_priced": [
+     "snapshots_and_images",
+     "network_components",
+     "data_transfer_at_the_target",
+     "requests",
+     "encryption_keys",
+     "changes_during_the_move",
+     "tools_and_downtime",
+     "licences",
+     "both_sides_at_the_same_time",
+     "data_out_of_google"
+    ],
+    "commitments": [
+     {
+      "id": "p1/asia-south1/three",
+      "region": "asia-south1",
+      "state": "active",
+      "category": "machine",
+      "type": "GENERAL_PURPOSE_N2",
+      "months": 36,
+      "vcpus": 4,
+      "memory_gib": 16.0,
+      "gpus": 0,
+      "local_ssd_gib": 0,
+      "licences": 0,
+      "auto_renew": false,
+      "ends_at": "2027-06-01T07:00:00Z"
+     }
+    ],
+    "spend_based_commitments": false,
+    "not_analysed": [],
+    "other_costs": [],
+    "counted": [],
+    "data": {
+     "disks_gb": "10.00",
+     "databases_gb": "100.00",
+     "buckets_gb": "1000.00",
+     "total_gb": "1110.00",
+     "unknown_sizes": 0
+    }
+   },
+   "move_unavailable": null
+  }
+ },
+ "no_prices": {
+  "status": "COMPLETED",
+  "assessment_id": "3f0c1f5e-6f0e-4a53-9f0f-2f6f4c1f7a10",
+  "kind": "gcp_estate",
+  "reports": true,
+  "gcp": {
+   "label": "SECRET-LABEL",
+   "collected_at": "2026-12-22T10:00:00Z",
+   "target_region": "ap-south-1",
+   "complete": false,
+   "month": "2026-11",
+   "projects": [
+    {
+     "key": "p1",
+     "name": "Main",
+     "billing_account": "b1",
+     "unread": [
+      "usage"
+     ]
+    }
+   ],
+   "billing_accounts": [
+    {
+     "key": "b1",
+     "cost_status": "available",
+     "warnings": [],
+     "other_projects": false
+    }
+   ],
+   "counts": {
+    "servers": 1,
+    "disks": 1,
+    "sql_instances": 0,
+    "alloydb_clusters": 0,
+    "alloydb_instances": 0,
+    "spanner_instances": 0,
+    "buckets": 1,
+    "commitments": 1,
+    "node_groups": 0
+   },
+   "cost": [
+    {
+     "currency": "USD",
+     "total": "605.01",
+     "by_service": [
+      {
+       "name": "Compute Engine",
+       "amount": "535.00"
+      },
+      {
+       "name": "Support",
+       "amount": "50.01"
+      },
+      {
+       "name": "Cloud Storage",
+       "amount": "20.00"
+      }
+     ],
+     "not_in_total": [
+      {
+       "code": "one_time_credits",
+       "amount": "-100.00"
+      },
+      {
+       "code": "tax",
+       "amount": "90.00"
+      }
+     ]
+    }
+   ],
+   "move": null,
+   "move_unavailable": "prices_unavailable"
+  }
+ }
+}

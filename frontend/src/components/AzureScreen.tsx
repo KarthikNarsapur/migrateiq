@@ -13,7 +13,7 @@ import { JSON_TYPE, SCRIPT_FILE_TYPES } from "../upload/guard";
 import { PREVIEW } from "./AzureResultsView";
 import { ErrorNotice } from "./ErrorNotice";
 import { FileField } from "./FileField";
-import { AZURE_REGION, RegionField } from "./RegionField";
+import { ESTATE_REGION, RegionField } from "./RegionField";
 import { RunningPanel } from "./RunningPanel";
 import { Command, ConnectCard, Points, ScanNote, Step } from "./Steps";
 import { useUpload } from "./useUpload";
@@ -72,7 +72,7 @@ export function AzureScreen({
     setProblem(null);
     clearError();
     if (!isRegionCode(region)) {
-      setProblem({ field: "region", text: AZURE_REGION.problem });
+      setProblem({ field: "region", text: ESTATE_REGION.problem });
       return;
     }
     if (file === null) {
@@ -188,8 +188,8 @@ export function AzureScreen({
               <form onSubmit={(event) => void submit(event)} noValidate>
                 <RegionField
                   id="azure-region"
-                  label={AZURE_REGION.label}
-                  hint={AZURE_REGION.hint}
+                  label={ESTATE_REGION.label}
+                  hint={ESTATE_REGION.hint}
                   value={region}
                   problem={problemOf("region")}
                   disabled={busy}

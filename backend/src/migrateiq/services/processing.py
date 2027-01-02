@@ -21,10 +21,10 @@ Results are stored as a new S3 object per attempt, and the conditional status tr
 which attempt counts, so redelivery and concurrent deliveries are idempotent: the loser reports
 whatever the winner stored.
 
-An AWS account assessment (docs/aws-assessment-api.md) and an Azure estate
-(docs/azure-assessment-api.md) take the same path up to the bytes. Only their savings and move need
-prices, and those are left out when there are none. The uploaded file is deleted once the
-assessment is COMPLETED or INVALID.
+An AWS account assessment (docs/aws-assessment-api.md) and an estate of another cloud
+(docs/azure-assessment-api.md, docs/gcp-assessment-api.md) take the same path up to the bytes. Only
+their savings and move need prices, and those are left out when there are none. The uploaded file is
+deleted once the assessment is COMPLETED or INVALID.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 from typing import Any, NoReturn
 
 from botocore.exceptions import ClientError
@@ -60,6 +61,8 @@ from migrateiq.core.aws_inventory import AwsInventoryError, parse_aws_inventory
 from migrateiq.core.azure_inventory import AzureInventoryError, parse_azure_inventory
 from migrateiq.core.azure_report import build_azure_reports
 from migrateiq.core.estimate import estimate_documents
+from migrateiq.core.gcp_inventory import GcpInventory, GcpInventoryError, parse_gcp_inventory
+from migrateiq.core.gcp_report import build_gcp_reports
 from migrateiq.core.price_snapshot import SnapshotRefusedError
 from migrateiq.core.pricing import (
     AWS_PRICE_LIST_SOURCE,
@@ -83,7 +86,9 @@ from migrateiq.services.aws_advice import (
     advice,
     no_advice,
 )
-from migrateiq.services.azure_estate import azure_document, shorten_items
+from migrateiq.services.azure_estate import azure_document
+from migrateiq.services.estate import shorten_items
+from migrateiq.services.gcp_estate import gcp_document
 from migrateiq.services.models import (
     ADVICE_SOURCE,
     ATTEMPT_SECONDS,
@@ -92,12 +97,14 @@ from migrateiq.services.models import (
     CONNECTED_FAILURE,
     CONNECTION_ATTRIBUTE,
     CSV_TYPE,
+    ESTATE_SOURCES,
     GENERIC_FAILURE,
     GENERIC_REJECTION,
     GUARDDUTY_TAG,
     JSON_TYPE,
     KIND_AWS_ACCOUNT,
     KIND_AZURE_ESTATE,
+    KIND_GCP_ESTATE,
     KIND_SERVERS,
     MAX_ATTEMPTS,
     MAX_ERROR_CODES,
@@ -402,7 +409,7 @@ def process_assessment(
             # Such as a Region that is no longer offered. The rest of the result does not need it.
             logger.error("aws_stored_move_refused")
             move_refused = True
-    elif kind == KIND_AZURE_ESTATE:
+    elif kind in ESTATE_SOURCES:
         stored = item.get(MOVE_ATTRIBUTE)
         region = stored.get("target_region") if isinstance(stored, dict) else None
         if not isinstance(region, str):
@@ -412,7 +419,7 @@ def process_assessment(
             )
         if region not in service_price_regions():
             # No longer offered: the assessment completes without the comparison.
-            logger.error("azure_stored_region_refused")
+            logger.error(f"{ESTATE_SOURCES[kind]}_stored_region_refused")
         target_region = region
     else:
         try:
@@ -501,15 +508,16 @@ def process_assessment(
         return settle(repo, sk, AssessmentStatus.FAILED, {"failed_reason": "gave_up"}, settings)
     try:
         if provider is None:
-            if kind == KIND_AZURE_ESTATE:
-                built = _azure_estate(
-                    data, target_region, assessment_id, provider_factory, deadline, logger
+            if kind in ESTATE_SOURCES:
+                built = _estate(
+                    kind, data, target_region, assessment_id, provider_factory, deadline, logger
                 )
             else:
                 built = _aws_account(data, move, move_refused, assessment_id, deadline, logger)
             outcome = _finish_file(
-                kind, built, tenant, assessment_id, repo, s3, settings, deadline, logger
-            )
+                kind, built, CONNECTION_ATTRIBUTE in item, tenant, assessment_id, repo, s3,
+                settings, deadline, logger,
+            )  # fmt: skip
         else:
             return _servers(
                 data, content_type, provider, current_monthly_cost, tenant, assessment_id, repo,
@@ -693,39 +701,48 @@ def _aws_account(
     return _Built(document, payload, len(parsed.servers))
 
 
-def _azure_estate(
+def _estate(
+    kind: str,
     data: bytes,
     target_region: str,
     assessment_id: str,
     load_sizes: Callable[[str], PricingProvider],
     deadline: Deadline,
     logger: Any,
-) -> _Built | AzureInventoryError:
-    parsed = parse_azure_inventory(data)
+) -> _Built | AzureInventoryError | GcpInventoryError:
+    """An estate of another cloud. `kind` is that of the upload, never a guess from the file."""
+    source = ESTATE_SOURCES[kind]
+    parsed = parse_gcp_inventory(data) if kind == KIND_GCP_ESTATE else parse_azure_inventory(data)
     deadline.check()
-    if isinstance(parsed, AzureInventoryError):
+    if isinstance(parsed, AzureInventoryError | GcpInventoryError):
         return parsed
-    document = azure_document(
-        assessment_id,
-        parsed,
-        target_region,
-        get_service_prices,
-        load_sizes,
-        get_azure_prices,
-        logger,
-    )
+    if isinstance(parsed, GcpInventory):
+        document = gcp_document(
+            assessment_id, parsed, target_region, get_service_prices, load_sizes, logger
+        )
+    else:
+        document = azure_document(
+            assessment_id,
+            parsed,
+            target_region,
+            get_service_prices,
+            load_sizes,
+            get_azure_prices,
+            logger,
+        )
     deadline.check()
     payload = _encode(document)
     if len(payload) > MAX_RESULT_BYTES:
-        logger.warning("azure_items_left_out")
-        shorten_items(document, len(payload) - MAX_RESULT_BYTES)
+        logger.warning(f"{source}_items_left_out")
+        shorten_items(document[source]["move"], len(payload) - MAX_RESULT_BYTES)
         payload = _encode(document)
     return _Built(document, payload, len(parsed.servers))
 
 
 def _finish_file(
     kind: str,
-    built: _Built | AwsInventoryError | AzureInventoryError,
+    built: _Built | AwsInventoryError | AzureInventoryError | GcpInventoryError,
+    connected: bool,
     tenant: TenantContext,
     assessment_id: str,
     repo: TenantRepository,
@@ -734,7 +751,8 @@ def _finish_file(
     deadline: Deadline,
     logger: Any,
 ) -> Outcome:
-    """Store the result of an inventory file and end the assessment."""
+    """Store the result of an inventory file and end the assessment. `connected` is whether we
+    wrote the file ourselves: only then may the reports say that we read the account."""
     sk = assessment_sk(assessment_id)
     if not isinstance(built, _Built):
         logger.warning("assessment_invalid", error_count=1)
@@ -752,7 +770,13 @@ def _finish_file(
     stem = f"{result_prefix(tenant.tenant_id, assessment_id)}{uuid.uuid4()}"
     result_key = f"{stem}.json"
     _store(s3, settings, result_key, built.payload, "application/json")
-    build = build_azure_reports if kind == KIND_AZURE_ESTATE else build_account_reports
+    # Read here and not at import, so that a test can replace one.
+    build = {
+        KIND_AWS_ACCOUNT: build_account_reports,
+        KIND_AZURE_ESTATE: build_azure_reports,
+        KIND_GCP_ESTATE: build_gcp_reports,
+    }[kind]
+    build = partial(build, connected=connected)
     report_keys = _file_reports(build, document, stem, s3, settings, deadline, logger)
     outcome = settle(
         repo,

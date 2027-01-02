@@ -56,6 +56,8 @@ MAX_CELL_LENGTH = 8192
 # Characters that make a spreadsheet treat a cell as a formula (OWASP CSV injection), and the
 # full-width forms some spreadsheet programs normalise to them.
 FORMULA_TRIGGERS = frozenset("=+-@\t\r\uff1d\uff0b\uff0d\uff20\u2212\ufe62\ufe63")
+# Of columns, apart from the comma that we write, and of rows.
+_OTHER_SEPARATORS = frozenset(";\t\r\n")
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
 # The shape of a number as the worker writes it (str(Decimal), possibly normalised to "1E+1").
@@ -87,6 +89,23 @@ NOTE_TEXT = {
     "no_price_for_os": "No price for this operating system: not priced",
 }
 STATUS_TEXT = {"sized": "Sized", "no_fit": "No fit", "unpriced": "Not priced"}
+
+# An uploaded file can be changed by hand, and a report can be forwarded.
+NOT_CHECKED = (
+    "These figures come from an uploaded file and a current cost that a user entered. MigrateIQ did"
+    " not check them against the real servers or a bill."
+)
+
+
+def source_note(provider: str, *, connected: bool) -> str:
+    """Where the figures of a cloud account come from. It stands beside the main figure."""
+    if connected:
+        return f"MigrateIQ read the data for these figures from {provider} itself."
+    return (
+        "These figures come from an uploaded file, which MigrateIQ did not check against"
+        f" {provider}."
+    )
+
 
 DISCLAIMER = (
     "Estimates use AWS public On-Demand prices for compute and gp3 storage only; 1-year Compute "
@@ -535,16 +554,36 @@ def neutralise_cell(value: str) -> str:
     for char in value:
         if char in FORMULA_TRIGGERS:
             return "'" + value
-        # Whitespace, control and format characters and combining marks can all sit invisibly
-        # in front of a trigger.
-        if char.isspace() or unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp", "Mn"):
-            continue
-        break
+        if not _invisible(char):
+            break
     return value
 
 
+def _invisible(char: str) -> bool:
+    """Whether it can sit in front of a trigger without being seen: whitespace, control and format
+    characters and combining marks."""
+    return char.isspace() or unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp", "Mn")
+
+
+def _neutralise_parts(text: str) -> str:
+    """The same inside a cell. A spreadsheet that separates columns with `;` or a tab ignores our
+    quotes, and a part of a cell after one of these or a line break is then a cell of its own."""
+    out = []
+    begins = False
+    for char in text:
+        if char in _OTHER_SEPARATORS:
+            begins = True
+        elif begins and char in FORMULA_TRIGGERS:
+            out.append("'")
+            begins = False
+        elif begins and char != '"' and not _invisible(char):  # a quote vanishes when it is read
+            begins = False
+        out.append(char)
+    return "".join(out)
+
+
 def _csv_cell(value: object) -> str:
-    text = neutralise_cell(_text(value, MAX_CELL_LENGTH))
+    text = _neutralise_parts(neutralise_cell(_text(value, MAX_CELL_LENGTH)))
     # NUL and other control characters (but not tab, CR, LF, which quoting handles) and
     # bidirectional controls become "?".
     return "".join(
@@ -618,6 +657,7 @@ def _csv_rows(report: _Report) -> Iterable[Sequence[object]]:
     yield ("Currency", _text(report.tco.get("currency")) or "USD")
     yield ()
     yield ("Total cost of ownership", "")
+    yield (NOT_CHECKED,)
     yield from _summary_rows(report)
     if report.services:
         yield ()
@@ -1018,6 +1058,7 @@ def _layout(report: _Report) -> list[list[str]]:
         ],
     )
     _heading(pages, "Total cost of ownership")
+    _paragraph(pages, NOT_CHECKED)
     _pairs(pages, _summary_rows(report))
     if report.services:
         _heading(pages, "Monthly cost by AWS service, On-Demand")

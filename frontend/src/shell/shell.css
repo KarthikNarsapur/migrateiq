@@ -196,14 +196,6 @@ html:has(.app-notices > .notice) {
   font-weight: var(--mq-font-weight-medium);
 }
 
-/* Not available yet: plain text, said in words, with no hover or pointer. */
-.app-nav .app-nav-soon {
-  flex-wrap: wrap;
-  gap: var(--mq-space-1) var(--mq-space-2);
-  justify-content: space-between;
-  color: var(--mq-color-text-muted);
-}
-
 .app-nav-badge {
   padding: 0.125rem var(--mq-space-2);
   border: var(--mq-border-width) solid var(--mq-color-border);

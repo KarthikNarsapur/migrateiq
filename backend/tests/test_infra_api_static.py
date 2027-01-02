@@ -17,7 +17,7 @@ import pytest
 from migrateiq.core.aws_move import MAX_BOTH_SIDES_DAYS
 from migrateiq.core.regions import REGION_NAMES
 from migrateiq.services import account_access, account_reading
-from migrateiq.services.models import EXTENSIONS, JSON_TYPE, SOURCE_ATTRIBUTE, SOURCE_AZURE
+from migrateiq.services.models import ESTATE_SOURCES, EXTENSIONS, JSON_TYPE, SOURCE_ATTRIBUTE
 from migrateiq.services.validation import (
     _MOVE_FIELDS,
     _START_FIELDS,
@@ -324,12 +324,15 @@ def test_request_models_accept_exactly_what_the_backend_requires() -> None:
     assert upload["type"] == "object" and upload["additionalProperties"] is False
     assert set(upload["required"]) == _UPLOAD_FIELDS
     assert set(upload["properties"]) == _UPLOAD_FIELDS | {SOURCE_ATTRIBUTE}
-    assert upload["properties"][SOURCE_ATTRIBUTE] == {"type": "string", "enum": [SOURCE_AZURE]}
+    sources = list(ESTATE_SOURCES.values())
+    assert upload["properties"][SOURCE_ATTRIBUTE] == {"type": "string", "enum": sources}
     assert upload["properties"]["content_type"] == {"type": "string", "enum": list(EXTENSIONS)}
     assert upload["properties"]["size"] == {
         "type": "integer",
         "minimum": 1,
-        "maximum": max(*map(size_limit, EXTENSIONS), size_limit(JSON_TYPE, SOURCE_AZURE)),
+        "maximum": max(
+            *map(size_limit, EXTENSIONS), *(size_limit(JSON_TYPE, one) for one in sources)
+        ),
     }
 
     start = _model_schema("start_request")

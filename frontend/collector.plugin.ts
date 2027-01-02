@@ -42,8 +42,9 @@ export function collectorScript(source = join(FOLDER, "migrateiq_collect.py"), n
   };
 }
 
-/** The scripts for AWS and for Azure. */
+/** The scripts for AWS, for Azure and for Google Cloud. */
 export const collectorScripts = (): Plugin[] => [
   collectorScript(),
   collectorScript(join(FOLDER, "migrateiq_collect_azure.py"), "AZURE_COLLECTOR"),
+  collectorScript(join(FOLDER, "migrateiq_collect_gcp.py"), "GCP_COLLECTOR"),
 ];

@@ -70,7 +70,7 @@ export function MainNav({ route, assessmentOption, rail, running, onWiden, onFol
           const listId = `nav-${option.id}`;
           const mine = holding.includes(option.id);
           const isCurrent = (to: Route): boolean => pathFor(to) === path;
-          const entryIsCurrent = option.entries.some((e) => e.route !== null && isCurrent(e.route));
+          const entryIsCurrent = option.entries.some((e) => isCurrent(e.route));
           // The option stands in for a page in its area that no visible entry names.
           const inArea = mine && !(entryIsCurrent && expanded);
           const runs = running.includes(option.id);
@@ -111,20 +111,14 @@ export function MainNav({ route, assessmentOption, rail, running, onWiden, onFol
               <ul id={listId} className="app-nav-entries" aria-label={option.label} hidden={!expanded}>
                 {option.entries.map(({ label: name, route: to }) => (
                   <li key={name}>
-                    {to === null ? (
-                      <span className="app-nav-link app-nav-soon">
-                        {name} <span className="app-nav-badge">Coming soon</span>
-                      </span>
-                    ) : (
-                      <a
-                        href={pathFor(to)}
-                        className="app-nav-link"
-                        aria-current={isCurrent(to) ? "page" : undefined}
-                        onClick={(event) => follow(event, option, to)}
-                      >
-                        {name}
-                      </a>
-                    )}
+                    <a
+                      href={pathFor(to)}
+                      className="app-nav-link"
+                      aria-current={isCurrent(to) ? "page" : undefined}
+                      onClick={(event) => follow(event, option, to)}
+                    >
+                      {name}
+                    </a>
                   </li>
                 ))}
               </ul>

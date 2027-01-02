@@ -38,8 +38,8 @@ PREVIEW = (
     " them for a decision."
 )
 TODAY = (
-    "This is the real cost of last month in Azure, without tax, support plans and credits. Costs in"
-    " different currencies are never added up."
+    "This is the cost of last month in Azure, from the bill in the file, without tax, support"
+    " plans and credits. Costs in different currencies are never added up."
 )
 SEE_WARNINGS = "Some costs have a warning. The part about what was read from Azure has them."
 ONLY_COMPARED = (
@@ -121,9 +121,9 @@ _WORDS = EstateWords(
     list_source=AZURE_RETAIL_SOURCE,
     codes=azure_words,
     data=(
-        ("Disks", "disks_gb", "disks"),
-        ("Databases", "databases_gb", "databases"),
-        ("Blobs", "blobs_gb", "storage_accounts"),
+        ("Disks", "disks_gb", ("disks",)),
+        ("Databases", "databases_gb", ("databases",)),
+        ("Blobs", "blobs_gb", ("storage_accounts",)),
     ),
     preview=PREVIEW,
     today=TODAY,
@@ -143,8 +143,13 @@ def build_azure_reports(
     *,
     generated_at: datetime,
     on_progress: Callable[[], None] = lambda: None,
+    connected: bool = False,
 ) -> Reports:
     """Both files, or ReportRefusedError for a result that may not be shown to a customer."""
     return build_estate_reports(
-        document, _WORDS, generated_at=generated_at, on_progress=on_progress
+        document,
+        _WORDS,
+        generated_at=generated_at,
+        on_progress=on_progress,
+        connected=connected,
     )

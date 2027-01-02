@@ -39,7 +39,7 @@ from migrateiq.core.aws_inventory import (
     NatGateway,
 )
 from migrateiq.core.aws_inventory import RegionStatus as Region
-from migrateiq.core.report import FORMULA_TRIGGERS, ReportRefusedError, Reports
+from migrateiq.core.report import FORMULA_TRIGGERS, ReportRefusedError, Reports, source_note
 from migrateiq.services import aws_advice
 from migrateiq.services.aws_account import aws_account_document
 from migrateiq.services.aws_advice import advice, no_advice
@@ -466,11 +466,27 @@ class TestContent:
         assert [c for row in rows_of(reports) for v in row.values() for c in code.findall(v)] == []
 
 
+class TestSource:
+    @pytest.mark.parametrize("connected", [False, True])
+    def test_both_files_say_in_the_summary_where_the_figures_come_from(
+        self, connected: bool
+    ) -> None:
+        reports = build_account_reports(
+            document(estate()), generated_at=GENERATED_AT, connected=connected
+        )
+        text, note = text_of(reports), source_note("AWS", connected=connected)
+        assert text.index("You could save, a month") < text.index(note)
+        assert text.index(note) < text.index("What to know about these figures")
+        assert rows_of(reports, "Summary")[0]["Notes"] == note
+        assert source_note("AWS", connected=not connected) not in text
+        assert ("uploaded" in note, "did not check" in note) == (not connected,) * 2
+
+
 class TestMissing:
     def test_without_a_bill_nothing_reads_as_zero(self) -> None:
         reports = build(document(inventory(servers=(server(kind="x9.large"),))))
         text = text_of(reports)
-        assert "Your real cost is not available." in text and account_report.BY_LIST in text
+        assert "Your cost is not available." in text and account_report.BY_LIST in text
         assert "Total cost Not known" in text and "You could save, a month Not priced" in text
         assert "0.00" not in text.split("Data to move")[0]  # there is no data to move
         summary = {row["Item"]: row for row in rows_of(reports, "Summary")}

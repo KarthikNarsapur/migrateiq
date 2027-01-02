@@ -57,6 +57,10 @@ const WORDS = {
     option: "Azure to AWS",
     empty: "Your assessments are listed here once you have started one for an Azure estate.",
   },
+  gcp_estate: {
+    option: "GCP to AWS",
+    empty: "Your assessments are listed here once you have started one for a Google Cloud estate.",
+  },
 } as const;
 
 const counted = (n: number): string => `${n} ${n === 1 ? "assessment" : "assessments"}`;

@@ -16,7 +16,8 @@ without a mark are our own decisions.
 
 ## What is never in the file
 
-- Project IDs and numbers, organisation and folder numbers, billing account IDs, commitment IDs, e-mail addresses.
+- Project IDs and numbers, billing account IDs, commitment IDs, e-mail addresses. Numbers of organisations and folders, except for one that the script
+  never sees and that someone used in a name: it sees only those given with `--organization` or `--folder`, and the folders below them.
 - Labels, tags, metadata, startup scripts, descriptions, IP addresses, host names, service accounts, passwords and keys.
 - The names of projects that the customer did not choose. The sign-in token. The name of the BigQuery table.
 
@@ -26,7 +27,7 @@ in this order. They are not made in regions, zones, types and keys. In the `conf
 
 | Found | Becomes |
 |---|---|
-| ID or number of any project that the script has seen, longest first, upper or lower case, also inside a word | `PROJECT` |
+| ID or number of any project that the script has seen, and number (8 digits or more) of a folder or organisation that it has seen, longest first, upper or lower case, also inside a word | `PROJECT` |
 | E-mail address, also with letters outside ASCII such as `ü` or Hindi: `[A-Za-z0-9._%+\x80-\U0010ffff-]+@[A-Za-z0-9\x80-\U0010ffff-]+(\.[A-Za-z0-9\x80-\U0010ffff-]+)+`. Everything outside ASCII counts as a letter | `EMAIL` |
 | GUID with dashes. Billing account ID (three groups of 6 hexadecimal characters, joined by `-` or by `_`, with no letter or digit beside it) | `ID` |
 
@@ -109,7 +110,8 @@ Projects with `state` `ACTIVE` in `projects.search` (Resource Manager v3 [A]) th
 | `billing_account` | The billing account |
 
 A place that Google names in `unreachables` or `unreachable` counts as "only in part". A service that is switched off in the project counts as
-read, with an empty list. The bill has its own `status` and is not in `unread`. Projects that the person may not see are missing, and nothing marks
+read, with an empty list. Cloud Monitoring is the exception: when it is switched off, `usage` and `storage_used` are in `unread`, because the resources
+exist and only their figures are missing. The bill has its own `status` and is not in `unread`. Projects that the person may not see are missing, and nothing marks
 that: the page and the report say so.
 
 ## `servers[]`: Compute Engine instances
@@ -349,6 +351,7 @@ calendar month**, the month before `collected_at` in UTC, read from Google's exp
 | `total_usd` | Money in USD, or null |
 | `lines` | List, at most 60,000 |
 | `counted` | List, at most 10,000 |
+| `notes` | List, each value once: what the collector could not do for this bill. See "What the reader refuses and what it only reports" |
 
 ### Status
 
@@ -359,17 +362,21 @@ calendar month**, the month before `collected_at` in UTC, read from Google's exp
 | `no_export` | No table found in the projects that the script may read. The person may also lack the right to see it, and the script cannot tell the two apart |
 | `no_data` | A table was found, but it gives no line for the month: it has no row that belongs in this file, or only rows whose lines are left out because they are zero and have no resource |
 | `denied` | A table was found or named, and Google refused to let the script read it |
-| `not_asked` | The customer said no to the question about the bill, or the BigQuery request would read more than the limit |
-| `error` | Anything else, such as two currencies |
+| `not_asked` | The export is too large: the BigQuery request would read more than the limit of 100 GiB. Or the requests of the run need more than 1 TiB together, and the customer did not agree |
+| `error` | Anything else, such as two currencies, or a bill for which the file has no room |
 
 The account ID at the end of a table name can have `_` in place of `-`. With both tables, the detailed one is used; the two are never mixed. With `available` and `standard_only`,
 `month`, `currency`, `other_projects` and `total` are present and `lines` is not empty. With the others, all fields but `key` and `status` are null or an empty list.
-With `standard_only`, `counted` is empty and `list` and `id` are null in all lines.
+With `standard_only`, `counted` and `notes` are empty and `list` and `id` are null in all lines.
 
 ### Which rows
 
 Rows with `invoice.month` equal to the month (Google writes `YYYYMM`), so that the figures match the invoice as Google advises [C], and with a `project.id` that is
 one of the chosen projects or empty. Not chosen by the time of use: that would mix two invoices.
+
+The collector reads the whole table. Only when that is above the limit, it reads the detailed export from one month before the month on, by the day of loading
+(`_PARTITIONTIME`), and rows that have no such day yet. Whether Google puts every late row within that margin is [N], so such a bill can lack a few costs. It
+has the note `late_costs_missing`. The collector does the same when the owner of the table has set that no query may read all of it.
 
 ### `lines[]`
 
@@ -422,6 +429,11 @@ Cloud SQL, Spanner and Cloud Storage only `global_name` [C]. The form of `global
 
 A number is compared with the `id` that Google gives the resource. A resource that is not in the lists of this file, such as a server deleted during the month, gives a line without
 a resource: its cost is never lost, and it is in `counted`.
+
+**Too many lines.** When a bill has more lines than the file can hold, the collector adds the smallest `usage` lines of resources to the line with the same project,
+price item, region and kind but without a resource, until it fits. The size of a line is its `amount`, before credits. Lines without any cost come first. Each resource
+keeps its largest line, and the total stays exact. If a line with a cost was added up, the bill has the note `small_costs_merged`. These costs are not in `counted`,
+because their resources are in the file. The screen says how many there are, and their sum. A bill that still does not fit has the status `error`.
 
 **Lines without a project**: support, some taxes, and commitment fees that Google does not attribute to a project [C]. With `other_projects` true, such a line can be for other
 projects too.
@@ -509,6 +521,8 @@ These are warnings of a billing account:
 | `month_not_final` | The file was made on day 1 to 5 of a month. Google makes the invoice early in the next month [C]; the 5 days are our choice |
 | `unknown_credit` | A credit type that is not in the table above |
 | `no_usd` | The bill has no USD |
+| `late_costs_missing` | In `notes`: only the newest part of the export was read, so a few late costs can be missing |
+| `small_costs_merged` | In `notes`: small costs are in the file without their resource, so the cost of a resource can be a little too low. The total is exact |
 
 A first export to a dataset in the multi-region EU or US fills in the month before, within up to five days, oldest data first. With a dataset in a single region it starts on the day of
 switching on [C]. `month_incomplete` shows both cases. It also shows for an account that is new or idle.

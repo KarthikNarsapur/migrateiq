@@ -463,6 +463,7 @@ class TestResult:
                     "aws_on_demand": "157.00",
                     "aws_savings_plan": "113.20",
                     "without_aws_price": 0,
+                    "made_smaller": 0,
                     "items": [
                         item(
                             "servers",
