@@ -1,4 +1,4 @@
-/** The parts of a page that explains steps to do in AWS or Azure. */
+/** The parts of a page that explains steps to do in AWS, Azure or Google Cloud. */
 
 import { Fragment, useState, type ReactNode } from "react";
 import { ArrowRightIcon, CheckIcon, ScanIcon } from "../landing/icons";

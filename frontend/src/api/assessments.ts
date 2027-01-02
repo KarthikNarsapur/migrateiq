@@ -1,13 +1,14 @@
 /**
  * The assessment API contract (backend/src/migrateiq/handlers and services, docs/assessment-flow.md):
  *
- *   POST /assessments/upload-url        {file_name, size, content_type}, and source: "azure" for the file
- *                                       of an Azure estate (docs/azure-assessment-api.md)
+ *   POST /assessments/upload-url        {file_name, size, content_type}, and source: "azure" or "gcp" for
+ *                                       the file of such an estate (docs/azure-assessment-api.md,
+ *                                       docs/gcp-assessment-api.md)
  *        -> 200 {assessment_id, upload: {url, fields}, expires_in}   (pre-signed S3 POST form)
  *   POST /assessments/{id}/start        {current_monthly_cost: "1234.56", region: "eu-west-1"}
  *                                       or {} or {move: {...}} for the file of an AWS account
  *                                       (docs/aws-assessment-api.md), or {target_region: "ap-south-1"}
- *                                       or {} for the file of an Azure estate
+ *                                       or {} for the file of an Azure or Google Cloud estate
  *        -> 202 {status: "PENDING"}            scan not finished: call start again later
  *        -> 202 {status: "QUEUED", assessment_id}
  *        -> 202 {status: "READING"}            a connected account that is still being read; GET says it too
@@ -36,6 +37,7 @@ import { parseAwsAccount, type AwsAccount } from "./awsAccount";
 import { parseAzureEstate, type AzureEstate } from "./azureEstate";
 import { isRecord, isUtcTimestamp } from "./check";
 import { apiRequest } from "./client";
+import { parseGcpEstate, type GcpEstate } from "./gcpEstate";
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_FORM_FIELDS = 20;
@@ -84,17 +86,17 @@ export interface AwsMoveStart {
   };
 }
 
-/** The file of an Azure estate, with the AWS Region to move to. */
-export interface AzureStart {
+/** The file of an Azure or Google Cloud estate, with the AWS Region to move to. */
+export interface EstateStart {
   readonly targetRegion: string;
 }
 
 /**
  * What an assessment is started with. The first start decides; a repeat with other values is no error.
- * The file of an AWS account needs no answers from the user. For that of an Azure estate, `azure_estate`
+ * The file of an AWS account needs no answers from the user. For that of an estate, `stored_region`
  * means the Region that the service has stored.
  */
-export type StartInput = ServerListStart | "aws_account" | AwsMoveStart | "azure_estate" | AzureStart;
+export type StartInput = ServerListStart | "aws_account" | AwsMoveStart | "stored_region" | EstateStart;
 
 function startBody(input: StartInput): Record<string, unknown> {
   if (typeof input === "string") return {};
@@ -151,7 +153,7 @@ export type AssessmentState =
   | { readonly status: "READING" }
   | { readonly status: "PENDING" }
   | { readonly status: "QUEUED" }
-  | { readonly status: "COMPLETED"; readonly result: AssessmentResult | AwsAccount | AzureEstate | null }
+  | { readonly status: "COMPLETED"; readonly result: AssessmentResult | AwsAccount | AzureEstate | GcpEstate | null }
   | { readonly status: "REJECTED" }
   | { readonly status: "INVALID"; readonly errors: readonly string[] }
   /** `code`: why a connected account was not read. Not checked against the known ones: never show it. */
@@ -223,8 +225,8 @@ export interface UploadDetails {
   readonly fileName: string;
   readonly size: number;
   readonly contentType: UploadContentType;
-  /** Only for the file of the Azure script. */
-  readonly source?: "azure";
+  /** Only for the file of the Azure or the Google Cloud script. */
+  readonly source?: "azure" | "gcp";
 }
 
 export async function requestUpload(
@@ -330,14 +332,16 @@ function parseBlocks(body: Record<string, unknown>): Partial<AssessmentResult> {
   return out;
 }
 
-function parseResult(body: Record<string, unknown>): AssessmentResult | AwsAccount | AzureEstate | null {
+function parseResult(body: Record<string, unknown>): AssessmentResult | AwsAccount | AzureEstate | GcpEstate | null {
   if (body.kind !== undefined) {
     const found =
       body.kind === "aws_account"
         ? parseAwsAccount(body.aws, body.reports)
         : body.kind === "azure_estate"
           ? parseAzureEstate(body.azure, body.reports)
-          : null;
+          : body.kind === "gcp_estate"
+            ? parseGcpEstate(body)
+            : null;
     if (found === null) throw new UnexpectedResponseError("result");
     return found;
   }
@@ -436,7 +440,7 @@ export interface HistoryRow {
   readonly status: AssessmentState["status"];
   /** Null when not known. */
   readonly serversTotal: number | null;
-  readonly kind: "servers" | "aws_account" | "azure_estate";
+  readonly kind: "servers" | "aws_account" | "azure_estate" | "gcp_estate";
   /** Read through a connection, not from an uploaded file. */
   readonly connected: boolean;
 }
@@ -457,7 +461,7 @@ function historyRow(value: unknown): HistoryRow | null {
   // A backend from before AWS account assessments does not say it, and has server lists only.
   const { kind = "servers" } = value;
   if (typeof id !== "string" || !UUID.test(id) || !isUtcTimestamp(createdAt) || !STATUSES.has(status)) return null;
-  if (kind !== "servers" && kind !== "aws_account" && kind !== "azure_estate") return null;
+  if (kind !== "servers" && kind !== "aws_account" && kind !== "azure_estate" && kind !== "gcp_estate") return null;
   if (typeof connected !== "boolean" || (connected && kind === "servers") || (status === "READING" && !connected)) return null;
   // Counted in code points, as the backend does.
   if (typeof name !== "string" || name === "" || [...name].length > MAX_FILE_NAME_LENGTH) return null;

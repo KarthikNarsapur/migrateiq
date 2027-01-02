@@ -4,8 +4,8 @@ import { Notice } from "./Notice";
 
 export const REGION_PROBLEM = "Choose the AWS Region whose prices to use.";
 
-/** The words for the Region that an Azure estate moves to. */
-export const AZURE_REGION = {
+/** The words for the Region that an Azure or Google Cloud estate moves to. */
+export const ESTATE_REGION = {
   label: "AWS Region to move to",
   hint: "Prices differ between Regions. We delete your file after reading it, so another Region later needs a new upload.",
   /** For connected subscriptions: nobody uploaded a file. */

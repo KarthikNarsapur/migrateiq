@@ -15,7 +15,7 @@ import { RouteLink } from "../shell/RouteLink";
 import { Connections, Disconnected, ReadQuestion, type Cloud, type ReadQuestionProps } from "./ConnectScreen";
 import { grouped } from "./format";
 import { Notice } from "./Notice";
-import { AZURE_REGION, RegionField } from "./RegionField";
+import { ESTATE_REGION, RegionField } from "./RegionField";
 import { Command, Step } from "./Steps";
 
 const WAIT = "Azure can take up to 10 minutes to accept a new connection.";
@@ -60,7 +60,7 @@ function AzureReadQuestion({ onRead, ...props }: ReadQuestionProps) {
           onRead({ targetRegion: region });
           return;
         }
-        setProblem(AZURE_REGION.problem);
+        setProblem(ESTATE_REGION.problem);
         select.current?.focus();
       }}
       facts={
@@ -86,8 +86,8 @@ function AzureReadQuestion({ onRead, ...props }: ReadQuestionProps) {
       <div className="form-step-body">
         <RegionField
           id="read-region"
-          label={AZURE_REGION.label}
-          hint={AZURE_REGION.connectedHint}
+          label={ESTATE_REGION.label}
+          hint={ESTATE_REGION.connectedHint}
           value={region}
           problem={problem}
           disabled={props.busy}

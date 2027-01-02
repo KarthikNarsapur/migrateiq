@@ -191,7 +191,7 @@
   outline-color: var(--mq-color-focus-on-dark);
 }
 
-/* An option that is not available yet */
+/* An option whose figures are not proven yet */
 .app-shell .planned-badge {
   width: fit-content;
   padding: 0.125rem var(--mq-space-3);
@@ -212,18 +212,6 @@
   color: var(--mq-color-link);
   font-size: var(--mq-font-size-sm);
   font-weight: var(--mq-font-weight-medium);
-}
-
-.planned-card {
-  display: grid;
-  justify-items: start;
-  gap: var(--mq-space-3);
-}
-
-.app-shell .planned-card p {
-  margin: 0;
-  color: var(--mq-color-text);
-  font-size: var(--mq-font-size-md);
 }
 
 /* Overview */
@@ -1043,6 +1031,14 @@
   font-size: var(--mq-font-size-sm);
   list-style: disc;
   overflow-wrap: anywhere;
+}
+
+ol.sentences {
+  list-style: decimal;
+}
+
+.app-shell .start-side p + h3 {
+  margin-top: var(--mq-space-4);
 }
 
 .warning {
