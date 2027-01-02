@@ -121,7 +121,41 @@
 
 - It is the real cost of last month from the file, for each resource. Only a file without any cost has list prices (below). Only the meter categories of the service itself
   count: `Virtual Machines` for a server, `Storage` for a disk or a storage account, and for a database the categories of the five kinds and of
-  data warehouses. That of a database also has its backups, which are not in the AWS price: note.
+  data warehouses.
+- **What Azure's cost has and the AWS price does not is not a saving.** The file has one amount for each resource and meter category, so these parts
+  cannot be split off and put into "not analysed". The rules below are for a bill only. An estimate at list prices has none of these parts.
+
+  | In the cost | What the file shows | Rule |
+  |---|---|---|
+  | Paid IOPS and throughput of a database | `iops` | Above what the AWS price includes (below): not compared (`faster_than_priced`), also when Azure includes that speed in the size of the storage. Up to there it is compared: what Azure charges for speed that AWS includes is a true difference |
+  | Replicas of Azure SQL | `replicas` | More than one: not compared (`unpriced_replicas`) |
+  | Extended support of PostgreSQL and MySQL | `engine_version` | Not compared when Azure charged it in the month of the bill (`extended_support`) |
+  | Backups, operations of MySQL with automatic IOPS, paid throughput alone, more memory of a Managed Instance | Nothing | Every database has a note and low confidence |
+  | Requests, files, queues and tables of a storage account | Nothing | Note and low confidence for every account. Not compared when S3 costs less than 0.8 of today's cost (above) |
+  | Paid bursting of a Premium disk above 512 GiB | Nothing | Note and low confidence. Not compared when gp3 costs less than 0.65 of today's cost (`MIN_BURST_DISK_TO_COST`, needs USD) |
+
+  The gp3 storage of RDS includes this speed (`rds_speed` in `core/estate_move.py`):
+
+  | Engine | Storage that we price | IOPS | MiB/s |
+  |---|---|---|---|
+  | PostgreSQL, MySQL | From 400 GiB, where RDS spreads it over several volumes | 12,000 | 500 |
+  | PostgreSQL, MySQL | Below 400 GiB | 3,000 | 125 |
+  | SQL Server | Any | 3,000 | 125 |
+
+  Source: search results of AWS's RDS user guide ("Amazon RDS DB instance storage", `CHAP_Storage`), 2027-01-01. The page itself could not be read from here, so
+  it still has to be checked. The file has no throughput of a database, so only the IOPS are checked.
+
+  Azure charges extended support by itself, from these months: PostgreSQL 11, 12 and 13 from 2026-09, 14 from 2027-02; MySQL 5.7 from 2026-10, 8.0 from
+  2027-02 (`EXTENDED_SUPPORT_FROM`, Microsoft's documentation, read 2026-12-28). New versions have to be added.
+
+  Without bursting, gp3 costs 0.67 (London, Paris) to 0.94 (Singapore, Sydney) of the list price of P30 to P80, in 16 pairs of an Azure region and the
+  AWS Region near it. With only the fee for bursting, a P30 is at 0.56 to 0.67. So 0.65 finds bursting on most P30, but not a fee alone on a larger disk, and it
+  also leaves out some disks with a paid higher performance tier, or with a target Region that is much cheaper. That is the safe side. What it does not find stays in the compared
+  cost, with low confidence.
+
+  **What would give the exact answer**: the script asks Cost Management for the cost by `ResourceId` and `MeterCategory`. With one more question by
+  `ResourceId` and `Meter`, for databases and disks, the file could have the extras as amounts of their own, and they would go to "not analysed".
+  This needs a new version of the script and the format. Not built.
 - `Virtual Machines Licenses` counts only for a Windows server without a paid SQL Server. The category has Windows, but also SQL Server, Red Hat and SUSE,
   which our AWS price leaves out. With them in, the saving would be too high. Windows that is paid by the hour is in `Virtual Machines`.
   Everything else, such as bandwidth, is "not analysed" and is listed with its cost.

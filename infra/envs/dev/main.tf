@@ -191,6 +191,9 @@ module "alarms" {
   # (TF_VAR_alarm_email, sensitive); it is never committed or printed.
   alarm_email = var.alarm_email
 
+  user_pool_id        = module.auth.user_pool_id
+  user_pool_client_id = module.auth.user_pool_client_id
+
   # The API module is count-gated; these alarms exist only while it does.
   api_enabled    = length(module.api) > 0
   api_stage_name = try(module.api[0].api_stage_name, "unused")

@@ -87,6 +87,8 @@ a month. `today` is last month's cost in `currency`.
 - `items` is sorted by `today_usd`, highest first, then `today`, then `id` and `kind`. Items without a cost come last. The answer has at most 500, the CSV at most
   5,000. `items_count` is the full number. `resources` holds at most 20, `resources_count` the full number.
 - Items with several reasons count once for each in `not_compared`. Sorted by `items`, highest first.
+- `cost_not_only_disk`, `faster_than_priced`, `unpriced_replicas`, `extended_support` and `today_can_have_bursting` were added later. A stored result is
+  never calculated again: one made before that has none of these codes, and can still state a saving that has paid extras of Azure in it.
 - `not_analysed` has at most 50 rows for each currency, and then one row `Other` with the rest added up.
 
 ### Without any cost in the file: an estimate
@@ -100,7 +102,8 @@ When no subscription in the file has a cost, the Azure side is Microsoft's publi
   what the customer pays, and must never be called today's cost, a bill, or last month.
 - `totals` has one entry, in USD, or none without any Azure price. `not_analysed` is empty.
 - The reason `no_azure_price` means that we have no list price that fits the item. The reasons that come from a bill do not occur: `no_cost`,
-  `created_after_the_month_began`, `count_can_differ`, `price_far_below_cost` and `cost_not_only_blobs`. Nor do the notes `today_has_backups` and `today_has_requests`.
+  `created_after_the_month_began`, `count_can_differ`, `price_far_below_cost`, `cost_not_only_blobs`, `cost_not_only_disk`, `faster_than_priced`,
+  `unpriced_replicas` and `extended_support`. Nor do the notes `today_has_backups`, `today_has_requests` and `today_can_have_bursting`.
 - `no_saving` can be `too_few_azure_prices`: fewer than 80 percent of the items that cost money have an Azure list price that fits.
 - `azure_pricing_source` (`azure-retail-prices`) is at the top of the stored document, and is checked before every answer and report. A document with only one of
   the date and the source is refused, and so is one with totals but neither a `month` nor the date.

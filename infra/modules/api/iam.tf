@@ -67,10 +67,11 @@ data "aws_iam_policy_document" "upload_url" {
     resources = ["${aws_cloudwatch_log_group.function["upload_url"].arn}:*"]
   }
 
+  # GetItem reads the last slot of the daily upload limit (services/limits.py).
   statement {
     sid       = "CreateAssessmentItems"
     effect    = "Allow"
-    actions   = ["dynamodb:PutItem"]
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem"]
     resources = [var.table_arn]
     condition {
       test     = "ForAllValues:StringLike"

@@ -6,7 +6,11 @@ minimal permissions, OIDC only.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,7 +114,7 @@ THIRD_PARTY = re.compile(r"npm |npx |wrangler|pip |setup-python|setup-node|packa
 
 def test_jobs_that_run_third_party_build_code_have_no_id_token() -> None:
     jobs = _jobs()
-    assert set(jobs) == {"build", "prepare-web", "deploy", "publish-web"}
+    assert set(jobs) == {"gate", "build", "prepare-web", "deploy", "publish-web"}
     for name, job in jobs.items():
         runs_build_code = bool(
             re.search(r"npm (ci|run)|package_lambda\.py|pip install|npx |wrangler", job)
@@ -121,6 +125,81 @@ def test_jobs_that_run_third_party_build_code_have_no_id_token() -> None:
     assert "id-token: write" in jobs["deploy"] and "contents: read" in jobs["deploy"]
     assert "needs: [build, prepare-web]" in jobs["deploy"]
     assert not THIRD_PARTY.search(jobs["deploy"])
+
+
+def _run_gate(
+    tmp_path: Path, runs: list[dict[str, object]], main_run: list[dict[str, object]]
+) -> subprocess.CompletedProcess[str]:
+    """The script of the gate job, with `gh` replaced. The first `sleep` kills it."""
+    script = re.search(r"\n        run: \|\n((?:          .*\n|\n)+)", _jobs()["gate"])
+    assert script
+    (tmp_path / "runs.json").write_text(json.dumps({"workflow_runs": runs}))
+    (tmp_path / "main.json").write_text(json.dumps({"workflow_runs": main_run}))
+    gh = f"""#!/bin/bash
+case "$2" in
+  */git/commits/*) echo {TREE} ;;
+  *head_sha=*) cat {tmp_path}/main.json ;;
+  *status=success*) cat {tmp_path}/runs.json ;;
+  *) exit 1 ;;
+esac
+"""
+    for name, text in {"gh": gh, "sleep": "#!/bin/bash\nkill -9 $PPID\n"}.items():
+        (tmp_path / name).write_text(text)
+        (tmp_path / name).chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_SHA": "c" * 40,
+        "REPO_ID": "1",
+    }
+    command = ["/bin/bash", "-c", textwrap.dedent(script.group(1))]
+    return subprocess.run(command, env=env, capture_output=True, text=True)  # noqa: S603
+
+
+TREE = "a" * 40
+
+
+def _ci_run(tree: str = TREE, repo: int = 1, conclusion: str = "success") -> dict[str, object]:
+    return {
+        "id": 7,
+        "status": "completed",
+        "conclusion": conclusion,
+        "head_commit": {"tree_id": tree},
+        "head_repository": {"id": repo},
+        "repository": {"id": 1},
+    }
+
+
+def test_the_gate_passes_only_for_a_successful_run_of_the_same_files_from_this_repository(
+    tmp_path: Path,
+) -> None:
+    assert _run_gate(tmp_path, [_ci_run()], []).returncode == 0
+    waits = -9
+    fork_deleted = {**_ci_run(), "head_repository": None}
+    for run in (_ci_run(tree="b" * 40), _ci_run(repo=2), _ci_run(conclusion="x"), fork_deleted):
+        assert _run_gate(tmp_path, [run], []).returncode == waits, run
+    assert _run_gate(tmp_path, [], [{**_ci_run(), "status": "in_progress"}]).returncode == waits
+    for bad in ("failure", "cancelled", "timed_out"):
+        assert _run_gate(tmp_path, [], [_ci_run(conclusion=bad)]).returncode == 1, bad
+    assert _run_gate(tmp_path, [], [_ci_run()]).returncode == 0  # Older than the listed runs.
+    unreadable = {**_ci_run(), "head_commit": 5}
+    assert _run_gate(tmp_path, [unreadable], []).returncode == waits  # Asks again, never passes.
+
+
+def test_nothing_with_a_secret_or_aws_access_starts_before_the_gate() -> None:
+    jobs = _jobs()
+    gate = jobs["gate"]
+    assert "secrets." not in gate and "id-token" not in gate and "uses:" not in gate
+    assert "needs: [gate, build]" in jobs["prepare-web"]
+    assert "needs: [build, prepare-web]" in jobs["deploy"]
+    assert "needs: [build, prepare-web, deploy]" in jobs["publish-web"]
+    for name in ("build", "gate"):
+        assert "secrets." not in jobs[name] and "id-token" not in jobs[name], name
+    # A status function in `if:` would let a job start although a job before it failed.
+    for name, job in jobs.items():
+        condition = re.search(r"\n    if: (.*)\n", "\n" + job)
+        assert condition, name
+        assert not re.search(r"always\(|failure\(|cancelled\(", condition.group(1)), name
 
 
 def test_only_the_deploy_job_uses_the_server_that_gets_aws_access() -> None:

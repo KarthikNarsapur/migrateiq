@@ -178,15 +178,21 @@ class TestUploadLink:
         body = {name: value for name, value in (body | changes).items() if value != "LEFT OUT"}
         return upload_url.handler(api_event(body=body), FakeContext())
 
+    @staticmethod
+    def stored(env: Any) -> dict[str, Any]:
+        items = env.table.scan()["Items"]
+        (item,) = [item for item in items if item["sk"].startswith("ASSESSMENT#")]
+        return item
+
     def test_exactly_20_mib_is_accepted_and_the_source_is_stored(self, api_env: Any) -> None:
         assert azure_inventory.MAX_BYTES == 20 * MIB
         assert self.upload()["statusCode"] == 200
-        (item,) = api_env.table.scan()["Items"]
+        item = self.stored(api_env)
         assert item["source"] == "azure" and kind_of(item) == "azure_estate"
 
     def test_an_upload_without_a_source_stores_none(self, api_env: Any) -> None:
         assert self.upload(source="LEFT OUT", size=10 * MIB)["statusCode"] == 200
-        (item,) = api_env.table.scan()["Items"]
+        item = self.stored(api_env)
         assert "source" not in item and kind_of(item) == "aws_account"
 
     @pytest.mark.parametrize(
@@ -475,6 +481,7 @@ class TestResult:
                             aws_on_demand="3.00",
                             reasons=["price_far_below_cost", "second_region"],
                             notes=["today_has_requests"],
+                            confidence="low",
                         ),
                     ],
                     "items_count": 3,
