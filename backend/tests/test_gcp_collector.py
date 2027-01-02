@@ -3704,6 +3704,19 @@ def test_a_free_amount_is_not_taken_for_no_cost(world: World, monkeypatch) -> No
     assert kept == {"0001-AAAA-0001", "0001-AAAA-0005"}
 
 
+def test_a_discount_on_a_line_of_its_own_keeps_its_resource(world: World, monkeypatch) -> None:
+    """Without it, the discount would count for the whole project."""
+    monkeypatch.setattr(collect, "MAX_LINES", 4)
+    server, other = of_compute("instances", "11"), of_compute("instances", "12")
+    large, small, discount = (f"0001-AAAA-000{one}" for one in (1, 2, 3))
+    rows = [cost(5, one, sku=(large, "x")) for one in (server, other)]
+    rows += [cost(1, one, sku=(small, "x")) for one in (server, other)]
+    rows += [cost(0, server, sku=(discount, "x"), credits=[credit(-1)])]
+    bill = bill_of(world, *rows)
+    assert bill["status"] == "available"
+    assert {one["price_item"] for one in bill["lines"] if one["id"]} == {large, discount}
+
+
 def test_a_bill_gets_the_room_that_is_left(world: World, monkeypatch) -> None:
     rows = many_items()
     whole = bill_of(world, *rows)
