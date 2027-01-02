@@ -51,11 +51,23 @@ locals {
     failed = {
       description = "Malware scan did not complete for an upload."
       statuses    = ["UNSUPPORTED", "ACCESS_DENIED", "FAILED"]
+      period      = 300
+      threshold   = 1
     }
     # A real detection. Expected now and then; surfaced so it is noticed.
     threats = {
       description = "Malware scan found a threat in an upload."
       statuses    = ["THREATS_FOUND"]
+      period      = 300
+      threshold   = 1
+    }
+    # Every copy of a file is scanned, and each scan costs money. Ordinary use
+    # is a few an hour; a form that is sent again and again is many.
+    many = {
+      description = "60 or more uploads were scanned within an hour: somebody may be sending an upload form again and again."
+      statuses    = ["NO_THREATS_FOUND", "THREATS_FOUND", "UNSUPPORTED", "ACCESS_DENIED", "FAILED"]
+      period      = 3600
+      threshold   = 60
     }
   }
 }
@@ -88,9 +100,9 @@ resource "aws_cloudwatch_metric_alarm" "scan" {
   namespace           = "AWS/Events"
   metric_name         = "TriggeredRules"
   statistic           = "Sum"
-  period              = 300
+  period              = each.value.period
   evaluation_periods  = 1
-  threshold           = 1
+  threshold           = each.value.threshold
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
 

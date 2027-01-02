@@ -141,9 +141,9 @@ Recovery: go back to the site and choose Login. The account is confirmed and wor
 - Pre-existing users keep the tenant they have. Admin-created users are unaffected.
 - The `t-` tenant prefix is reserved for derived tenants. The trigger refuses a stored tenant that starts
   with `t-` unless it equals `t-` plus that user's own sub. Admins must never assign `t-` ids.
-- Cost scales with the number of accounts: there are no per-account or global caps on uploads,
-  assessments or storage, and the API usage plan is off (WAF rate limit and stage throttle only). Set an
-  AWS budget alarm before opening sign-up to real customers.
+- Cost scales with the number of accounts: a tenant gets 30 uploads a day, but there is no
+  cap for all accounts together, and the API usage plan is off (WAF rate limit and stage throttle only).
+  Set an AWS budget before opening sign-up to real customers (`docs/alarms.md`, Cost).
 - Email abuse: an attacker can exhaust the default sender's daily quota (SignUp, ResendConfirmationCode,
   ForgotPassword), which also blocks password resets for admin-created users, and can send confirmation
   mail to third parties. SES plus a CAPTCHA or WAF in front of Cognito is required before production.

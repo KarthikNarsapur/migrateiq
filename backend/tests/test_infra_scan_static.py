@@ -65,6 +65,13 @@ def test_scan_module_names_use_the_name_prefix() -> None:
     assert all(n.startswith('"${var.name_prefix}-') for n in names), names
 
 
+def test_every_result_of_a_scan_counts_towards_the_alarm_on_many_scans() -> None:
+    many = _code(SCAN / "main.tf").split("    many = {", 1)[1].split("    }", 1)[0]
+    for status in ("NO_THREATS_FOUND", "THREATS_FOUND", "UNSUPPORTED", "ACCESS_DENIED", "FAILED"):
+        assert f'"{status}"' in many
+    assert re.search(r"period\s*=\s*3600\b", many) and re.search(r"threshold\s*=\s*60\b", many)
+
+
 def test_dev_env_wires_scan_module_without_literal_account_or_key_ids() -> None:
     code = _code(INFRA / "envs" / "dev" / "main.tf")
     assert re.search(r'source\s*=\s*"\.\./\.\./modules/scan"', code)

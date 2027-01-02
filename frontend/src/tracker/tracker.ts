@@ -89,7 +89,12 @@ export type TrackerNotice =
       readonly assessmentId: string;
       readonly fileName: string | null;
     }
-  | { readonly key: number; readonly kind: "upload_failed"; readonly correlationId: string | null };
+  | {
+      readonly key: number;
+      readonly kind: "upload_failed";
+      readonly correlationId: string | null;
+      readonly limitReached: boolean;
+    };
 
 export interface TrackerSnapshot {
   /** Newest first. */
@@ -301,7 +306,8 @@ export class AssessmentTracker {
   /** The upload failed and its form is no longer there to say so. */
   uploadFailedAway(error: unknown): void {
     if (error instanceof DOMException && error.name === "AbortError") return; // the session ended
-    this.notify({ kind: "upload_failed", correlationId: describeError(error).correlationId });
+    const limitReached = error instanceof ApiError && error.limitReached;
+    this.notify({ kind: "upload_failed", correlationId: describeError(error).correlationId, limitReached });
   }
 
   /** An assessment's page is shown: keep its state up to date until the returned function is called. */

@@ -11,8 +11,10 @@ on:
 
 permissions: {}
 
+# On main each commit has its own group: a run that GitHub drops because a newer
+# one is waiting would leave deploy-dev.yml's gate without a result.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

@@ -124,9 +124,16 @@ describe("built index.html against the CSP", () => {
     expect(files).toContain("index.html");
     for (const file of files) {
       // Fonts are the self-hosted Roboto files (@fontsource/roboto), served from 'self'.
-      expect(file).toMatch(/^(index\.html|assets\/migrateiq_collect(_azure|_gcp)?\.py|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
+      expect(file).toMatch(/^(index\.html|assets\/404\.html|assets\/migrateiq_collect(_azure|_gcp)?\.py|assets\/[A-Za-z0-9_-]+\.(js|css|woff2|woff))$/);
     }
     expect(files.some((f) => f.endsWith(".map"))).toBe(false);
+  });
+
+  it("has a page for a missing file under assets/, and none for the whole site", () => {
+    // Cloudflare Pages then answers 404 there, and not index.html with the cache time of a year.
+    expect(files).toContain("assets/404.html");
+    // With one at the top, Pages would answer 404 for every address of the app but "/".
+    expect(files).not.toContain("404.html");
   });
 
   it.each(["migrateiq_collect.py", "migrateiq_collect_azure.py", "migrateiq_collect_gcp.py"])("serves %s unchanged, at an address and with a checksum that the page shows", (script) => {

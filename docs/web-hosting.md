@@ -79,8 +79,9 @@ configuration. The pull-request plan job holds an OIDC token and so never sees t
 
 ## Option A: Cloudflare Pages
 
-Workflow `deploy-dev.yml` has four jobs, arranged so that no job holds both an AWS OIDC token and anything
-third-party:
+Workflow `deploy-dev.yml` has five jobs, arranged so that no job holds both an AWS OIDC token and anything
+third-party. The first, `gate`, passes only when `ci.yml` succeeded for exactly the same files; the jobs that hold a
+secret or AWS access start after it. The other four:
 
 1. `build`: pip and npm. `contents: read`, no `id-token`, no secret. Packs `frontend/dist` into one tar and reports its
    SHA-256.
@@ -113,7 +114,11 @@ policy does not change), `scripts/render_pages_headers.py` reads it for `_header
 when set; every origin must match a strict lowercase https pattern, so nothing can add a directive or a line.
 Cache rules: `/config.json` `no-store`, `/index.html` and `/` `no-cache`, `/assets/*` immutable. `_redirects` holds
 `/* /index.html 200` (the app already rejects an `index.html` served for a missing `config.json` by its content
-type). The CORS rule is unchanged: the API and the uploads bucket allow only the app origin. The app itself is
+type). A missing file under `/assets/` answers 404 with `no-store`, because the build holds
+`assets/404.html` (`frontend/public/assets/404.html`); before, it was `index.html` with a cache time of a year. Pages
+looks for the nearest `404.html` upwards, so only `/assets/` is affected. **Never add a `404.html` at the top**: Pages
+then stops answering deep links such as `/auth/callback` with the app, because it ignores our `_redirects` rule as a
+loop (seen with `wrangler pages dev` 4.177.0 on 2027-01-01). The CORS rule is unchanged: the API and the uploads bucket allow only the app origin. The app itself is
 same-origin and needs no CORS headers; Pages adds `Access-Control-Allow-Origin: *` to every response by default, so
 the `/*` rule detaches it with `! Access-Control-Allow-Origin` (found by the live header check on 2026-12-21).
 
