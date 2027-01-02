@@ -153,19 +153,19 @@ variable "stage_name" {
 }
 
 variable "api_throttle_rate_limit" {
-  description = "Steady-state requests per second allowed on every method of the stage."
+  description = "Steady-state requests per second allowed on each method of the stage, for all customers together. 50 is the full WAF rate of 15 addresses, and about 150 customers polling every 3 seconds. Higher costs more in an attack and can fill the account's Lambda concurrency."
   type        = number
-  default     = 20
+  default     = 50
 }
 
 variable "api_throttle_burst_limit" {
-  description = "Burst requests allowed on every method of the stage."
+  description = "Burst requests allowed on each method of the stage."
   type        = number
-  default     = 40
+  default     = 100
 }
 
 variable "waf_rate_limit" {
-  description = "Requests allowed per source IP in any 5 minute window before the WAF blocks it. AWS requires at least 10."
+  description = "Requests allowed per source IP in any 5 minute window before the WAF blocks it. A customer who waits for a result sends about 60, so 1000 is an office of about 15 such people behind one address. AWS requires at least 10."
   type        = number
   default     = 1000
 

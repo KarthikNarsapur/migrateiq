@@ -13,6 +13,11 @@ Module: `infra/modules/alarms`, wired in `infra/envs/dev`. Everything is named `
 |---|---|
 | `-api-5xx` | API Gateway returned a 5XX. Look at the function logs. |
 | `-api-throttled` | API Gateway answered 429 (metric filter on `status` and `errorType` in the access log). The backend's own 429, `limit_reached`, is not counted. API Gateway has no throttle metric, so this is how throttling is seen. |
+| `-api-requests` | The API received 20,000 or more requests in one hour, about 0.15 USD. One address can send 12,000 (the WAF rate). Look at `sourceIp` in the access log. |
+| `-sign-ups` | 10 or more accounts were created in one hour (Cognito `SignUpSuccesses`). The default sender sends about 50 emails a day, so a flood of sign-ups also stops password resets. To stop it, set `enable_self_signup = false` and deploy. |
+| `-sign-in-failures` | 30 or more sign-ins failed in one hour (Cognito `SignInSuccesses`, tries less successes). |
+| `-sign-in-risk` | Cognito's threat protection rated 5 or more sign-ins in one hour as risky (`Risk`, operation `SignIn`). |
+| `-scan-many` (scan module) | 60 or more uploads were scanned in one hour, over all tenants. An upload form can be sent many times in its 5 minutes, and each copy is scanned at our cost. Find the tenant in the keys of the S3 access log (`incoming/<tenant>/`). |
 | `-dlq-depth` | A message is in the dead-letter queue: an assessment, a connection test or the reading of an account failed repeatedly and needs a person. |
 | `-<function>-errors`, `-<function>-throttles` | Lambda errors or throttles for `upload-url`, `assessment-start`, `assessment-get`, `assessment-list`, `assessment-delete`, `report-url`, `connections`, `assessment-worker`, `account-reader`, `connection-test`. |
 | `-tenant-isolation-violation` | A function logged `tenant_isolation_violation` (cross-tenant access refused). Treat as a security incident: find the `correlation_id` in the function logs. |
@@ -27,6 +32,34 @@ All log based alarms use one metric per event in the `MigrateIQ/dev` namespace, 
 ### The price snapshot alarms are log based
 
 `price_snapshot_expiring` and `price_snapshot_refused` are logged by `get_pricing_provider`, which runs only when an assessment is started or processed, and only for the Region it is priced for: the line names it in `region`. `get_service_prices` logs the same two events for the files of AWS account assessments, `core/service_prices/`. All Regions are built together, so one line means that all of them are due. With no assessments, no line is logged and neither alarm fires, however old the snapshot is. The source of truth is `generated_at` inside the files in `backend/src/migrateiq/core/price_snapshots/`: each is refused 35 days after that (`MAX_SNAPSHOT_AGE`), and the warning starts 7 days before. Put the refresh in the calendar from that date; the alarm is a backstop, not the schedule.
+
+### Sign-up and sign-in: to check after the deploy
+
+The names of the Cognito metrics and their dimensions come from AWS's documentation, read through a search and
+partly from memory. Not seen on our pool: that the managed login pages are counted, and whether the step with the
+authenticator app counts as a try of its own. After the deploy, enter a wrong password once and look in CloudWatch,
+Metrics, `AWS/Cognito` for `SignUpSuccesses`, `SignInSuccesses` and `Risk` with the dimensions in
+`infra/modules/alarms/main.tf`. If one is missing, its alarm can never fire. If ordinary sign-ins count as failures,
+raise the threshold.
+
+## Cost
+
+No alarm reads the bill itself. AWS keeps its billing metric only in us-east-1, and the pipeline may make alarms only
+in our Region and has no permission for AWS Budgets. So the owner makes a budget by hand, once. Budgets that only
+send emails are free, as far as we know. Signed in as an administrator, in the AWS console:
+
+1. Open **Billing and Cost Management**, then **Budgets**, then **Create budget**.
+2. Choose **Customize (advanced)**, then **Cost budget**. Period **Monthly**, **Recurring budget**, **Fixed**, 15 USD.
+3. Add three alerts to your email address: **Actual** at 50%, **Actual** at 100%, and **Forecasted** at 100%.
+4. Attach no action, then create it.
+5. Optional, for a sudden rise: **Cost Anomaly Detection** in the same menu, a monitor for AWS services with a daily
+   email from 1 USD.
+
+The bill is hours behind (up to about a day). `-api-requests` and `-scan-many` are the early warning. None of these
+stops anything. To stop an attack, set `enable_self_signup = false`, or disable the account in Cognito and wait for its
+ID token to end.
+
+These five alarms cost about 0.60 USD a month (0.10 for each metric; `-sign-in-failures` reads two).
 
 ## Email subscription
 

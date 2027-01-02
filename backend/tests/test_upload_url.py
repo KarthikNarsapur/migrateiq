@@ -4,7 +4,8 @@ import base64
 import json
 import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,6 +25,8 @@ from migrateiq.common.auth import TenantContext
 from migrateiq.common.tenancy import TenantRepository
 from migrateiq.core import inventory
 from migrateiq.handlers import upload_url
+from migrateiq.services import limits
+from migrateiq.services.uploads import UPLOADS_PER_DAY
 
 KEY_PATTERN = re.compile(
     r"incoming/(?P<tenant>[a-z0-9-]+)/(?P<assessment>[0-9a-f-]{36})/(?P<object>[0-9a-f-]{36})"
@@ -336,6 +339,73 @@ class TestFailures:
         assert response["headers"]["Access-Control-Expose-Headers"] == (
             "X-Correlation-Id, Retry-After"
         )
+
+
+class TestDailyLimit:
+    """Each form lets its holder fill the bucket for five minutes, past the WAF."""
+
+    @pytest.fixture(autouse=True)
+    def noon(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = datetime.now(UTC).replace(hour=12)  # no test runs over midnight
+        monkeypatch.setattr(limits, "utc_now", lambda: self.now)
+
+    def use_up(self, count: int = UPLOADS_PER_DAY) -> None:
+        for _ in range(count):
+            assert call(api_event(body=valid_body()))["statusCode"] == 200
+
+    def test_past_the_limit_there_is_no_form_and_no_assessment(self, api_env: Any) -> None:
+        self.use_up()
+        before = len(stored_items(api_env))
+        response = call(api_event(body=valid_body()))
+        assert response["statusCode"] == 429
+        assert set(response_body(response)) == {"error"}
+        assert response_body(response)["error"]["code"] == "limit_reached"
+        assert len(stored_items(api_env)) == before
+
+    def test_a_refused_call_reads_once_and_writes_nothing(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.use_up()
+        calls: list[str] = []
+        for name in ("get_item", "put_item"):
+            real = getattr(TenantRepository, name)
+
+            def counted(*args: Any, _name: str = name, _real: Any = real, **options: Any) -> Any:
+                calls.append(_name)
+                return _real(*args, **options)
+
+            monkeypatch.setattr(TenantRepository, name, counted)
+        assert call(api_event(body=valid_body()))["statusCode"] == 429
+        assert calls == ["get_item"]
+
+    def test_it_is_for_each_tenant_and_ends_with_the_day(self, api_env: Any) -> None:
+        self.use_up()
+        assert call(api_event(tenant="tenant-b", body=valid_body()))["statusCode"] == 200
+        self.now += timedelta(days=1)
+        assert call(api_event(body=valid_body()))["statusCode"] == 200
+
+    def test_two_calls_at_once_cannot_both_get_the_last_form(
+        self, api_env: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.use_up(UPLOADS_PER_DAY - 1)
+        put = TenantRepository.put_item
+
+        def rival_first(repo: TenantRepository, sk: str, item: Any, **options: Any) -> None:
+            if sk.endswith(f"#{UPLOADS_PER_DAY - 1}"):
+                monkeypatch.setattr(TenantRepository, "put_item", put)
+                assert call(api_event(body=valid_body()))["statusCode"] == 200
+            put(repo, sk, item, **options)
+
+        monkeypatch.setattr(TenantRepository, "put_item", rival_first)
+        assert call(api_event(body=valid_body()))["statusCode"] == 429
+
+    def test_a_refused_request_uses_nothing(self, api_env: Any) -> None:
+        assert call(api_event(body=valid_body(size=0)))["statusCode"] == 400
+        assert stored_items(api_env) == []
+
+    def test_the_site_names_the_same_number(self) -> None:
+        words = (Path(__file__).parents[2] / "frontend/src/messages.ts").read_text("utf-8")
+        assert f"limit of {UPLOADS_PER_DAY} uploads a day" in words
 
 
 class TestLogging:
