@@ -2,7 +2,9 @@
 
 The API only validates and queues (services/starting.py); this module does the heavy work for
 one QUEUED assessment. A crash anywhere leaves the item QUEUED, so the queue's redelivery runs
-it again: nothing here is committed until the final conditional transition.
+it again: no result is committed until the final conditional transition. Before a file is parsed
+the attempt is stored, and after MAX_ATTEMPTS of them the assessment is FAILED without a parse. So
+a file that ends the whole worker, which no code here can catch, is not tried again and again.
 
 The S3 flow is deliberately narrow, because the uploads bucket denies reads of any object that
 does not carry a clean scan tag (and so denies HeadObject too):
@@ -84,6 +86,9 @@ from migrateiq.services.aws_advice import (
 from migrateiq.services.azure_estate import azure_document, shorten_items
 from migrateiq.services.models import (
     ADVICE_SOURCE,
+    ATTEMPT_SECONDS,
+    ATTEMPT_STARTED_ATTRIBUTE,
+    ATTEMPTS_ATTRIBUTE,
     CONNECTED_FAILURE,
     CONNECTION_ATTRIBUTE,
     CSV_TYPE,
@@ -94,6 +99,7 @@ from migrateiq.services.models import (
     KIND_AWS_ACCOUNT,
     KIND_AZURE_ESTATE,
     KIND_SERVERS,
+    MAX_ATTEMPTS,
     MAX_ERROR_CODES,
     MAX_RESULT_BYTES,
     MOVE_ATTRIBUTE,
@@ -126,6 +132,7 @@ from migrateiq.services.validation import MoveRequest, size_limit, validate_move
 _NOT_THERE = {"NoSuchKey", "NoSuchVersion", "404"}
 _CENT = Decimal("0.01")
 _PENDING = {"status": "PENDING"}
+PRICES_MISSING = "pricing_provider_not_available"
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +148,7 @@ def require_fresh_prices(provider: PricingProvider) -> None:
         try:
             check()
         except SnapshotRefusedError as error:
-            raise ServiceUnavailableError("pricing_provider_not_available") from error
+            raise ServiceUnavailableError(PRICES_MISSING) from error
 
 
 def _now() -> str:
@@ -483,19 +490,95 @@ def process_assessment(
         )
     deadline.check()
 
-    if provider is None:
-        if kind == KIND_AZURE_ESTATE:
-            built = _azure_estate(
-                data, target_region, assessment_id, provider_factory, deadline, logger
+    attempt = _begin_attempt(repo, sk, item)
+    if attempt is None:
+        # Another delivery works on it, or did while this one read the file. If that one is
+        # killed, its own message comes back.
+        logger.warning("assessment_already_running")
+        return None
+    if attempt > MAX_ATTEMPTS:
+        logger.error("assessment_failed", reason="gave_up")
+        return settle(repo, sk, AssessmentStatus.FAILED, {"failed_reason": "gave_up"}, settings)
+    try:
+        if provider is None:
+            if kind == KIND_AZURE_ESTATE:
+                built = _azure_estate(
+                    data, target_region, assessment_id, provider_factory, deadline, logger
+                )
+            else:
+                built = _aws_account(data, move, move_refused, assessment_id, deadline, logger)
+            outcome = _finish_file(
+                kind, built, tenant, assessment_id, repo, s3, settings, deadline, logger
             )
         else:
-            built = _aws_account(data, move, move_refused, assessment_id, deadline, logger)
-        outcome = _finish_file(
-            kind, built, tenant, assessment_id, repo, s3, settings, deadline, logger
-        )
-        _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger, correlation_id)
-        return outcome
+            return _servers(
+                data, content_type, provider, current_monthly_cost, tenant, assessment_id, repo,
+                s3, settings, deadline, logger,
+            )  # fmt: skip
+    except Exception as error:
+        _end_attempt(repo, sk, attempt, refund=_prices_missing(error))
+        raise
+    _delete_upload(tenant, assessment_id, key, outcome, s3, settings, logger, correlation_id)
+    return outcome
 
+
+def _prices_missing(error: Exception) -> bool:
+    return isinstance(error, ServiceUnavailableError) and error.reason == PRICES_MISSING
+
+
+def _begin_attempt(repo: TenantRepository, sk: str, item: dict[str, Any]) -> int | None:
+    """Store that an attempt begins and return its number. None if another one may be running.
+    Above MAX_ATTEMPTS nothing is stored and the caller must not begin."""
+    used = int(item.get(ATTEMPTS_ATTRIBUTE, 0))
+    started = item.get(ATTEMPT_STARTED_ATTRIBUTE)
+    now = int(datetime.now(UTC).timestamp())
+    if started and now - int(started) < ATTEMPT_SECONDS:
+        return None
+    if used >= MAX_ATTEMPTS:
+        return used + 1
+    won = repo.transition_status(
+        sk,
+        expected=AssessmentStatus.QUEUED.value,
+        new=AssessmentStatus.QUEUED.value,
+        attributes={ATTEMPTS_ATTRIBUTE: used + 1, ATTEMPT_STARTED_ATTRIBUTE: now},
+        unchanged={
+            ATTEMPTS_ATTRIBUTE: item.get(ATTEMPTS_ATTRIBUTE),
+            ATTEMPT_STARTED_ATTRIBUTE: started,
+        },
+    )
+    return used + 1 if won else None
+
+
+def _end_attempt(repo: TenantRepository, sk: str, attempt: int, *, refund: bool) -> None:
+    """An attempt that raised has ended, so the next one need not wait. Missing prices are not the
+    fault of the file, so that attempt does not count."""
+    repo.transition_status(
+        sk,
+        expected=AssessmentStatus.QUEUED.value,
+        new=AssessmentStatus.QUEUED.value,
+        attributes={
+            ATTEMPTS_ATTRIBUTE: attempt - 1 if refund else attempt,
+            ATTEMPT_STARTED_ATTRIBUTE: 0,
+        },
+        unchanged={ATTEMPTS_ATTRIBUTE: attempt},
+    )
+
+
+def _servers(
+    data: bytes,
+    content_type: str,
+    provider: PricingProvider,
+    current_monthly_cost: Decimal,
+    tenant: TenantContext,
+    assessment_id: str,
+    repo: TenantRepository,
+    s3: Any,
+    settings: Settings,
+    deadline: Deadline,
+    logger: Any,
+) -> Outcome:
+    """Parse and price a server list, store the result and end the assessment."""
+    sk = assessment_sk(assessment_id)
     parse = inventory.parse_csv if content_type == CSV_TYPE else inventory.parse_rvtools_xlsx
     # The parse checks the budget itself every few hundred rows and raises when it is gone, so it
     # stops partway instead of finishing a file it no longer has time to store.
