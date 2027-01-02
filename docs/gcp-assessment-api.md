@@ -82,6 +82,7 @@ a month. `today` is last month's cost in `currency`. All words are codes, except
       "aws_on_demand": "164.62",
       "aws_savings_plan": "121.62",
       "without_aws_price": 0,
+      "made_smaller": 0,
       "items": [
         {
           "kind": "servers", "id": "p1/asia-south1-a/web-1", "region": "asia-south1",
@@ -155,6 +156,8 @@ In Google Cloud a project has a name and resources, and a billing account has th
 - **New:** `commitments` are the resource-based ones that still run or will begin, the first to end first. The customer pays them until `ends_at`, also after a move, and the saving does not take that off:
   **show them beside the saving**. `months` and `ends_at` can be null. `state` is `active`, `not_yet_active` or `creating`. `category` is `machine`, `licence` or `unknown`. `spend_based_commitments` is true when the bill has fees of the other form, whose end date
   nobody can read from the file.
+- **New:** `made_smaller` is the number of items with the note `made_smaller`: servers that get a smaller size than today because of their use. **Show it beside the saving**, with the rule, and beside a
+  saving also that the bill does not show sizes.
 - **New:** `counted` is what only the bill names, by service, with the number of resources: at most 50 rows, largest first, and then `Other`.
 - `kind`, `reasons`, `notes`, `no_saving` and `not_priced` hold the values of the enums in `core/gcp_move.py`. The kinds of items are `servers`, `disks`, `sql_instances`, `alloydb_clusters`, `spanner_instances`,
   `buckets`, `node_groups`. `confidence` is `normal` or `low`.

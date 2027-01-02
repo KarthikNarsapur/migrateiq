@@ -23,6 +23,7 @@ from test_gcp_estate_assessment import bill, completed, estate, fresh
 from test_gcp_inventory import encode, valid, without_cost
 from test_gcp_move import (
     CORE,
+    IDLE,
     PRICES,
     account,
     fee,
@@ -73,6 +74,14 @@ def files() -> dict[str, dict[str, Any]]:
         ),
         "nothing_to_move": estate([account()], **NOTHING),
         "notes": estate(
+            [
+                account(
+                    paid("servers", "web", CORE, "300"),
+                    paid("disks", "data", "SSD backed PD Capacity in Mumbai", "30"),
+                    paid("buckets", "images", "Nearline Storage Mumbai", "20", "Cloud Storage"),
+                )
+            ],
+            servers=[vm(cpu=IDLE, memory=IDLE)],
             disks=[volume(type="pd-ssd", size_gib=10)],
             sql_instances=[sql(iops=9000)],
             buckets=[store(sizes=stored(NEARLINE=1000))],

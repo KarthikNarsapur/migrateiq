@@ -163,6 +163,7 @@ function parseMove(value: unknown): GcpMove {
     awsOnDemand: cost(move.aws_on_demand),
     awsSavingsPlan: cost(move.aws_savings_plan),
     withoutAwsPrice: count(move.without_aws_price),
+    madeSmaller: count(move.made_smaller),
     items,
     itemsCount: countOf(move.items_count, items),
     notCompared: list(move.not_compared, MAX_REASON_ROWS, (one) => ({

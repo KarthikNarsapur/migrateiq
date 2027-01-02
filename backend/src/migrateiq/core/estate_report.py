@@ -61,6 +61,16 @@ HOURS = (
     "Today's cost is for a calendar month of 28 to 31 days. AWS prices are for a month of 730"
     " hours, which is a little more than 30 days."
 )
+# What a bill cannot show, beside a saving.
+SIZE_TODAY = (
+    "The bill does not show every size, so we compare last month's cost with what you have today."
+    " If you made something smaller or emptied it since then, the saving looks too high."
+)
+MADE_SMALLER = (
+    " a smaller size on AWS than today, which lowers the AWS price. The size is for the use that a"
+    " server stayed below for 95 percent of the last 14 days, plus 25 percent. Short peaks are not"
+    " in it, so test the size before you move."
+)
 NO_COST = "The file has no cost, so there is no cost of today to show."
 NO_PLAN_TOTAL = (
     "At least one server has no Savings Plan price in our list, so there is no total with Savings"
@@ -256,6 +266,17 @@ def _no_saving(compared: Mapping[str, Any], words: EstateWords) -> str:
     if code is None:
         return ""
     return f"We state no saving. {words.codes.NO_SAVING.get(code, words.codes.OTHER_NO_SAVING)}"
+
+
+def _size_notes(move: Mapping[str, Any], words: EstateWords) -> list[str]:
+    """What makes a saving look better than it can be."""
+    notes = []
+    count = move.get("made_smaller")  # a result stored before this field existed has none
+    if count:
+        notes.append(f"{count:,} {'server gets' if count == 1 else 'servers get'}{MADE_SMALLER}")
+    if move["comparison"]["no_saving"] is None and _list_prices(move, words) is None:
+        notes.append(SIZE_TODAY)
+    return notes
 
 
 def _commitment_notes(move: Mapping[str, Any], words: EstateWords) -> list[str]:
@@ -603,6 +624,8 @@ def _csv_comparison(estate: Mapping[str, Any], words: EstateWords) -> Iterator[_
         )
     else:
         yield _Row(section, "Compared items", count=0, notes=_no_saving(compared, words))
+    for note in _size_notes(move, words):
+        yield _Row(section, "Sizes", notes=note)
     for note in _commitment_notes(move, words):
         yield _Row(section, "Commitments", notes=note)
     for one in move.get("commitments", ()):
@@ -850,6 +873,7 @@ def _comparison(pages: _Pages, estate: Mapping[str, Any], words: EstateWords) ->
         rows.append((unsure, _unsure(compared)))
         _pairs(pages, rows)
         pages.advance(4)
+    _bullets(pages, _size_notes(move, words))
     _commitments(pages, move, words)
     if move["totals"]:
         table = [

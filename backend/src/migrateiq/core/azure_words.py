@@ -106,8 +106,19 @@ NOTE = {
     "short_history": (
         "There is less than one week of figures about its use, so the AWS size is unsure."
     ),
+    "made_smaller": (
+        "It gets a smaller size on AWS than it has today, because it used less in the last 14 days."
+    ),
     "sized_on_allocated": (
         "Its CPU or memory use is not in the file, so we sized it on what it has today."
+    ),
+    "full_core_vcpus": (
+        "Each of its vCPUs is a full core. Two vCPUs on AWS are mostly one core, so we counted each"
+        " one twice."
+    ),
+    "kubernetes_node": (
+        "It is a node of Azure Kubernetes Service. It keeps its size, because containers can"
+        " reserve more than they use. The fee for the cluster is not compared."
     ),
     "no_disk_in_file": (
         "The file has no disk of this server, so its system disk is in no AWS price here."

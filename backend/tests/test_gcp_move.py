@@ -134,6 +134,8 @@ WITH_BURSTABLE = parse_snapshot(seal(sizes_document()), now=NOW)
 
 # -- Inventory --------------------------------------------------------------------------------
 
+IDLE = usage(average=1, p95=5, maximum=9)
+
 
 def vm(name: str = "web", **changes: Any) -> dict[str, Any]:
     """Linux, 4 vCPU and 16 GiB, always on, and busy enough to keep its size: 146.00 on AWS."""
@@ -424,7 +426,7 @@ def test_the_largest_discount_of_what_is_not_a_server(
 def test_extended_memory_uses_less_of_a_fee() -> None:
     # The same commitment price as for other memory, on a list price more than twice as high.
     extended = "N2 Custom Extended Instance Ram running in Mumbai"
-    plan = move(covered("web", item=extended), fee("80"), servers=[vm()])
+    plan = move(covered("web", item=extended), fee("80"), servers=[vm(custom=True)])
     assert only(plan).today == D("19.80") and not only(plan).reasons
 
 
@@ -774,6 +776,116 @@ def test_the_price_items_of_other_kinds(where: str, item: str, service: str, cou
     assert rest(plan) == ({} if counts else {service: D("30.00")})
 
 
+# -- What was billed is not what it is today --------------------------------------------------
+
+E2 = {"machine_type": "e2-standard-4"}
+
+
+@pytest.mark.parametrize(
+    ("where", "changes", "item", "differs"),
+    [
+        ("servers", E2, CORE, True),
+        ("servers", E2, E2_CORE, False),
+        ("servers", E2, "Spot Preemptible N2D AMD Instance Ram in Mumbai", True),
+        ("servers", {}, "N2 Custom Instance Core running in Mumbai", True),
+        ("servers", {"machine_type": "n2-custom-4-16384", "custom": True}, CORE, True),
+        (
+            "servers",
+            {"machine_type": "n2-custom-4-16384-ext", "custom": True},
+            "N2 Custom Extended Instance Ram running in Mumbai",
+            False,
+        ),
+        # N1, in its older names.
+        (
+            "servers",
+            {"machine_type": "custom-4-16384", "custom": True},
+            "Custom Instance Core",
+            False,
+        ),
+        ("servers", {"machine_type": "n1-standard-4"}, "N1 Predefined Instance Core", False),
+        ("servers", {"machine_type": "n1-standard-4"}, "Custom Instance Core", True),
+        ("servers", {"machine_type": "c2-standard-4"}, "Compute optimized Core", False),
+        ("servers", {"machine_type": "m1-megamem-96"}, "Memory-optimized Instance Core", False),
+        ("servers", {"machine_type": "m2-ultramem-208"}, "Memory-optimized Instance Core", False),
+        ("servers", {"machine_type": "m4-ultramem-224"}, "M4Ultramem224 Instance Core", False),
+        ("servers", {"machine_type": "h4d-highmem-2"}, "H4D-Megamem-192 Instance Core", False),
+        ("servers", {}, "Micro Instance with burstable CPU", True),
+        ("servers", {}, "A new name for a Core", False),  # it says nothing
+        ("disks", {}, BALANCED, False),
+        ("disks", {}, "SSD backed PD Capacity in Mumbai", True),
+        ("disks", {"type": "pd-standard"}, "Storage PD Capacity in Mumbai", False),
+        (
+            "disks",
+            {"type": "hyperdisk-balanced", "iops": 3000, "throughput_mibps": 140},
+            "Hyperdisk Balanced Throughput in Mumbai",
+            False,
+        ),
+        (
+            "disks",
+            {"type": "hyperdisk-balanced", "iops": 3000, "throughput_mibps": 140},
+            "Hyperdisk Extreme IOPS in Mumbai",
+            True,
+        ),
+        ("sql_instances", {}, SQL_CPU, False),
+        ("sql_instances", {}, f"{PG} Regional - RAM in Mumbai", True),
+        ("sql_instances", {"standby": True}, f"{PG} Regional - RAM in Mumbai", False),
+        ("sql_instances", {}, f"{PG} Zonal - Enterprise Plus N vCPU in Mumbai", True),
+        ("sql_instances", {"edition": "enterprise_plus"}, f"{PG} Zonal - vCPU in Mumbai", True),
+        (
+            "sql_instances",
+            {"edition": "enterprise_plus"},
+            f"{PG} Zonal - Standard storage in Mumbai",
+            False,
+        ),
+        ("sql_instances", {}, f"{PG} Zonal - Small instance in Mumbai", True),
+        # Only the older names have the size.
+        ("sql_instances", {"vcpus": 2}, f"{PG} Zonal - 8 vCPU + 30GB RAM in Mumbai", True),
+        ("sql_instances", {"vcpus": 2}, f"{PG} Zonal - 2 vCPU + 7.5GB RAM in Mumbai", False),
+        ("buckets", {}, STANDARD, False),
+        ("buckets", {}, "Nearline Storage Mumbai", True),
+        ("buckets", {}, "Autoclass Archive Storage Mumbai", True),
+        ("buckets", {"sizes": None}, "Archive Storage Mumbai", False),  # it has another reason
+    ],
+)
+def test_a_bill_for_something_else_than_today_is_not_compared(
+    where: str, changes: dict[str, Any], item: str, differs: bool
+) -> None:
+    kinds: dict[str, Any] = {"servers": vm, "disks": volume, "sql_instances": sql, "buckets": store}
+    services = {"sql_instances": "Cloud SQL", "buckets": "Cloud Storage"}
+    entry = kinds[where](**changes)
+    line = paid(where, entry["name"], item, "3", services.get(where, "Compute Engine"))
+    found = only(move(line, **{where: [entry]}))
+    assert (Reason.CHANGED in found.reasons) is differs, found
+    assert found.today == D("3.00")
+
+
+def test_a_short_time_with_another_size_does_not_matter() -> None:
+    def reasons(other: str, credits: dict[str, str] | None = None) -> tuple[Any, ...]:
+        rows = (
+            paid("servers", "web", CORE, other, credits=credits),
+            paid("servers", "web", E2_CORE, "95"),
+        )
+        return by_name(move(*rows, servers=[vm(**E2)]))["web"].reasons
+
+    assert reasons("5") == ()
+    assert reasons("5.1") == (Reason.CHANGED,)
+    # A credit can hide the cost, and not the use.
+    assert reasons("315", {"SUSTAINED_USAGE_DISCOUNT": "-315"}) == (Reason.CHANGED,)
+
+
+def test_a_bucket_that_was_emptied_is_not_compared() -> None:
+    """S3 and Cloud Storage cost about the same, so half the price means less data than billed."""
+
+    def reasons(cost: str) -> tuple[Any, ...]:
+        line = paid("buckets", "images", STANDARD, cost, "Cloud Storage")
+        return only(move(line, buckets=[store(standard=2500)])).reasons
+
+    price = one_bucket(sizes=stored(STANDARD=2500)).aws_on_demand
+    assert price is not None
+    assert reasons(str(price * 2)) == ()
+    assert reasons(str(price * 2 + D("0.1"))) == (Reason.CHANGED,)
+
+
 # -- The two sides ----------------------------------------------------------------------------
 
 
@@ -898,13 +1010,53 @@ def test_a_server_is_sized_on_its_use() -> None:
     assert (item.target, item.aws_on_demand) == ("m7i.xlarge", D("146.00"))
     assert item.aws_savings_plan == D("102.20")
     assert (item.confidence, item.notes, item.reasons) == (Confidence.NORMAL, (), ())
-    idle = usage(average=1, p95=5, maximum=9)
-    assert one_server(cpu=idle, memory=idle).target == "m7i.large"
-    unknown = one_server(memory=None, cpu=None)
-    assert unknown.target == "m7i.xlarge" and Note.ALLOCATED in unknown.notes
+    small = one_server(cpu=IDLE, memory=IDLE)
+    assert small.target == "m7i.large" and small.aws_on_demand == D("73.00")
+    assert small.notes == (Note.SMALLER,) and small.confidence is Confidence.NORMAL
     assert one_server(architecture="arm64").target == "m7g.xlarge"
     custom = one_server(machine_type="n2-custom-4-9216", custom=True, memory_gib=9.0)
     assert custom.target == "m7i.xlarge"
+
+
+@pytest.mark.parametrize(
+    "missing", [{"cpu": None}, {"memory": None}, {"cpu": None, "memory": None}]
+)
+def test_without_one_of_the_two_figures_a_server_keeps_its_size(missing: dict[str, Any]) -> None:
+    item = one_server(**{"cpu": IDLE, "memory": IDLE} | missing)
+    assert item.target == "m7i.xlarge" and item.confidence is Confidence.LOW
+    assert item.notes == (Note.ALLOCATED,)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kubernetes": True},
+        # The file can lack the label, and these names are those of Google alone.
+        {"name": "gke-shop-pool-1a2b3c4d-x9zz", "id": f"p1/{ZONE}/gke-shop-pool-1a2b3c4d-x9zz"},
+        {"name": "gk3-shop-pool-1a2b3c4d-x9zz", "id": f"p1/{ZONE}/gk3-shop-pool-1a2b3c4d-x9zz"},
+    ],
+)
+@pytest.mark.parametrize("figures", [IDLE, None])
+def test_a_node_of_kubernetes_keeps_its_size(changes: dict[str, Any], figures: Any) -> None:
+    """Containers are placed by what they reserve, not by what they use."""
+    server = vm(**changes, cpu=figures, memory=figures)
+    row = paid("servers", server["name"], CORE, "500")
+    disks = [volume("root", attached_to=[server["id"]])]
+    item = move(row, servers=[server], disks=disks).items[0]
+    assert item.target == "m7i.xlarge" and item.notes == (Note.KUBERNETES,)
+    assert item.confidence is Confidence.NORMAL
+
+
+@pytest.mark.parametrize("series", ["t2d-standard-2", "h3-standard-2", "h4d-highmem-2"])
+def test_a_vcpu_that_is_a_full_core_counts_twice(series: str) -> None:
+    changes = {"machine_type": series, "vcpus": 2, "memory_gib": 8}
+    item = one_server(**changes)
+    assert item.target == "m7i.xlarge" and item.notes == (Note.FULL_CORES,)
+    idle = one_server(**changes, cpu=IDLE, memory=IDLE)
+    assert idle.target == "m7i.large" and idle.notes == (Note.SMALLER, Note.FULL_CORES)
+    # A vCPU of Graviton is a full core too.
+    arm = one_server(**changes | {"machine_type": "c4a-standard-2", "architecture": "arm64"})
+    assert arm.target == "m7g.large" and arm.notes == ()
 
 
 @pytest.mark.parametrize(

@@ -15,6 +15,7 @@ import { regionText } from "../regions";
 import { day, FilteredTable, Sentences, StackTable, Tile, TileNote, usd, Warning } from "./AwsParts";
 import { CostTable, MONTH, TIME } from "./AwsResultsView";
 import { OTHER_NOT_INCLUDED, OTHER_REASON, OTHER_WARNING, say, sayAll } from "./awsWords";
+import { sizeNotes } from "./estateWords";
 import { grouped, isAboveZero } from "./format";
 import { Notice } from "./Notice";
 import { ResultsHead } from "./ResultsHead";
@@ -268,6 +269,9 @@ function Comparison({ move, words }: { readonly move: AzureMove; readonly words:
           </Panel>
         </>
       )}
+      {sizeNotes(move.madeSmaller, savingOnDemand !== null && !isEstimate).map((note) => (
+        <p key={note}>{note}</p>
+      ))}
     </>
   );
 }

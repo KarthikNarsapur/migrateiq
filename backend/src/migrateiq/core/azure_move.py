@@ -11,6 +11,7 @@ the sum of its items.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -171,7 +172,10 @@ class Note(StrEnum):
     STATE_UNKNOWN = "state_unknown"
     PART_TIME = "ran_part_of_the_time"
     SHORT_HISTORY = "short_history"
+    SMALLER = "made_smaller"  # than it is today, because it uses less
     ALLOCATED = "sized_on_allocated"
+    FULL_CORES = "full_core_vcpus"  # counted twice: two vCPUs of AWS are one core
+    KUBERNETES = "kubernetes_node"
     NO_DISK = "no_disk_in_file"  # what its root disk costs is in no figure
     SPOT = "spot_at_on_demand_price"
     NEW_LICENCE_COST = "new_licence_cost"  # the customer owns a licence, and AWS charges for one
@@ -272,6 +276,23 @@ def _pays_for_sql(server: AzureServer) -> bool:
     return (server.image or "").casefold().startswith("microsoftsqlserver/")
 
 
+# A vCPU is a full core here, and on AWS mostly half of one: AMD sizes of the F family from v6 on,
+# and those for high-performance computing. From the pages of these sizes, see docs/azure-move.md.
+_FULL_CORE_SIZE = re.compile(
+    r"Standard_(?:F\d[\w-]*a\w*_v(?:[6-9]|\d\d)|H[BCX][\w-]*)", re.IGNORECASE
+)
+_NODE_NAME = re.compile(r"aks(?:-|win)", re.IGNORECASE)
+_NODE_IMAGE: Final = "microsoft-aks/"
+
+
+def _is_node(machine: AzureServer | ScaleSet) -> bool:
+    """Of Azure Kubernetes Service, as far as the file shows it."""
+    image = machine.image if isinstance(machine, AzureServer) else None
+    return _NODE_NAME.match(machine.name) is not None or (image or "").casefold().startswith(
+        _NODE_IMAGE
+    )
+
+
 def _machine(machine: AzureServer | ScaleSet) -> tuple[_Raw, Server | None]:
     """The item, and what to size. None when it has a reason."""
     server = machine if isinstance(machine, AzureServer) else None
@@ -300,6 +321,10 @@ def _machine(machine: AzureServer | ScaleSet) -> tuple[_Raw, Server | None]:
         reason = Reason.WINDOWS_ON_ARM
     if machine.spot:
         raw.notes.add(Note.SPOT)
+    if _is_node(machine):
+        raw.notes.add(Note.KUBERNETES)
+    if machine.architecture != "arm64" and _FULL_CORE_SIZE.fullmatch(machine.size):
+        raw.notes.add(Note.FULL_CORES)
     if machine.os == "windows" and (machine.licence or "").casefold().startswith("windows"):
         raw.notes.add(Note.NEW_LICENCE_COST)
     if machine.os == "unknown":

@@ -22,12 +22,19 @@ paths are under `https://docs.cloud.google.com/`.
 
 ## Servers to EC2
 
-- Sized by `core/sizing.py` on real use. Without a memory figure a server keeps its memory. Custom machines are sized like all others. Arm stays on Graviton.
+- Sized by `core/sizing.py` on real use: the 95th percentile of 14 days, at least 10 percent, plus 25 percent. A server that gets less vCPU or memory than today has the note `made_smaller`. How many there are, with the
+  rule, is beside the saving on the page and in both reports.
+- Without a CPU figure or without a memory figure a server keeps its whole size (`sized_on_allocated`): one figure alone is not enough to make it smaller. Google has no memory figure without its Ops Agent.
+- **Nodes of Kubernetes keep their size**, whatever they use, because containers are placed by what they reserve. A node has Google's label, or a name that begins with `gke-` or `gk3-`. The file does not show other programs that do
+  the same, such as Dataproc or a Kubernetes that the customer runs: their servers are sized on use, with the note.
+- **Full cores.** In T2D, H3 and H4D a vCPU is a full core (`compute/docs/cpu-platforms`, read on 2027-01-02). In most x86 types of AWS it is half of one, so each counts twice (`full_core_vcpus`). C4A, N4A and T2A have full
+  cores too, but are Arm, and so does Graviton. The newest AMD types of AWS also have full cores and count like the others, so the AWS price can be too high, never too low.
+- Custom machines are sized like all others. Arm stays on Graviton.
 - Not priced: stopped or suspended, on sole-tenant nodes, with a GPU or TPU, of unknown size, Windows on Arm. The disks of a stopped server count.
 - **Shared core.** What such a server may use all the time (`compute/docs/general-purpose-machines`): `f1-micro` 0.2 vCPU, `e2-micro` 0.25, `e2-small` and `g1-small` 0.5,
   `e2-medium` 1. It gets the cheapest type that gives this all the time (for a burstable type: its published baseline) and has at least the same memory. The CPU
   figure is not used, because what it is a share of is not documented. Note and low confidence.
-- Spot: at the on-demand price, with a note. Kubernetes nodes and servers of a managed group: like others, with a note. Local SSD: note, low confidence, not priced.
+- Spot: at the on-demand price, with a note. Servers of a managed group: like others, with a note. Local SSD: note, low confidence, not priced.
 - Windows is priced with its licence. Without a paid Windows licence on Google (`-byol`, or none on the disks) the note says that this cost is new. Red Hat, SUSE and SQL Server licences that
   Google bills are not in the AWS price: note and low confidence. Express and licences that the customer brings: no note.
 - Low confidence too: ran less than 95 percent of the window, figures for less than 168 hours, sized on what is allocated, unknown system, no disk in the file.
@@ -83,6 +90,10 @@ checks it for random estates. The rest is in three visible parts: items that are
   (`cloud.google.com/skus/sku-groups`). For a server: vCPU, memory, and the Windows licence when AWS's price has it. For a disk: capacity, IOPS, throughput. For a database: vCPU,
   memory, storage, SQL Server licence. For a bucket: storage. Backups, network, requests, GPUs, Local SSD, provisioned speed of databases, extended support, other licences, and every name that we do not
   know go to the rest. So an unknown name can make Google look cheaper, never dearer.
+- **Last month's cost and today's size must belong together** (`changed_since_the_bill`). The file has no quantity for a cost, so the names of the price items show what was billed: the series of a server and whether it is custom, the type of
+  a disk, for Cloud SQL the copies, Enterprise Plus, shared core and in the older names the vCPU, and the class of a bucket. If more than 5 percent of the billed use, before credits, is for something else than the item is now, it is not compared.
+  A bucket whose AWS price is below half its cost is not compared either, because both clouds charge about the same for a GB: it held more last month.
+- **What the names do not show**, such as another size of the same series, is said in one sentence beside the saving (`SIZE_TODAY` in `core/estate_report.py`). Disks can only grow, which makes the AWS price higher and not lower.
 - **One-time credits** (`PROMOTION`) are not taken off, and are a line of their own. **Tax**, corrections of earlier months, adjustments and rounding are too.
 - **USD** only from Google's own rate in the file. Without it there is no saving. The same holds when only a billing account with commitment fees that are not assigned has no USD: their share of the cost is then not known.
 - **The first five days of a month.** Google adds the sustained use discount at the end of the billing cycle. If the file was made then (`month_not_final`) and the bill has no such credit, servers of the series that get it are not
@@ -145,6 +156,7 @@ saving. This is where the estimate at Google's list prices comes in (stage 4), a
 - On AWS, whose documentation could not be reached: 16 servers for one io2 volume, which versions of MySQL (up to 8.0) and PostgreSQL (up to 13) cost extended support, and the limits of IOPS that
   `azure-move.md` lists.
 - The 128 KB minimum of S3. The file has no number of objects, so it is not in the price. The speed that gp3 storage of RDS includes.
+- Whether an item changed its size inside one series. That would need the quantity of each cost (`usage.amount_in_pricing_units` of the billing export) in the file.
 - Not priced at all: `not_priced` in the result, with both sides at the same time and the transfer out of Google.
 
 ## Limits

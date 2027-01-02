@@ -12,7 +12,7 @@ core/azure_move.py is the example.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
@@ -241,8 +241,24 @@ def ran_part_time(
     return hours < ALWAYS_ON_SHARE * WINDOW_HOURS
 
 
-def _price_server(raw: RawItem, sizing: ServerSizing, prices: ServicePrices) -> None:
-    if sizing.sized_on_allocated_capacity:
+def _to_size(raw: RawItem, server: Server) -> Server:
+    """What `size_servers` gets. The notes of `raw` say what is special about the server."""
+    if "full_core_vcpus" in raw.notes:
+        server = replace(server, vcpu=server.vcpu * 2)
+    # Kubernetes fills a node by what containers reserve, so a low use does not show that a smaller
+    # one is enough. And one figure alone is not enough to make a server smaller.
+    if "kubernetes_node" in raw.notes or None in (
+        server.cpu_utilisation_pct,
+        server.memory_utilisation_pct,
+    ):
+        server = replace(server, cpu_utilisation_pct=None, memory_utilisation_pct=None)
+    return server
+
+
+def _price_server(
+    raw: RawItem, server: Server, sizing: ServerSizing, prices: ServicePrices
+) -> None:
+    if sizing.sized_on_allocated_capacity and "kubernetes_node" not in raw.notes:
         raw.notes.add("sized_on_allocated")
     if "os_licence_not_priced" in sizing.notes:
         raw.notes.add("os_licence_not_priced")
@@ -254,6 +270,10 @@ def _price_server(raw: RawItem, sizing: ServerSizing, prices: ServicePrices) -> 
         no_fit = sizing.status is SizingStatus.NO_FIT
         raw.reasons.add("too_large" if no_fit else "not_priced")
         return
+    if (sizing.instance_vcpu or 0) < server.vcpu or (
+        sizing.instance_memory_gb or Decimal(0)
+    ) < Decimal(str(server.memory_gb)):
+        raw.notes.add("made_smaller")
     monthly = sizing.compute_on_demand_monthly
     server_price(raw, sizing.instance_type, monthly, sizing.os_family, prices)
 
@@ -285,9 +305,10 @@ def price_servers(
     """The size and both prices, or a reason. A server on Arm stays on Graviton."""
     for wanted, provider, graviton in ((x86, sizes, False), (arm, ArmOnly(sizes), True)):
         options = SizingOptions(prefer_graviton=graviton)
-        report = size_servers([server for _, server in wanted], provider, options)
-        for (raw, _), sizing in zip(wanted, report.results, strict=True):
-            _price_server(raw, sizing, prices)
+        servers = [_to_size(raw, server) for raw, server in wanted]
+        report = size_servers(servers, provider, options)
+        for (raw, _), server, sizing in zip(wanted, servers, report.results, strict=True):
+            _price_server(raw, server, sizing, prices)
 
 
 def rds_speed(engine: str, storage_gib: Decimal) -> tuple[int, int]:

@@ -54,6 +54,7 @@ a month. `today` is last month's cost in `currency`.
       "aws_on_demand": "82.00",
       "aws_savings_plan": "64.00",
       "without_aws_price": 0,
+      "made_smaller": 0,
       "items": [
         {
           "kind": "servers", "id": "s1/web/web-1", "region": "centralindia",
@@ -86,6 +87,8 @@ a month. `today` is last month's cost in `currency`.
   A refund never makes it higher.
 - `items` is sorted by `today_usd`, highest first, then `today`, then `id` and `kind`. Items without a cost come last. The answer has at most 500, the CSV at most
   5,000. `items_count` is the full number. `resources` holds at most 20, `resources_count` the full number.
+- `made_smaller` is the number of items with the note `made_smaller`: servers that get a smaller size than today because of their use. Show it beside the
+  saving, with the rule. A result stored before this field existed has none.
 - Items with several reasons count once for each in `not_compared`. Sorted by `items`, highest first.
 - `cost_not_only_disk`, `faster_than_priced`, `unpriced_replicas`, `extended_support` and `today_can_have_bursting` were added later. A stored result is
   never calculated again: one made before that has none of these codes, and can still state a saving that has paid extras of Azure in it.

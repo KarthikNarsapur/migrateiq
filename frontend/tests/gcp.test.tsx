@@ -9,6 +9,7 @@ import { parseHistory, parseState, UnexpectedResponseError } from "../src/api/as
 import { parseGcpEstate } from "../src/api/gcpEstate";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import * as azureWords from "../src/components/azureWords";
+import { MADE_SMALLER, SIZE_TODAY } from "../src/components/estateWords";
 import { GcpResultsView } from "../src/components/GcpResultsView";
 import * as words from "../src/components/gcpWords";
 import { checkFile, MAX_ESTATE_JSON_BYTES, SCRIPT_FILE_TYPES } from "../src/upload/guard";
@@ -388,6 +389,18 @@ describe("the results", () => {
     ]);
     const spanner = item({ kind: "spanner_instances", target: null, aws_on_demand: null, aws_savings_plan: null, reasons: ["application_change"] });
     expect(rows(results({ move: move({ items: [spanner], items_count: 1 }) }), ITEMS)[0]?.[2]).toBe("No match");
+  });
+
+  it("say beside the saving how many servers were made smaller, and what the bill does not show", () => {
+    const said = (made_smaller?: number, comparison: object = COMPARISON): string =>
+      section(results({ move: move({ made_smaller, comparison }) }), "comparison-heading");
+    expect(said(1)).toContain(`1 server gets${MADE_SMALLER}`);
+    expect(said(1200)).toContain(`1,200 servers get${MADE_SMALLER}`);
+    expect(said(0)).not.toContain(MADE_SMALLER);
+    expect(said(0)).toContain(SIZE_TODAY);
+    const none = { ...COMPARISON, saving_on_demand: null, saving_savings_plan: null, no_saving: "share_too_small" };
+    expect(said(1, none)).toContain(MADE_SMALLER);
+    expect(said(1, none)).not.toContain(SIZE_TODAY);
   });
 
   it("say it when a discount is still missing, and what the AWS disk and storage class lack", () => {

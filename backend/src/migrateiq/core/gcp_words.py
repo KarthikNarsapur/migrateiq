@@ -66,6 +66,10 @@ REASON = {
     "created_after_the_month_began": (
         "It was created after the month of the bill began, so the bill has no full month of it."
     ),
+    "changed_since_the_bill": (
+        "Last month's bill is for another type, or for much more than it is today, so the two"
+        " cannot be compared."
+    ),
     "discount_not_final": (
         "The file was made in the first five days of a month. Google can still add its sustained"
         " use discount for the month before."
@@ -106,8 +110,15 @@ NOTE = {
     "short_history": (
         "There is less than one week of figures about its use, so the AWS size is unsure."
     ),
+    "made_smaller": (
+        "It gets a smaller size on AWS than it has today, because it used less in the last 14 days."
+    ),
     "sized_on_allocated": (
         "Its CPU or memory use is not in the file, so we sized it on what it has today."
+    ),
+    "full_core_vcpus": (
+        "Each of its vCPUs is a full core. Two vCPUs on AWS are mostly one core, so we counted each"
+        " one twice."
     ),
     "no_disk_in_file": (
         "The file has no disk of this server, so its boot disk is in no AWS price here."
@@ -119,7 +130,8 @@ NOTE = {
     "spot_at_on_demand_price": "It is a Spot server. An AWS price here is never a Spot price.",
     "local_ssd_not_priced": "It has Local SSD, which is not in the AWS price.",
     "kubernetes_node": (
-        "It is a node of Google Kubernetes Engine. The fee for the cluster is not compared."
+        "It is a node of Google Kubernetes Engine. It keeps its size, because containers can"
+        " reserve more than they use. The fee for the cluster is not compared."
     ),
     "managed_group": (
         "It belongs to a managed instance group, which can add and remove servers. The match is an"

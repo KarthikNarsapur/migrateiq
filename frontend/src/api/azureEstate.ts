@@ -93,6 +93,8 @@ export interface AzureMove {
   readonly awsOnDemand: Money;
   readonly awsSavingsPlan: Money;
   readonly withoutAwsPrice: number;
+  /** Servers with a smaller size than today. Null for a result that was stored before this field existed. */
+  readonly madeSmaller: number | null;
   /** At most 500, the most expensive first; itemsCount is the full number. */
   readonly items: readonly AzureItem[];
   readonly itemsCount: number;
@@ -205,6 +207,7 @@ function parseMove(value: unknown): AzureMove {
     awsOnDemand: cost(move.aws_on_demand),
     awsSavingsPlan: cost(move.aws_savings_plan),
     withoutAwsPrice: count(move.without_aws_price),
+    madeSmaller: orNull(move.made_smaller ?? null, count),
     items,
     itemsCount: countOf(move.items_count, items),
     notCompared: list(move.not_compared, MAX_REASON_ROWS, (one) => ({

@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, localcontext
 from enum import StrEnum
@@ -125,6 +125,7 @@ class Reason(StrEnum):
     BILL_INCOMPLETE = "bill_incomplete"  # the bill does not have the whole month
     TWO_BILLS = "two_bills"  # it changed its billing account in the month
     COMMITMENT_FEE_MISSING = "commitment_fee_missing"  # it looks cheaper than it is
+    CHANGED = "changed_since_the_bill"  # the bill is for another type or size than it has now
     DISCOUNT_NOT_FINAL = "discount_not_final"  # Google can still add its sustained use discount
     PRICE_FAR_BELOW_COST = "price_far_below_cost"  # more in the cost than the price is for
     ZONE_COPIES = "zone_copies"  # of a disk
@@ -140,7 +141,9 @@ class Note(StrEnum):
     STATE_UNKNOWN = "state_unknown"
     PART_TIME = "ran_part_of_the_time"
     SHORT_HISTORY = "short_history"
+    SMALLER = "made_smaller"  # than it is today, because it uses less
     ALLOCATED = "sized_on_allocated"
+    FULL_CORES = "full_core_vcpus"  # counted twice: two vCPUs of AWS are one core
     NO_DISK = "no_disk_in_file"  # what its root disk costs is in no figure
     SHARED_CORE = "shared_core"
     SPOT = "spot_at_on_demand_price"
@@ -249,6 +252,11 @@ class _Raw(RawItem):
     billing_account: str | None = None
     windows_fee: bool = False  # the AWS price has the licence that Google bills
     sustained_use: bool = False  # Google gives its sustained use discount for this server
+    # What the name of a price item can show, and the values that fit what the item is today.
+    now: Mapping[str, Set[str]] = field(default_factory=dict)
+    # The use that was billed, before credits, and the part of it for something else than `now`.
+    billed_use: Decimal = Decimal(0)
+    billed_for_other: Decimal = Decimal(0)
 
 
 def _raw(kind: Kind, one: GcpServer | GcpDisk | SqlInstance | NodeGroup) -> _Raw:
@@ -269,6 +277,13 @@ _SHARED_VCPU: Final = {
 }
 _SHARED_TYPE = re.compile(r"(f1-micro|g1-small)|e2-(?:custom-)?(micro|small|medium)(?:-.*)?")
 _SUSTAINED_USE_SERIES: Final = {"n1", "n2", "n2d", "c2", "m1", "m2", "f1", "g1", "custom"}
+# A vCPU is a full core here (`compute/docs/cpu-platforms`). On AWS it is mostly half of one. Arm is
+# not in the list, because a vCPU of Graviton is a full core too.
+_FULL_CORE_SERIES: Final = {"t2d", "h3", "h4d"}
+# Google alone names servers like this: the nodes of a cluster, also of Autopilot.
+_NODE_NAME = re.compile(r"gk[e3]-")
+# The custom machines of these have price items of their own.
+_CUSTOM_SERIES: Final = {"n1", "n2", "n2d", "n4", "e2"}
 _PAID_LINUX: Final = {"rhel-cloud", "rhel-sap-cloud", "suse-cloud", "suse-sap-cloud"}
 _SQL_SERVER: Final = {"windows-sql-cloud", "linux-sql-cloud"}
 
@@ -306,6 +321,21 @@ def _why_no_size(server: GcpServer) -> Reason | None:
     return None
 
 
+def _series(server: GcpServer) -> str:
+    series = server.machine_type.split("-")[0]
+    return "n1" if series == "custom" else series
+
+
+def _server_now(server: GcpServer) -> dict[str, Set[str]]:
+    series = _series(server)
+    now: dict[str, Set[str]] = {"series": {series, "m1"} if series == "m2" else {series}}
+    if not server.custom:
+        now["custom"] = {"no"}
+    elif series in _CUSTOM_SERIES and not server.shared_core:
+        now["custom"] = {"yes"}
+    return now
+
+
 def _server(server: GcpServer, inventory: GcpInventory, with_disk: set[str]) -> _Raw:
     raw = _raw(Kind.SERVER, server)
     reason = _why_no_size(server)
@@ -314,6 +344,7 @@ def _server(server: GcpServer, inventory: GcpInventory, with_disk: set[str]) -> 
     paid = _paid_licences(server)
     windows = server.os == "windows"
     raw.windows_fee = windows and "windows-cloud" in paid
+    raw.now = _server_now(server)
     raw.sustained_use = server.machine_type.split("-")[0] in _SUSTAINED_USE_SERIES
     used = [one.hours for one in (server.cpu, server.memory) if one]
     sql = [name for project in _SQL_SERVER for name in paid.get(project, ())]
@@ -326,7 +357,8 @@ def _server(server: GcpServer, inventory: GcpInventory, with_disk: set[str]) -> 
         Note.SHARED_CORE: server.shared_core,
         Note.SPOT: server.spot,
         Note.LOCAL_SSD: server.local_ssd_gib > 0,
-        Note.KUBERNETES: server.kubernetes,
+        Note.KUBERNETES: server.kubernetes or _NODE_NAME.match(server.name) is not None,
+        Note.FULL_CORES: _series(server) in _FULL_CORE_SERIES,
         Note.MANAGED_GROUP: server.managed_group is not None,
         Note.NEW_LICENCE_COST: windows and not raw.windows_fee,
         Note.DATABASE_LICENCE: any("express" not in name for name in sql),
@@ -485,6 +517,7 @@ def _speed(disk: GcpDisk) -> tuple[int | None, int | None] | None:
 
 def _disk(disk: GcpDisk, prices: ServicePrices) -> _Raw:
     raw = _raw(Kind.DISK, disk)
+    raw.now = {"type": {disk.type}}
     shared = len(disk.attached_to) > 1
     if not disk.attached_to:
         raw.notes.add(Note.UNATTACHED)
@@ -544,6 +577,13 @@ _OLD_VERSION = re.compile(r"MYSQL_(?:5_\d|8_0)(?:_.*)?|POSTGRES_(?:9_\d|1[0-3])"
 
 def _sql(one: SqlInstance, rds: Rds) -> _Raw:
     raw = _raw(Kind.SQL, one)
+    raw.now = {"shared": {"yes" if one.shared_core else "no"}}
+    if one.role != "read_pool":
+        raw.now["copies"] = {"regional" if one.standby else "zonal"}
+    if one.edition is not None:
+        raw.now["edition"] = {one.edition}
+    if one.vcpus is not None:
+        raw.now["vcpus"] = {str(one.vcpus)}
     raw.multi_az = one.standby
     server = one.engine == "sqlserver"
     engine = _ENGINES.get(one.version.rpartition("_")[2] if server else one.engine)
@@ -700,6 +740,12 @@ _S3_TYPES: Final[Mapping[str, str]] = {
 _WITH_MINIMUM_SIZE: Final = {"StandardIAStorage", "GlacierInstantRetrievalStorage"}
 
 
+def _bucket_class(text: str) -> str:
+    """Of the name of a class or of a price item. The older classes are like Standard."""
+    lower = text.casefold()
+    return next((one for one in ("nearline", "coldline", "archive") if one in lower), "standard")
+
+
 def _buckets(buckets: Sequence[Bucket], prices: ServicePrices) -> list[_Raw]:
     """The price tiers count all buckets together, and each bucket gets its share."""
     everything: dict[str | None, int] = defaultdict(int)
@@ -718,6 +764,7 @@ def _buckets(buckets: Sequence[Bucket], prices: ServicePrices) -> list[_Raw]:
         )
         found.append(raw)
         sizes = [one for one in bucket.sizes or () if one.size_bytes]
+        raw.now = {"class": {_bucket_class(one.storage_class) for one in sizes}}
         if any(_S3_TYPES.get(one.storage_class) in _WITH_MINIMUM_SIZE for one in sizes):
             raw.notes.add(Note.MINIMUM_OBJECT_SIZE)
         if any(one.storage_class == "ARCHIVE" for one in sizes):
@@ -802,6 +849,7 @@ class _Matches:
     def __init__(self, items: Iterable[PriceItem]) -> None:
         self._items = {one.id: one for one in items}
         self._known: dict[tuple[Kind, str], bool] = {}
+        self._shown: dict[tuple[Kind, str], dict[str, str]] = {}
 
     def __call__(self, raw: _Raw, price_item: str | None) -> bool:
         kind = Kind(raw.kind)
@@ -816,11 +864,103 @@ class _Matches:
             self._known[key] = self._look(kind, self._items[price_item])
         return self._known[key]
 
+    def is_other(self, raw: _Raw, price_item: str) -> bool:
+        """Whether its name is for something else than the item is today."""
+        key = Kind(raw.kind), price_item
+        if key not in self._shown:
+            self._shown[key] = _shown(key[0], self._items[price_item].name)
+        return any(
+            name in raw.now and value not in raw.now[name]
+            for name, value in self._shown[key].items()
+        )
+
     @staticmethod
     def _look(kind: Kind, item: PriceItem) -> bool:
         service, some, none = _PRICE_ITEMS[kind]
         name = _SQL_SSD.sub("storage", item.name) if kind is Kind.SQL else item.name
         return item.service_id == service and bool(some.search(name)) and not none.search(name)
+
+
+# ---------------------------------------------------------------------------
+# The bill: what it shows of the size
+# ---------------------------------------------------------------------------
+
+# An item may have had another type for this share of what was billed.
+MAX_OTHER_SHARE: Final = Decimal("0.05")
+# S3 and Cloud Storage cost about the same. Below this share of the cost, the bill was for more data
+# than the bucket has now.
+MIN_BUCKET_TO_COST: Final = Decimal("0.5")
+# "N2D AMD Instance Core", "H4D-Megamem-192 Instance Ram", "M4Ultramem224 Instance Core"
+_SERIES_WORD = re.compile(r"\b([a-z]\d+[a-z]?)(?:\b|(?=ultramem))", re.IGNORECASE)
+_SERIES_NAMES: Final[Sequence[tuple[str, re.Pattern[str]]]] = (
+    ("f1", _words("micro instance")),
+    ("g1", _words("small instance")),
+    ("c2", _words("compute[- ]optimized")),
+    ("m1", _words("memory[- ]optimized")),  # and M2
+    ("n1", _words("custom (?:extended )?instance")),
+)
+_DISK_TYPES: Final[Sequence[tuple[str, re.Pattern[str]]]] = (
+    ("hyperdisk-balanced-high-availability", _words("hyperdisk balanced high availability")),
+    ("hyperdisk-balanced", _words("hyperdisk balanced")),
+    ("hyperdisk-extreme", _words("hyperdisk extreme")),
+    ("hyperdisk-throughput", _words("hyperdisk throughput")),
+    ("hyperdisk-ml", _words("hyperdisk ml")),
+    ("pd-balanced", _words("balanced pd")),
+    ("pd-ssd", _words("ssd backed pd")),
+    ("pd-extreme", _words("extreme pd")),
+    ("pd-standard", _words("storage pd")),
+)
+_SHARED_DATABASE = _words("(?:micro|small) instance")
+_DATABASE_COMPUTE = _words("vcpu|ram")
+_DATABASE_SIZE = re.compile(r"\b(\d+) vcpu \+", re.IGNORECASE)
+
+
+def _first(names: Sequence[tuple[str, re.Pattern[str]]], text: str) -> str | None:
+    return next((name for name, words in names if words.search(text)), None)
+
+
+def _shown(kind: Kind, name: str) -> dict[str, str]:
+    """What the name of a price item shows, with the keys of `_Raw.now`. What it does not show has
+    no key. The bill has no quantity, so a size is in very few names."""
+    found: dict[str, str | None] = {}
+    if kind is Kind.SERVER and "licens" not in name.casefold():
+        word = _SERIES_WORD.search(name)
+        found["series"] = word[1].casefold() if word else _first(_SERIES_NAMES, name)
+        if found["series"]:
+            found["custom"] = "yes" if _words("custom").search(name) else "no"
+    elif kind is Kind.DISK:
+        found["type"] = _first(_DISK_TYPES, name)
+    elif kind is Kind.SQL:
+        lower = name.casefold()
+        found["copies"] = next((one for one in ("regional", "zonal") if f" {one}" in lower), None)
+        compute = _DATABASE_COMPUTE.search(name) is not None
+        if "enterprise plus" in lower:
+            found["edition"] = "enterprise_plus"
+        elif compute:
+            found["edition"] = "enterprise"
+        if _SHARED_DATABASE.search(name):
+            found["shared"] = "yes"
+        elif compute:
+            found["shared"] = "no"
+        size = _DATABASE_SIZE.search(name)
+        found["vcpus"] = size[1] if size else None
+    elif kind is Kind.BUCKET:
+        found["class"] = _bucket_class(name)
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def _check_changed(raw: _Raw) -> None:
+    """Last month's cost and today's size must belong together. What the bill does not show is in
+    SIZE_TODAY of core/gcp_words.py."""
+    if raw.on_demand is None:
+        return
+    if raw.billed_for_other > raw.billed_use * MAX_OTHER_SHARE or (
+        raw.kind is Kind.BUCKET
+        and Reason.SECOND_REGION not in raw.reasons  # that costs more at Google
+        and raw.usd is not None
+        and raw.on_demand < raw.usd * MIN_BUCKET_TO_COST
+    ):
+        raw.reasons.add(Reason.CHANGED)
 
 
 # ---------------------------------------------------------------------------
@@ -1027,6 +1167,10 @@ class _Account:
         else:
             owner.currency = self._currency
             owner.seen.add(line.id)
+            if item is not None and line.amount > 0:
+                owner.billed_use += line.amount
+                if self._matches.is_other(owner, item.id):
+                    owner.billed_for_other += line.amount
             owner.today = (owner.today or Decimal(0)) + line.lasting
             if line.lasting_usd is not None:
                 owner.usd = (owner.usd or Decimal(0)) + line.lasting_usd
@@ -1192,6 +1336,7 @@ def _read_bill(inventory: GcpInventory, raw: Sequence[_Raw]) -> _Bill:
             found.others[account.currency, other] += amount
     for one in raw:
         check_cost(one, month)
+        _check_changed(one)
     return found
 
 

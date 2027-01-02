@@ -20,7 +20,13 @@
 
 **Servers to EC2**
 
-- Sized by `core/sizing.py` with its own rules, on CPU and memory use when the file has them. Disks are priced apart.
+- Sized by `core/sizing.py` with its own rules, on CPU and memory use when the file has both. With only one of the two a server keeps its size. Disks are priced apart.
+- A server that gets less vCPU or memory than today has the note `made_smaller`. How many there are, with the rule, is beside the saving on the page and in both reports. There, one more sentence says
+  that the bill does not show sizes: Azure's cost has only a category, so a server that was made smaller since last month cannot be seen.
+- Nodes of Azure Kubernetes Service keep their size, because containers are placed by what they reserve. The file has no mark for them: a name that begins with `aks-` or `akswin`, or an
+  image of `microsoft-aks`, counts as one. Scale sets have no figures and keep their size anyway.
+- In the AMD sizes of the F family from v6 on, and in HB, HC and HX, a vCPU is a full core (Microsoft's pages of these sizes, read on 2027-01-02). On AWS it is mostly half of one, so each counts twice. Older sizes, such as Dv2, can
+  have full cores too. Microsoft's current pages do not say it, so they count once: to be checked.
 - `deallocated`: listed, and in no total. Its disks count. `stopped`: Azure still bills it, so it counts as running.
 - `other` (starting, stopping or not known) counts as running, with a note.
 - A `running` server that had figures for less than 95 percent of the hours of the window ran part of the time. It has a note and low confidence, and

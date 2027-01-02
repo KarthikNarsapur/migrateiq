@@ -93,6 +93,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "servers",
@@ -334,6 +335,7 @@
     "aws_on_demand": "1767.07",
     "aws_savings_plan": "1723.27",
     "without_aws_price": 2,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "servers",
@@ -736,6 +738,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "servers",
@@ -935,6 +938,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "disks",
@@ -1131,6 +1135,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "disks",
@@ -1348,6 +1353,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "disks",
@@ -1571,6 +1577,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "disks",
@@ -1790,6 +1797,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "servers",
@@ -2053,6 +2061,7 @@
     "aws_on_demand": "307.72",
     "aws_savings_plan": "220.12",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "servers",
@@ -2317,6 +2326,7 @@
     "aws_on_demand": "161.72",
     "aws_savings_plan": "117.92",
     "without_aws_price": 0,
+    "made_smaller": 0,
     "items": [
      {
       "kind": "servers",
@@ -2558,31 +2568,18 @@
    "cost": [
     {
      "currency": "USD",
-     "total": "605.01",
+     "total": "350.00",
      "by_service": [
       {
        "name": "Compute Engine",
-       "amount": "535.00"
-      },
-      {
-       "name": "Support",
-       "amount": "50.01"
+       "amount": "330.00"
       },
       {
        "name": "Cloud Storage",
        "amount": "20.00"
       }
      ],
-     "not_in_total": [
-      {
-       "code": "one_time_credits",
-       "amount": "-100.00"
-      },
-      {
-       "code": "tax",
-       "amount": "90.00"
-      }
-     ]
+     "not_in_total": []
     }
    ],
    "move": {
@@ -2591,26 +2588,27 @@
     "totals": [
      {
       "currency": "USD",
-      "total": "605.01",
-      "compared": "550.00",
+      "total": "350.00",
+      "compared": "350.00",
       "not_compared": "0.00",
-      "not_analysed": "55.01",
+      "not_analysed": "0.00",
       "compared_share": "1.00"
      }
     ],
     "comparison": {
      "items": 3,
-     "today_usd": "550.00",
-     "low_confidence_usd": "500.00",
-     "aws_on_demand": "171.60",
-     "aws_savings_plan": "127.80",
-     "saving_on_demand": "378.40",
-     "saving_savings_plan": "422.20",
+     "today_usd": "350.00",
+     "low_confidence_usd": "300.00",
+     "aws_on_demand": "98.60",
+     "aws_savings_plan": "76.70",
+     "saving_on_demand": "251.40",
+     "saving_savings_plan": "273.30",
      "no_saving": null
     },
-    "aws_on_demand": "364.10",
-    "aws_savings_plan": "320.30",
+    "aws_on_demand": "291.10",
+    "aws_savings_plan": "269.20",
     "without_aws_price": 0,
+    "made_smaller": 1,
     "items": [
      {
       "kind": "servers",
@@ -2620,16 +2618,17 @@
        "p1/asia-south1-a/web"
       ],
       "resources_count": 1,
-      "target": "m7i.xlarge",
+      "target": "m7i.large",
       "count": 1,
       "multi_az": false,
       "currency": "USD",
-      "today": "500.00",
-      "today_usd": "500.00",
-      "aws_on_demand": "146.00",
-      "aws_savings_plan": "102.20",
+      "today": "300.00",
+      "today_usd": "300.00",
+      "aws_on_demand": "73.00",
+      "aws_savings_plan": "51.10",
       "reasons": [],
       "notes": [
+       "made_smaller",
        "no_disk_in_file"
       ],
       "confidence": "low"
@@ -2743,26 +2742,9 @@
      }
     ],
     "spend_based_commitments": false,
-    "not_analysed": [
-     {
-      "currency": "USD",
-      "category": "Support",
-      "amount": "50.01"
-     }
-    ],
-    "other_costs": [
-     {
-      "currency": "USD",
-      "code": "commitment_fees_unused",
-      "amount": "5.00"
-     }
-    ],
-    "counted": [
-     {
-      "service": "Cloud Run",
-      "count": 3
-     }
-    ],
+    "not_analysed": [],
+    "other_costs": [],
+    "counted": [],
     "data": {
      "disks_gb": "10.00",
      "databases_gb": "100.00",

@@ -10,6 +10,7 @@ import { parseAzureEstate } from "../src/api/azureEstate";
 import { clearSession, setSession } from "../src/auth/tokenStore";
 import { AzureResultsView } from "../src/components/AzureResultsView";
 import * as words from "../src/components/azureWords";
+import { MADE_SMALLER, SIZE_TODAY } from "../src/components/estateWords";
 import { REGION_GROUPS } from "../src/regions";
 import { choose, fakePolicy, jsonResponse, testConfig } from "./helpers";
 
@@ -282,6 +283,19 @@ describe("the results", () => {
     ]);
     expect(section(view, "comparison-heading")).not.toMatch(/Possible saving|-12/);
     expect(section(view, "comparison-heading")).toContain("No compared item has an AWS price with low confidence");
+  });
+
+  it("say beside the saving how many servers were made smaller, and what the bill does not show", () => {
+    const said = (made_smaller?: number, comparison: object = COMPARISON): string =>
+      section(results({ move: move({ made_smaller, comparison }) }), "comparison-heading");
+    expect(said(1)).toContain(`1 server gets${MADE_SMALLER}`);
+    expect(said(1200)).toContain(`1,200 servers get${MADE_SMALLER}`);
+    expect(said(0)).not.toContain(MADE_SMALLER);
+    expect(said(undefined)).not.toContain(MADE_SMALLER); // stored before the field existed
+    expect(said(0)).toContain(SIZE_TODAY);
+    const none = { ...COMPARISON, saving_on_demand: null, saving_savings_plan: null, no_saving: "share_too_small" };
+    expect(said(1, none)).toContain(MADE_SMALLER);
+    expect(said(1, none)).not.toContain(SIZE_TODAY);
   });
 
   it("never show a zero for a saving that is not known", () => {

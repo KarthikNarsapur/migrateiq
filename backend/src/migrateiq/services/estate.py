@@ -50,6 +50,8 @@ def plan_fields(plan: MovePlan, max_items: int) -> dict[str, Any]:
         "aws_on_demand": money(plan.aws_on_demand),
         "aws_savings_plan": money(plan.aws_savings_plan),
         "without_aws_price": plan.without_aws_price,
+        # Shown beside the saving, because a part of it is for a smaller size.
+        "made_smaller": sum("made_smaller" in one.notes for one in plan.items),
         "items": [_item(one) for one in sorted(plan.items, key=_order)[:max_items]],
         "items_count": len(plan.items),
         "not_compared": _not_compared(plan),
