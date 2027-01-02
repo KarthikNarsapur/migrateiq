@@ -45,6 +45,8 @@ MAX_SHEET_ELEMENTS = 5_000_000
 # links that Excel allows on a sheet.
 MAX_GROUP_ELEMENTS = 100_000
 TICK_EVERY_ELEMENTS = 50_000
+# A row has two (worksheet and sheetData), a string has one.
+MAX_PARENTS = 10
 # No cell may be longer than 256 characters (inventory.MAX_CELL_LENGTH). A longer string is cut
 # here, because any number of cells can show the same one.
 MAX_STRING_LENGTH = 1_000
@@ -64,19 +66,27 @@ _STRING, _TEXT, _RUN, _ROW = _tag("si"), _tag("t"), _tag("r"), _tag("row")
 
 
 def _elements(source: Any, tag: str, tick: Tick) -> Iterator[Any]:
-    """Each complete element called `tag`. It is emptied when the next one is asked for."""
+    """Each complete element called `tag`. Everything read so far is dropped when the next one is
+    asked for, also what stands between two of them."""
     total = group = 0
+    parents: list[Any] = []
     for event, element in iterparse(source, events=("start", "end")):
         if event == "start":
+            parents.append(element)
             total += 1
             group += 1
             if group > MAX_GROUP_ELEMENTS or total > MAX_SHEET_ELEMENTS:
                 raise WorkbookLimitError
             if total % TICK_EVERY_ELEMENTS == 0:
                 tick()
-        elif element.tag == tag:
+            continue
+        parents.pop()
+        if element.tag == tag:
+            if len(parents) > MAX_PARENTS:
+                raise WorkbookLimitError
             yield element
-            element.clear()
+            for parent in parents:
+                parent.clear()
             group = 0
 
 

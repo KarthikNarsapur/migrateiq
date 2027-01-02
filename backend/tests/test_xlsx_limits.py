@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import tracemalloc
 import warnings
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -285,3 +286,57 @@ def test_the_reader_gives_the_values_openpyxl_gives(inline: bool) -> None:
     assert ours._timedelta_formats == set(theirs._timedelta_formats)
     theirs.close()
     ours.close()
+
+
+def _read(content: bytes, tag: str) -> int:
+    source = io.BytesIO(b"<worksheet " + NS + b">" + content + b"</worksheet>")
+    return sum(1 for _ in _xlsx_reader._elements(source, tag, no_tick))
+
+
+FILLER = b"<a b='1'/>" * 400
+
+
+@pytest.mark.parametrize(
+    "one",
+    [
+        b"<sheetData>" + b"<row><c/></row>" * 400 + b"</sheetData>",
+        b"<sheetData>" + FILLER + b"<row/></sheetData>",
+        FILLER + b"<sheetData><row/></sheetData>",
+    ],
+    ids=["rows", "between rows", "between lists of rows"],
+)
+def test_what_was_read_does_not_stay_in_memory(one: bytes) -> None:
+    def peak(times: int) -> int:
+        tracemalloc.start()
+        try:
+            assert _read(one * times, _xlsx_reader._ROW) >= times
+            return tracemalloc.get_traced_memory()[1] - 3 * len(one) * times
+        finally:
+            tracemalloc.stop()
+
+    few = peak(20)
+    assert peak(200) < few + 1_000_000
+
+
+def test_the_group_limit_starts_again_after_each_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_xlsx_reader, "MAX_GROUP_ELEMENTS", 20)
+    assert (
+        _read(b"<sheetData>" + b"<row><c/></row>" * 100 + b"</sheetData>", _xlsx_reader._ROW) == 100
+    )
+
+
+def test_a_row_deep_inside_other_elements_is_refused() -> None:
+    with pytest.raises(_xlsx_reader.WorkbookLimitError):
+        _read(b"<a>" * 11 + b"<row/>" + b"</a>" * 11, _xlsx_reader._ROW)
+
+
+def test_dates_counted_from_1904_are_read_as_openpyxl_reads_them() -> None:
+    book = openpyxl.Workbook()
+    book.epoch = openpyxl.utils.datetime.CALENDAR_MAC_1904
+    book.active.title = "vInfo"
+    book.active.append([datetime(2026, 12, 21, 10, 30)])
+    data = io.BytesIO()
+    book.save(data)
+    sheet = _xlsx_reader.open_workbook(data.getvalue(), {"vInfo"}, no_tick)["vInfo"]
+    row = next(sheet.iter_rows(min_row=1, max_row=1, min_col=1, max_col=1, values_only=True))
+    assert row == (datetime(2026, 12, 21, 10, 30),)
