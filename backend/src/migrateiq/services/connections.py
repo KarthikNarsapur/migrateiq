@@ -73,10 +73,11 @@ REFUSED = "REFUSED"
 
 KIND = "kind"
 AZURE = "azure"
-# What a test of an Azure connection can find. The first two are for the customer to correct.
+# What a test of an Azure connection can find. All but the last are for the customer to correct.
 AZURE_PROBLEMS = {
     "azure_refused": REFUSED,
     "no_subscriptions": REFUSED,
+    "account_too_large": REFUSED,  # more subscriptions than one reading takes
     "try_again": UNTESTED,
 }
 

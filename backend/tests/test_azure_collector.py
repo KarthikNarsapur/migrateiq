@@ -1496,7 +1496,7 @@ def test_when_the_cost_requests_are_used_up_it_continues_later(world: World, cap
     world.rules.append(used_up)
     before = world.clock
     with one_at_a_time():
-        assert world.run() == 1
+        assert world.run() == 5  # CostsUsedUp
     assert world.clock - before < 60
     assert "again in an hour" in capsys.readouterr().out
     assert not world.output.exists()
@@ -1892,7 +1892,7 @@ def test_a_subscription_that_cannot_be_chosen_ends_the_run(world: World, capsys)
 
 def test_no_subscription_at_all(world: World, capsys) -> None:
     world.subscriptions = []
-    assert world.run() == 1
+    assert world.run() == 3  # NothingToRead
     assert "no enabled subscription" in capsys.readouterr().out
 
 
@@ -2210,7 +2210,7 @@ def test_a_stop_in_one_subscription_ends_the_others_and_says_why(
             time.sleep(0.02)
 
     world.delay = delay
-    assert world.run() == 1
+    assert world.run() == 4  # TooLarge
     shown = capsys.readouterr().out
     assert "There are 7 servers, more than the 6" in shown
     assert "Stopped." not in shown
@@ -3394,7 +3394,7 @@ def test_over_a_limit_nothing_is_written(
         monkeypatch.setitem(getattr(collect, limits), name, 0)
     else:
         monkeypatch.setattr(collect, name, 0)
-    assert world.run() == 1
+    assert world.run() == 4  # TooLarge
     assert text in capsys.readouterr().out
     assert world.output.read_text() == "earlier file"
     assert name == "MAX_SUBSCRIPTIONS" or cached(world).exists()

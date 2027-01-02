@@ -23,7 +23,10 @@ const WAIT = "Azure can take up to 10 minutes to accept a new connection.";
 const PROBLEM_TEXT: Record<AzureProblem, string> = {
   azure_refused: `Azure did not let MigrateIQ in. ${WAIT} If you have just run the commands, wait and test again. If it still does not work, open the setup steps, check both IDs, and run the commands of this connection again. If the connection worked before and its application was deleted, add a new connection: a new application has another ID.`,
   no_subscriptions: `MigrateIQ could sign in, but it sees no subscription. ${WAIT} Wait and test again. If it still sees none, open the setup steps, run the commands again and choose your subscriptions.`,
-  try_again: "Azure did not answer clearly. Test again in a minute.",
+  account_too_large:
+    "MigrateIQ can see more than 100 subscriptions, too many to read at once. Take its role away from some of them in Azure, then test again. Or run our script in Azure and choose up to 100 subscriptions.",
+  try_again:
+    "Azure did not answer clearly. Test again in a minute. If this happens again, open the setup steps, check both IDs, and run the commands of this connection again.",
 };
 
 function advice({ status, problem, ids, subscriptions }: AzureConnection): ReactNode {

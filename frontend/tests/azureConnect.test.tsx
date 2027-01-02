@@ -351,7 +351,8 @@ describe("the page", () => {
   it.each([
     ["azure_refused", "REFUSED", /did not let MigrateIQ in.*up to 10 minutes.*check both IDs.*was deleted, add a new connection/],
     ["no_subscriptions", "REFUSED", /sees no subscription.*up to 10 minutes.*choose your subscriptions/],
-    ["try_again", "UNTESTED", /Azure did not answer clearly.*in a minute/],
+    ["account_too_large", "REFUSED", /more than 100 subscriptions.*some of them.*test again/],
+    ["try_again", "UNTESTED", /Azure did not answer clearly.*in a minute.*check both IDs/],
   ])("explains %s, and tests again with the stored IDs", async (problem, status, words) => {
     stored = [azure(1, { ...IDS, status, problem, tested_at: "2026-12-28T10:00:00Z" })];
     await open();
